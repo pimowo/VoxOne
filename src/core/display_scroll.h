@@ -22,7 +22,8 @@ enum class ScrollRendererProfile : uint8_t {
   None = 0,
   Oled128x64 = 1,
   St7789_284x76 = 2,
-  St7796_480x320 = 3
+  St7796_480x320 = 3,
+  Oled256x64 = 4
 };
 
 // RendererDefaults preserves the existing renderer-specific behavior until a
@@ -117,7 +118,8 @@ constexpr bool isKnownScrollRendererProfile(ScrollRendererProfile profile) {
   return profile == ScrollRendererProfile::None ||
          profile == ScrollRendererProfile::Oled128x64 ||
          profile == ScrollRendererProfile::St7789_284x76 ||
-         profile == ScrollRendererProfile::St7796_480x320;
+         profile == ScrollRendererProfile::St7796_480x320 ||
+         profile == ScrollRendererProfile::Oled256x64;
 }
 
 constexpr bool isValidScrollSettingsSource(ScrollSettingsSource source) {
@@ -127,7 +129,8 @@ constexpr bool isValidScrollSettingsSource(ScrollSettingsSource source) {
 
 constexpr ScrollRendererDefaults rendererScrollDefaults(
     ScrollRendererProfile profile) {
-  return profile == ScrollRendererProfile::Oled128x64
+  return (profile == ScrollRendererProfile::Oled128x64 ||
+          profile == ScrollRendererProfile::Oled256x64)
              ? ScrollRendererDefaults{true, true, ScrollSpeed::Normal, 5000}
          : profile == ScrollRendererProfile::St7789_284x76
              ? ScrollRendererDefaults{true, true, ScrollSpeed::Normal, 5000}
@@ -164,6 +167,8 @@ constexpr ScrollMotion scrollMotion(ScrollRendererProfile profile,
                                     ScrollSpeed speed) {
   return profile == ScrollRendererProfile::Oled128x64
              ? oled128x64ScrollMotion(speed)
+         : profile == ScrollRendererProfile::Oled256x64
+             ? ScrollMotion{oled128x64ScrollMotion(speed).stepPixels, 25}
          : profile == ScrollRendererProfile::St7789_284x76
              ? st7789_284x76ScrollMotion(speed)
          : profile == ScrollRendererProfile::St7796_480x320

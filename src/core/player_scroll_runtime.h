@@ -47,6 +47,9 @@ class PlayerScrollRuntime {
 
   bool configure(bool enabled, ScrollRendererProfile profile,
                  const ScrollSettings& settings, ScrollSettingsSource source) {
+    // Unsupported layouts must keep their widget scheduler. A supported
+    // layout with scrolling disabled still needs CORE ownership to stay still.
+    enabled = enabled && rendererScrollDefaults(profile).supported;
     if (enabled_ == enabled &&
         controller_.configurationMatches(profile, settings, source))
       return false;

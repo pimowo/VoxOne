@@ -142,6 +142,8 @@ ScrollRendererProfile activePlayerScrollProfile() {
   return ScrollRendererProfile::St7789_284x76;
 #elif VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7796_480X320
   return ScrollRendererProfile::St7796_480x320;
+#elif VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_OLED_256X64
+  return ScrollRendererProfile::Oled256x64;
 #else
   return ScrollRendererProfile::None;
 #endif
