@@ -68,6 +68,8 @@ int main() {
 
   DisplaySourceView bluetoothSource{};
   bluetoothSource.kind = DisplaySourceKind::Bluetooth;
+  bluetoothSource.connected = true;
+  bluetoothSource.playback = DisplayPlaybackState::Playing;
   bluetoothSource.sampleRate = 44100;
   formatDisplayAudioInfo(audioText, sizeof(audioText), bluetoothSource, 0, BF_UNKNOWN);
   assert(std::strcmp(audioText, "44.1 kHz") == 0 && textFits(audio, audioText));

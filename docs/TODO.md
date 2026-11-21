@@ -6,6 +6,15 @@ checkpointów pozostaje w historii Git i w istniejących raportach.
 
 ## 1. HIL PENDING (do fizycznego przetestowania przez użytkownika)
 
+- [ ] UI UNIFICATION ETAP 3/8: po osobnej zgodzie wykonać fizyczny HIL
+  wspólnego modelu danych audio na L0/ST7796S, M0/SSD1322 i S0/OLED 128x64.
+  Potwierdzić RADIO MP3/AAC/FLAC, BT, DLNA i AUX oraz PLAY/PAUSE/STOP,
+  zmianę źródła, brak metadanych i brak fikcyjnych parametrów. Wartości
+  nieznane albo nieaktualne po STOP nie mogą pozostać na ekranie.
+  Software: pełny `tools/verify.ps1` `RESULT: PASS`, exit 0; 198 testów
+  natywnych, sanitizery i buildy L0/M0/S0/DIN0/TX-only PASS.
+  Dowody: `/home/piotrek/voxone-hil/VOXONE-UI-AUDIO-MODEL-STAGE3-20261121/`.
+
 - [ ] UI UNIFICATION ETAP 2/8: po osobnej zgodzie wykonać fizyczny HIL
   rozdzielenia SUPPORTED/IMPLEMENTED/ACTIVE: M0 SSD1322, L0 ST7796S,
   S0 małe OLED i DIN0 bez ekranu. Potwierdzić raport inicjalizacji/fallbacku,

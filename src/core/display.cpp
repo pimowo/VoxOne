@@ -3092,16 +3092,9 @@ void Display::loop() {
           break;
         case DBITRATE: {
           if (yamahaTft) break;
-#if VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7789_284X76 || VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7796_480X320 || VOXONE_DISPLAY_PROFILE_IS_SMALL_OLED
             PlayerDisplayView view{};
             capturePlayerDisplayView(view, WiFi.RSSI());
             const DisplayAudioInfo& info = view.audioInfo;
-#else
-            DisplaySourceView source{};
-            if (getDisplaySourceView) getDisplaySourceView(source);
-            const DisplayAudioInfo info = selectDisplayAudioInfo(
-                source, config.station.bitrate, config.configFmt);
-#endif
             if (_fullbitrate) {
               if (info.custom)
                 _fullbitrate->setCustomText(info.top, info.bottom);
@@ -3110,13 +3103,20 @@ void Display::loop() {
                 _fullbitrate->setFormat(info.radioFormat);
               }
             } else if (_bitrate) {
-                char buf[20];
+              char buf[20]{};
 #if VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7789_284X76
               snprintf(buf, sizeof(buf), "%s", view.audioText);
 #else
-              snprintf(buf, sizeof(buf), bitrateFmt, config.station.bitrate);
+              if (info.custom) {
+                snprintf(buf, sizeof(buf), "%s%s%s", info.top,
+                         info.top[0] && info.bottom[0] ? " " : "",
+                         info.bottom);
+              } else if (displayAudioValueKnown(info.bitrateState)) {
+                snprintf(buf, sizeof(buf), bitrateFmt,
+                         static_cast<unsigned>(info.bitrateKbps));
+              }
 #endif
-              _bitrate->setText(config.station.bitrate == 0 ? "" : buf);
+              _bitrate->setText(buf);
             }
           }
           break;

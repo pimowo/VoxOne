@@ -90,7 +90,9 @@ inline void makePlayerDisplayView(PlayerDisplayView& out,
                                   uint16_t radioBitrate,
                                   BitrateFormat radioFormat,
                                   bool lineOutEnabled = false,
-                                  uint8_t lineOutVolume = 100) {
+                                  uint8_t lineOutVolume = 100,
+                                  AudioPcmTelemetry pcm = {},
+                                  bool sourceMediaActive = false) {
   const char* name = stationName ? stationName : "";
   voxone::utf8::copy(out.station, sizeof(out.station),
                      displayPlayerStationText(source, name));
@@ -101,13 +103,14 @@ inline void makePlayerDisplayView(PlayerDisplayView& out,
   out.lineOutEnabled = lineOutEnabled;
   out.btConnected = btConnected;
   out.wifiLevel = playerWifiLevel(rssi);
-  out.sampleRate = source.sampleRate;
-  out.audioInfo = selectDisplayAudioInfo(source, radioBitrate, radioFormat);
-  out.audioCodecLabel = source.kind == DisplaySourceKind::Radio
-                            ? displayRadioFormatLabel(out.audioInfo.radioFormat)
-                            : out.audioInfo.top;
+  out.audioInfo = selectDisplayAudioInfo(source, radioBitrate, radioFormat,
+                                         pcm, sourceMediaActive);
+  out.sampleRate = displayAudioValueKnown(out.audioInfo.sampleRateState)
+                       ? out.audioInfo.sampleRate : 0;
+  out.audioCodecLabel = displayAudioValueKnown(out.audioInfo.codecState)
+                            ? out.audioInfo.codec : out.audioInfo.top;
   formatDisplayAudioInfo(out.audioText, sizeof(out.audioText), source,
-                         radioBitrate, radioFormat);
+                         radioBitrate, radioFormat, pcm, sourceMediaActive);
 
   const char* artist = "";
   const char* title = "";

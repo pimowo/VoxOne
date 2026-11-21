@@ -54,6 +54,7 @@ int main() {
   raw.artist = "";
   raw.title = "Magic Night";
   raw.sampleRate = 44100;
+  raw.playback = DisplayPlaybackState::Playing;
   makePlayerDisplayView(playerView, raw, "Radio One", "Radio metadata", false,
                         50, false, true, -51, 320, BF_MP3);
   assert(std::strcmp(playerView.station, "Telefon") == 0);
@@ -72,9 +73,17 @@ int main() {
   assert(std::strcmp(playerView.station, "Bluetooth") == 0 &&
          !playerView.btConnected && playerView.wifiLevel == 1);
   raw.kind = DisplaySourceKind::Dlna;
+  raw.playback = DisplayPlaybackState::Playing;
+  const AudioPcmTelemetry dlnaPcm{DecodedAudioCodec::Flac, 918000, 48000,
+                                  100, 4096};
   makePlayerDisplayView(playerView, raw, "Radio One", "", false,
-                        50, false, false, 0, 320, BF_MP3);
-  assert(std::strcmp(playerView.station, "DLNA") == 0 && playerView.audioText[0] == '\0');
+                        50, false, false, 0, 320, BF_MP3, false, 100,
+                        dlnaPcm, true);
+  assert(std::strcmp(playerView.station, "DLNA") == 0 &&
+         playerView.audioText[0] == '\0' &&
+         playerView.audioInfo.codecState == DisplayAudioInfo::ValueState::Known &&
+         playerView.audioInfo.bitrateKbps == 918 &&
+         playerView.sampleRate == 48000);
   raw.kind = DisplaySourceKind::Aux;
   makePlayerDisplayView(playerView, raw, "Radio One", "", false,
                         50, false, false, -49, 320, BF_MP3);
