@@ -148,6 +148,8 @@ void startSecurityRecoveryDisplay() {
       voxone::hardware::currentHardware(),
       voxone::display_backend::compiledBackends(
           voxone::hardware::currentHardware()));
+  voxone::display_backend::beginActivation(
+      voxone::hardware::runtimeHardwareConfig(), selection);
   const auto plan = voxone::display_backend::activationPlan(selection);
   display.configureRuntime(plan.runRenderer);
   Serial.printf("##[BOOT]# SECURITY Recovery display hardware=%s backend=%s\n",
@@ -278,6 +280,8 @@ void setup() {
                     displaySelection.controller));
   Serial.printf("##[BOOT]#\tDisplay profile: %s\n",
                 voxone::display_backend::profileName(displaySelection.profile));
+  voxone::display_backend::beginActivation(
+      voxone::hardware::runtimeHardwareConfig(), displaySelection);
   display.configureRuntime(
       voxone::display_backend::activationPlan(displaySelection).runRenderer);
   if (voxone::hardware::hardwareCapabilities().supportsDacHardwareMute)

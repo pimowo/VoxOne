@@ -24,6 +24,7 @@ bool validRuntimeDisplay(RuntimeDisplay value) {
     case RuntimeDisplay::Ch1116g_128x64:
     case RuntimeDisplay::Ssd1322_256x64:
     case RuntimeDisplay::Gc9a01_240x240:
+    case RuntimeDisplay::St7920_128x64:
       return true;
   }
   return false;
@@ -63,6 +64,7 @@ RuntimeDisplay runtimeDisplayFromKind(DisplayKind kind) {
     case DisplayKind::Ch1116g_128x64: return RuntimeDisplay::Ch1116g_128x64;
     case DisplayKind::Ssd1322_256x64: return RuntimeDisplay::Ssd1322_256x64;
     case DisplayKind::Gc9a01_240x240: return RuntimeDisplay::Gc9a01_240x240;
+    case DisplayKind::St7920_128x64: return RuntimeDisplay::St7920_128x64;
   }
   return RuntimeDisplay::None;
 }
@@ -125,8 +127,10 @@ RuntimeHardwareConfig defaultRuntimeHardwareConfig(
     const HardwareDescriptor& hardware) {
   return RuntimeHardwareConfig{
       kRuntimeHardwareConfigVersion,
-      runtimeDisplayFromKind(hardware.displayKind),
-      hardware.capabilities.supportsInput(LocalInputKind::Ec11)
+      hardware.board.id == BoardId::BoardDIN0 ? RuntimeDisplay::None
+          : runtimeDisplayFromKind(hardware.displayKind),
+      hardware.board.id != BoardId::BoardDIN0 &&
+          hardware.capabilities.supportsInput(LocalInputKind::Ec11)
           ? RuntimeInput::Ec11 : RuntimeInput::None,
       runtimeAudioFromKind(hardware.audioOutputKind)};
 }
@@ -156,6 +160,8 @@ bool runtimeDisplayKind(RuntimeDisplay selection, DisplayKind& output) {
       output = DisplayKind::Ssd1322_256x64; return true;
     case RuntimeDisplay::Gc9a01_240x240:
       output = DisplayKind::Gc9a01_240x240; return true;
+    case RuntimeDisplay::St7920_128x64:
+      output = DisplayKind::St7920_128x64; return true;
   }
   return false;
 }
@@ -237,6 +243,21 @@ RuntimeHardwareValidation validateRuntimeHardwareConfig(
   return RuntimeHardwareValidation::Valid;
 }
 
+RuntimeHardwareValidation validateStoredRuntimeHardwareConfig(
+    const RuntimeHardwareConfig& config, const HardwareDescriptor& hardware) {
+  const auto validation = validateRuntimeHardwareConfig(config, hardware.capabilities);
+  if (validation != RuntimeHardwareValidation::Unsupported) return validation;
+  const bool legacyFamily = hardware.board.id == BoardId::BoardL0 ||
+                            hardware.board.id == BoardId::BoardM0;
+  const bool legacyDisplay = config.display == RuntimeDisplay::Ssd1306_128x64 ||
+      config.display == RuntimeDisplay::Ssd1309_128x64 ||
+      config.display == RuntimeDisplay::Sh1106_128x64;
+  if (!legacyFamily || !legacyDisplay) return validation;
+  auto otherFields = config;
+  otherFields.display = RuntimeDisplay::None;
+  return validateRuntimeHardwareConfig(otherFields, hardware.capabilities);
+}
+
 uint32_t runtimeHardwareConfigCrc32(const uint8_t* data, size_t size) {
   uint32_t crc = 0xffffffffu;
   for (size_t i = 0; i < size; ++i) {
@@ -316,7 +337,7 @@ RuntimeHardwareLoadResult loadRuntimeHardwareConfig(
   }
 
   result.validation =
-      validateRuntimeHardwareConfig(stored, hardware.capabilities);
+      validateStoredRuntimeHardwareConfig(stored, hardware);
   if (result.validation == RuntimeHardwareValidation::Unsupported) {
     result.status = RuntimeHardwareLoadStatus::DefaultUnsupported;
     return result;

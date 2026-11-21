@@ -50,6 +50,7 @@ const char* runtimeDisplayName(voxone::hardware::RuntimeDisplay display) {
     case voxone::hardware::RuntimeDisplay::Ch1116g_128x64: return "ch1116g";
     case voxone::hardware::RuntimeDisplay::Ssd1322_256x64: return "ssd1322";
     case voxone::hardware::RuntimeDisplay::Gc9a01_240x240: return "gc9a01";
+    case voxone::hardware::RuntimeDisplay::St7920_128x64: return "st7920";
   }
   return "unknown";
 }

@@ -28,7 +28,8 @@ enum class RuntimeDisplay : uint8_t {
   Ch1116g_128x64 = 7,
   // Appended without changing existing persisted selections.
   Ssd1322_256x64 = 8,
-  Gc9a01_240x240 = 9
+  Gc9a01_240x240 = 9,
+  St7920_128x64 = 10
 };
 
 static_assert(static_cast<uint8_t>(RuntimeDisplay::Ssd1306_128x32) == 5,
@@ -156,6 +157,10 @@ display_profile::ControllerId runtimeDisplayController(
 RuntimeHardwareValidation validateRuntimeHardwareConfig(
     const RuntimeHardwareConfig& config,
     const HardwareCapabilities& capabilities);
+
+// Read compatibility only: formerly supported L/M OLED records remain intact.
+RuntimeHardwareValidation validateStoredRuntimeHardwareConfig(
+    const RuntimeHardwareConfig& config, const HardwareDescriptor& hardware);
 
 uint32_t runtimeHardwareConfigCrc32(const uint8_t* data, size_t size);
 bool serializeRuntimeHardwareConfig(const RuntimeHardwareConfig& config,

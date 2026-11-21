@@ -9,7 +9,7 @@ namespace voxone {
 namespace hardware {
 
 constexpr size_t kRuntimeHardwareWebJsonCapacity = 5120;
-constexpr size_t kRuntimeDisplayOptionCapacity = 10;
+constexpr size_t kRuntimeDisplayOptionCapacity = 11;
 
 enum class HardwareRoadmapStatus : uint8_t {
   Supported,
@@ -44,6 +44,9 @@ bool parseRuntimeAudioOutputWebValue(const char* value,
 
 size_t supportedRuntimeDisplayOptions(
     const HardwareCapabilities& capabilities, RuntimeHardwareWebOption* output,
+    size_t capacity);
+size_t selectableRuntimeDisplayOptions(
+    const HardwareDescriptor& hardware, RuntimeHardwareWebOption* output,
     size_t capacity);
 size_t supportedRuntimeInputOptions(
     const HardwareCapabilities& capabilities, RuntimeHardwareWebOption* output,

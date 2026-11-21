@@ -2,6 +2,7 @@
 #if DSP_MODEL==DSP_SSD1322
 #include "dspcore.h"
 #include "../core/config.h"
+#include "display_backend_selection.h"
 
 #ifndef SSD1322_GRAYSCALE
   #define SSD1322_GRAYSCALE   false
@@ -43,7 +44,9 @@ void DspCore::initDisplay() {
     for(byte i=0;i<5;i++) config.theme.playlist[i] = GRAY_1;
 #endif  //!SSD1322_GRAYSCALE
 
-  begin();
+  const bool initialized = begin();
+  voxone::display_backend::completeActivation(initialized);
+  if (!initialized) return;
   cp437(true);
   flip();
   invert();

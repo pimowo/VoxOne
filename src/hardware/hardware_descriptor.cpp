@@ -27,9 +27,7 @@ constexpr HardwareCapabilities kCapabilities = {
   displaySupport(DisplayKind::St7796_480x320) |
       displaySupport(DisplayKind::Ssd1322_256x64) |
       displaySupport(DisplayKind::Gc9a01_240x240) |
-      displaySupport(DisplayKind::Ssd1306_128x64) |
-      displaySupport(DisplayKind::Ssd1309_128x64) |
-      displaySupport(DisplayKind::Sh1106_128x64),
+      displaySupport(DisplayKind::St7920_128x64),
   audioOutputSupport(AudioOutputKind::Pcm5102a) |
       audioOutputSupport(AudioOutputKind::Max98357) |
       audioOutputSupport(AudioOutputKind::Max98357Stereo) |
@@ -53,7 +51,8 @@ constexpr UartPins kBtUart = {fromLegacyPin(VOXONE_BT_UART_RX_PIN),
 constexpr Pin kBacklight = kNoPin;
 constexpr Pin kDacXsmt = kNoPin;
 constexpr HardwareCapabilities kCapabilities = {
-  displaySupport(DisplayKind::Ssd1306_128x64) |
+  displaySupport(DisplayKind::Ssd1306_128x32) |
+      displaySupport(DisplayKind::Ssd1306_128x64) |
       displaySupport(DisplayKind::Ssd1309_128x64) |
       displaySupport(DisplayKind::Sh1106_128x64) |
       displaySupport(DisplayKind::Ch1116g_128x64),
@@ -79,7 +78,8 @@ constexpr UartPins kBtUart = {kNoPin, kNoPin};
 constexpr Pin kBacklight = kNoPin;
 constexpr Pin kDacXsmt = kNoPin;
 constexpr HardwareCapabilities kCapabilities = {
-  displaySupport(DisplayKind::Ssd1306_128x64) |
+  displaySupport(DisplayKind::Ssd1306_128x32) |
+      displaySupport(DisplayKind::Ssd1306_128x64) |
       displaySupport(DisplayKind::Ssd1309_128x64) |
       displaySupport(DisplayKind::Sh1106_128x64) |
       displaySupport(DisplayKind::Ch1116g_128x64),
@@ -107,10 +107,7 @@ constexpr Pin kDacXsmt = fromLegacyPin(VOXONE_DAC_XSMT_PIN);
 constexpr HardwareCapabilities kCapabilities = {
   displaySupport(DisplayKind::St7796_480x320) |
       displaySupport(DisplayKind::Ssd1322_256x64) |
-      displaySupport(DisplayKind::Gc9a01_240x240) |
-      displaySupport(DisplayKind::Ssd1306_128x64) |
-      displaySupport(DisplayKind::Ssd1309_128x64) |
-      displaySupport(DisplayKind::Sh1106_128x64),
+      displaySupport(DisplayKind::Gc9a01_240x240),
   audioOutputSupport(AudioOutputKind::Pcm5102a) |
       audioOutputSupport(AudioOutputKind::DspMini) |
       audioOutputSupport(AudioOutputKind::None),

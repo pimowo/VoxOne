@@ -1,5 +1,6 @@
 #include "../../profiles/profile.h"
 #include "display_backend_selection.h"
+#include <atomic>
 
 namespace voxone {
 namespace display_backend {
@@ -17,43 +18,41 @@ Selection buildDefault(const hardware::HardwareDescriptor& hardware) {
 
 CompiledBackends compiledBackends(
     const hardware::HardwareDescriptor& hardware) {
-  ControllerMask controllers =
-      controllerSupport(display_profile::activeController());
+  (void)hardware;
+  ControllerMask controllers = controllerSupport(display_profile::activeController());
 #if VOXONE_MULTI_DISPLAY_RUNTIME
-  for (uint8_t value = static_cast<uint8_t>(hardware::DisplayKind::Ssd1306_128x64);
-       value <= static_cast<uint8_t>(hardware::DisplayKind::Gc9a01_240x240);
-       ++value) {
-    const auto kind = static_cast<hardware::DisplayKind>(value);
-    const display_profile::ControllerId controller =
-        display_profile::controllerFor(kind);
-    const bool compiledSmallOled =
-        controller == display_profile::ControllerId::Ssd1306 ||
-        controller == display_profile::ControllerId::Ssd1309 ||
-        controller == display_profile::ControllerId::Sh1106 ||
-        controller == display_profile::ControllerId::Ch1116g;
-    const bool compiledSt7796 =
-#if VOXONE_MULTI_DISPLAY_HAS_ST7796
-        controller == display_profile::ControllerId::St7796;
-#else
-        false;
-#endif
-    if (hardware.capabilities.supportsDisplay(kind) &&
-        (compiledSmallOled || compiledSt7796))
-      controllers |= controllerSupport(controller);
-  }
+  // All four drivers and both SSD1306 geometries exist in the runtime facade.
+  // Do not confuse this build inventory with the allowed board matrix.
+  controllers |= controllerSupport(display_profile::ControllerId::Ssd1306) |
+      controllerSupport(display_profile::ControllerId::Ssd1309) |
+      controllerSupport(display_profile::ControllerId::Sh1106) |
+      controllerSupport(display_profile::ControllerId::Ch1116g);
   return CompiledBackends{controllers, true};
 #else
-  (void)hardware;
   return CompiledBackends{controllers, false};
 #endif
+}
+
+bool implemented(hardware::RuntimeDisplay display,
+                 const hardware::HardwareDescriptor& hardware,
+                 CompiledBackends compiled) {
+  if (display == hardware::RuntimeDisplay::None) return true;
+  const auto controller = hardware::runtimeDisplayController(display);
+  return compiled.contains(controller) &&
+      (compiled.runtimeSelection ||
+       (controller == display_profile::controllerFor(hardware.displayKind) &&
+        hardware::runtimeDisplayProfile(display) ==
+            display_profile::profileFor(hardware.displayKind)));
 }
 
 Selection select(const hardware::RuntimeHardwareConfig& requested,
                  const hardware::HardwareDescriptor& hardware,
                  CompiledBackends compiled) {
-  const Selection fallback = buildDefault(hardware);
-  if (hardware::validateRuntimeHardwareConfig(requested,
-                                               hardware.capabilities) !=
+  Selection fallback = buildDefault(hardware);
+  if (!implemented(fallback.display, hardware, compiled))
+    fallback = Selection{hardware::RuntimeDisplay::None,
+        display_profile::ControllerId::None, display_profile::ProfileId::None, true};
+  if (hardware::validateStoredRuntimeHardwareConfig(requested, hardware) !=
       hardware::RuntimeHardwareValidation::Valid)
     return fallback;
 
@@ -62,11 +61,44 @@ Selection select(const hardware::RuntimeHardwareConfig& requested,
   if (controller == display_profile::ControllerId::None)
     return Selection{hardware::RuntimeDisplay::None, controller,
                      display_profile::ProfileId::None, false};
-  if (!compiled.runtimeSelection) return fallback;
-  if (!compiled.contains(controller)) return fallback;
+  if (!implemented(requested.display, hardware, compiled)) return fallback;
 
   return Selection{requested.display, controller,
                    hardware::runtimeDisplayProfile(requested.display), false};
+}
+
+namespace {
+// A single atomic snapshot prevents HTTP seeing half of an activation update.
+std::atomic<uint32_t> activation{0};
+}
+void beginActivation(const hardware::RuntimeHardwareConfig& requested,
+                     const Selection& selected) {
+  const auto status = selected.controller == display_profile::ControllerId::None
+      ? ActivationStatus::Disabled : ActivationStatus::Starting;
+  activation.store(uint32_t(requested.display) | (uint32_t(selected.display) << 8) |
+                   (uint32_t(status) << 16));
+}
+void completeActivation(bool ready) {
+  uint32_t old = activation.load();
+  if (ActivationStatus((old >> 16) & 255) == ActivationStatus::Disabled) return;
+  activation.store((old & 0xffff) |
+      (uint32_t(ready ? ActivationStatus::Ready : ActivationStatus::Failed) << 16));
+}
+RuntimeStatus runtimeStatus() {
+  const uint32_t value = activation.load();
+  return {hardware::RuntimeDisplay(value & 255),
+          hardware::RuntimeDisplay((value >> 8) & 255),
+          ActivationStatus((value >> 16) & 255)};
+}
+const char* activationStatusName(ActivationStatus status) {
+  switch (status) {
+    case ActivationStatus::NotStarted: return "not_started";
+    case ActivationStatus::Starting: return "starting";
+    case ActivationStatus::Disabled: return "disabled";
+    case ActivationStatus::Ready: return "ready";
+    case ActivationStatus::Failed: return "failed";
+  }
+  return "unknown";
 }
 
 const char* runtimeDisplayName(hardware::RuntimeDisplay display) {
@@ -81,6 +113,7 @@ const char* runtimeDisplayName(hardware::RuntimeDisplay display) {
     case hardware::RuntimeDisplay::Ch1116g_128x64: return "CH1116G_128X64";
     case hardware::RuntimeDisplay::Ssd1322_256x64: return "SSD1322_256X64";
     case hardware::RuntimeDisplay::Gc9a01_240x240: return "GC9A01_240X240";
+    case hardware::RuntimeDisplay::St7920_128x64: return "ST7920_128X64";
   }
   return "UNKNOWN";
 }
@@ -96,6 +129,7 @@ const char* controllerName(display_profile::ControllerId controller) {
     case display_profile::ControllerId::Ch1116g: return "CH1116G";
     case display_profile::ControllerId::Ssd1322: return "SSD1322";
     case display_profile::ControllerId::Gc9a01: return "GC9A01";
+    case display_profile::ControllerId::St7920: return "ST7920";
   }
   return "UNKNOWN";
 }
@@ -109,6 +143,7 @@ const char* profileName(display_profile::ProfileId profile) {
     case display_profile::ProfileId::Oled128x32: return "OLED_128X32";
     case display_profile::ProfileId::Oled256x64: return "OLED_256X64";
     case display_profile::ProfileId::Gc9a01_240x240: return "GC9A01_240X240";
+    case display_profile::ProfileId::St7920_128x64: return "ST7920_128X64";
   }
   return "UNKNOWN";
 }

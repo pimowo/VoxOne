@@ -30,7 +30,8 @@ enum class DisplayKind {
   Ch1116g_128x64,
   // Appended to preserve all previously persisted display identities.
   Ssd1322_256x64,
-  Gc9a01_240x240
+  Gc9a01_240x240,
+  St7920_128x64
 };
 enum class AudioOutputKind {
   None,

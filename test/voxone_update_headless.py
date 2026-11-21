@@ -1249,7 +1249,7 @@ setTimeout(async () => {
       codec:'', playback:'', transport:'unavailable', bitrate:0, sampleRate:0, btConnected:false,
       volume100:32, muted:true, lineOutEnabled:false, lineOutVolume:100,
       btModule:{online:true, firmware:'0.6.1-dev', protocol:2,
-                name:'VoxOneBT-EFF35A', capabilities:'AVRCP,VU'}};
+                name:'VoxOneBT-00000C', capabilities:'AVRCP,VU'}};
     btTestSocket.receive(status);
     btTestSocket.receiveNetwork({hostname:'voxone-l0', activeSsid:'HomeNet', profiles:[
       {ssid:'HomeNet', passwordSet:true, password:'secret', order:1},
@@ -1596,7 +1596,8 @@ setTimeout(async () => {
     get('hardware-save-restart').click();
     await new Promise(resolve => setTimeout(resolve, 0));
     check(get('hardware-feedback').dataset.kind === 'error' &&
-      get('hardware-feedback').textContent.includes('nie jest obsługiwana'), 'hardware validation error shown');
+      get('hardware-feedback').textContent.includes('nie jest dostępna') &&
+      get('hardware-feedback').textContent.includes('w tym firmware'), 'hardware validation error shown');
     check(!btTestSocket.sent.some(item => item === 'reboot=1'), 'failed save does not restart');
     check(get('update-bt-online').textContent === 'Online', 'compact update status online');
     check(!get('update-bt-firmware') && !get('update-bt-protocol') &&
@@ -1608,9 +1609,9 @@ setTimeout(async () => {
     window.dispatchEvent(new Event('hashchange'));
     check(btTestSocket.sent.some(item => item === 'getsystem=1'), 'system snapshot request');
     check(btTestSocket.sent.some(item => item === 'getrssi=1'), 'system RSSI request');
-    btTestSocket.onmessage({data:JSON.stringify({ipaddr:'192.168.1.42',
+    btTestSocket.onmessage({data:JSON.stringify({ipaddr:'192.0.2.13',
       payload:[{id:'rssi',value:-57}]})});
-    check(!document.querySelector('.site-footer').textContent.includes('192.168.1.42'),
+    check(!document.querySelector('.site-footer').textContent.includes('192.0.2.13'),
       'footer ignores runtime IP');
     check(get('system-version').textContent === '0.8.0-dev', 'identity firmware fallback');
     check(get('system-build').textContent === '192a400', 'identity build');
@@ -1618,7 +1619,7 @@ setTimeout(async () => {
     check(get('update-build').textContent === '192a400', 'update build');
     check(get('update-profile').textContent === 'L0', 'update profile');
     check(get('system-profile').textContent === 'L0', 'identity profile fallback');
-    check(get('system-ip').textContent === '192.168.1.42', 'legacy IP field');
+    check(get('system-ip').textContent === '192.0.2.13', 'legacy IP field');
     check(get('system-rssi').textContent === '-57 dBm', 'legacy RSSI field');
     check(get('system-psram').textContent !== 'Brak', 'missing snapshot is not no-PSRAM');
     const systemInfo = {mac:'AA:BB:CC:DD:EE:FF', rssi:-57,
@@ -1628,7 +1629,7 @@ setTimeout(async () => {
     btTestSocket.receiveSystem(systemInfo);
     check(get('system-version').textContent === '0.8.0-dev', 'system firmware');
     check(get('system-profile').textContent === 'L0', 'system profile');
-    check(get('system-ip').textContent === '192.168.1.42', 'system IP');
+    check(get('system-ip').textContent === '192.0.2.13', 'system IP');
     check(get('system-rssi').textContent === '-57 dBm', 'system RSSI');
     check(get('system-uptime').textContent === '04:31:18', 'formatted uptime below one day');
     systemInfo.uptimeSeconds = 2*86400+4*3600+31*60+18;

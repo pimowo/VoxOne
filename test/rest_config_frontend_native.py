@@ -34,7 +34,12 @@ const hardwareFeedback={textContent:'',dataset:{}};
 const hardwareSaveRestart={disabled:false}, hardwareDirtyBadge={hidden:true};
 const hardwareInputLabels={};
 let missingHardwareResult=false, hardwareReadStatus=200;
-function replaceHardwareOptions(select,options,value){select.value=value;}
+const document = {createElement: () => ({})};
+for (const select of [hardwareDisplay,hardwareInput,hardwareAudio]) {
+  select.options = [];
+  select.replaceChildren = function(){this.options=[];};
+  select.append = function(option){this.options.push(option);};
+}
 function text(){}
 function send(){throw new Error('Hardware must not send reboot or other WS commands');}
 function waitForDeviceRestart(){throw new Error('Hardware must not restart');}
@@ -97,6 +102,26 @@ const event = {preventDefault(){}};
 '''
 TESTS = r'''
 (async()=>{
+  const options=[{value:'none',label:'Brak',implemented:true,selectable:true},
+    {value:'ssd1322_256x64',label:'SSD1322',implemented:false,selectable:false}];
+  replaceHardwareOptions(hardwareDisplay,options,'ssd1322_256x64');
+  assert.equal(hardwareDisplay.value,'ssd1322_256x64');
+  assert(hardwareDisplay.options[1].disabled);
+  assert(hardwareDisplay.options[1].textContent.includes('niedostępny'));
+  assert(!hardwareDisplay.options[0].disabled);
+  replaceHardwareOptions(hardwareDisplay,options,'sh1106_128x64');
+  assert.equal(hardwareDisplay.value,'sh1106_128x64');
+  assert(hardwareDisplay.options[2].disabled);
+  assert(hardwareDisplay.options[2].textContent.includes('zapisany wcześniej'));
+  const snapshot={config:{display:'ssd1322_256x64'},supportedDisplays:options,
+    displayBackend:{active:null,status:'starting'}};
+  assert(hardwareDisplayStatus(snapshot).includes('niepotwierdzony'));
+  snapshot.displayBackend={active:'none',status:'disabled',bootFallback:true,restartRequired:true};
+  assert(hardwareDisplayStatus(snapshot).includes('Uruchomiony: Brak'));
+  assert(hardwareDisplayStatus(snapshot).includes('Przy starcie'));
+  assert(hardwareDisplayStatus(snapshot).includes('czeka'));
+  snapshot.displayBackend={active:null,status:'failed'};
+  assert(hardwareDisplayStatus(snapshot).includes('nie powiodła'));
   for (const submit of [saveHaSettings, saveTftTheme]) {
     reset(); await submit(event);
     assert.equal(posts,1);assert.equal(gets,3);
@@ -209,12 +234,15 @@ def main():
     if not args.node:
         parser.error('Node is required; specify --node (no packages are installed)')
     source = (ROOT / 'web-src/voxone.js').read_text()
-    script = PREFIX + '\n'.join(extract_function(source, name) for name in (
+    options_start = source.index('function replaceHardwareOptions(')
+    options_end = source.index('function hardwareDisplayStatus(', options_start)
+    script = PREFIX + source[options_start:options_end] + '\n'.join(extract_function(source, name) for name in (
         'async function awaitConfigPersistence', 'async function saveHaSettings',
         'async function saveTftTheme', 'async function savePowerMode',
         'async function loadPowerMode', 'function renderPowerMode',
         'async function saveHardwareConfig', 'async function loadHardwareConfig',
         'function hardwareSaveError', 'function setHardwareFeedback',
+        'function hardwareDisplayStatus',
         'function hardwareDirty', 'function hardwareSelectionSaveable',
         'function renderHardwareFormState')) + TESTS
     with tempfile.TemporaryDirectory(prefix='voxone-rest-frontend-') as work:

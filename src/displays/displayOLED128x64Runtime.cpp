@@ -232,7 +232,9 @@ void DspCore::initDisplay() {
       voxone::hardware::currentHardware(),
       voxone::display_backend::compiledBackends(
           voxone::hardware::currentHardware()));
-  if (!begin(selection.controller, selection.profile))
+  const bool initialized = begin(selection.controller, selection.profile);
+  voxone::display_backend::completeActivation(initialized);
+  if (!initialized)
     Serial.println(F("Runtime OLED backend initialization failed; display disabled"));
 #include "tools/oledcolorfix.h"
   cp437(true);

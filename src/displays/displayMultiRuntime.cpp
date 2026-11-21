@@ -153,7 +153,9 @@ void DspCore::initDisplay() {
       voxone::hardware::currentHardware(),
       voxone::display_backend::compiledBackends(
           voxone::hardware::currentHardware()));
-  if (!begin(selection)) {
+  const bool initialized = begin(selection);
+  voxone::display_backend::completeActivation(initialized);
+  if (!initialized) {
     Serial.println(F("Runtime display backend initialization failed"));
     return;
   }

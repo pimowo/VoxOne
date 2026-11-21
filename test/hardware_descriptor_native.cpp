@@ -197,15 +197,12 @@ int main() {
   assert(caps.supportedDisplays ==
          (displaySupport(DisplayKind::St7796_480x320) |
           displaySupport(DisplayKind::Ssd1322_256x64) |
-          displaySupport(DisplayKind::Gc9a01_240x240) |
-          displaySupport(DisplayKind::Ssd1306_128x64) |
-          displaySupport(DisplayKind::Ssd1309_128x64) |
-          displaySupport(DisplayKind::Sh1106_128x64)));
+          displaySupport(DisplayKind::Gc9a01_240x240)));
   assert(caps.supportsDisplay(DisplayKind::Ssd1322_256x64));
   assert(caps.supportsDisplay(DisplayKind::Gc9a01_240x240));
-  assert(caps.supportsDisplay(DisplayKind::Ssd1306_128x64));
-  assert(caps.supportsDisplay(DisplayKind::Ssd1309_128x64));
-  assert(caps.supportsDisplay(DisplayKind::Sh1106_128x64));
+  assert(!caps.supportsDisplay(DisplayKind::Ssd1306_128x64));
+  assert(!caps.supportsDisplay(DisplayKind::Ssd1309_128x64));
+  assert(!caps.supportsDisplay(DisplayKind::Sh1106_128x64));
   assert(!caps.supportsDisplay(DisplayKind::Ch1116g_128x64));
   assert(d.spi.mosi == 11 && d.spi.sck == 12 && d.spi.miso == 13);
   assert(d.display.cs == 10 && d.display.dc == 9 && d.display.backlight == 14);
@@ -256,15 +253,13 @@ int main() {
          (displaySupport(DisplayKind::St7796_480x320) |
           displaySupport(DisplayKind::Ssd1322_256x64) |
           displaySupport(DisplayKind::Gc9a01_240x240) |
-          displaySupport(DisplayKind::Ssd1306_128x64) |
-          displaySupport(DisplayKind::Ssd1309_128x64) |
-          displaySupport(DisplayKind::Sh1106_128x64)));
+          displaySupport(DisplayKind::St7920_128x64)));
   assert(caps.supportsDisplay(DisplayKind::St7796_480x320));
   assert(caps.supportsDisplay(DisplayKind::Ssd1322_256x64));
   assert(caps.supportsDisplay(DisplayKind::Gc9a01_240x240));
-  assert(caps.supportsDisplay(DisplayKind::Ssd1306_128x64));
-  assert(caps.supportsDisplay(DisplayKind::Ssd1309_128x64));
-  assert(caps.supportsDisplay(DisplayKind::Sh1106_128x64));
+  assert(!caps.supportsDisplay(DisplayKind::Ssd1306_128x64));
+  assert(!caps.supportsDisplay(DisplayKind::Ssd1309_128x64));
+  assert(!caps.supportsDisplay(DisplayKind::Sh1106_128x64));
   assert(!caps.supportsDisplay(DisplayKind::Ch1116g_128x64));
   assert(d.spi.mosi == 11 && d.spi.sck == 12 && d.spi.miso == 13);
   assert(d.i2c.sda == 8 && d.i2c.scl == 7);
@@ -301,11 +296,12 @@ int main() {
   assert(layout.width == 128 && layout.height == 64 && layout.monochrome);
   assert(d.display.bus == BusKind::I2c);
   assert(caps.supportedDisplays ==
-         (displaySupport(DisplayKind::Ssd1306_128x64) |
+         (displaySupport(DisplayKind::Ssd1306_128x32) |
+          displaySupport(DisplayKind::Ssd1306_128x64) |
           displaySupport(DisplayKind::Ssd1309_128x64) |
           displaySupport(DisplayKind::Sh1106_128x64) |
           displaySupport(DisplayKind::Ch1116g_128x64)));
-  assert(!caps.supportsDisplay(DisplayKind::Ssd1306_128x32));
+  assert(caps.supportsDisplay(DisplayKind::Ssd1306_128x32));
   assert(caps.supportsDisplay(DisplayKind::Ssd1306_128x64));
   assert(caps.supportsDisplay(DisplayKind::Ssd1309_128x64));
   assert(caps.supportsDisplay(DisplayKind::Sh1106_128x64));
@@ -352,11 +348,12 @@ int main() {
   assert(layout.width == 128 && layout.height == 64 && layout.monochrome);
   assert(d.display.bus == BusKind::I2c);
   assert(caps.supportedDisplays ==
-         (displaySupport(DisplayKind::Ssd1306_128x64) |
+         (displaySupport(DisplayKind::Ssd1306_128x32) |
+          displaySupport(DisplayKind::Ssd1306_128x64) |
           displaySupport(DisplayKind::Ssd1309_128x64) |
           displaySupport(DisplayKind::Sh1106_128x64) |
           displaySupport(DisplayKind::Ch1116g_128x64)));
-  assert(!caps.supportsDisplay(DisplayKind::Ssd1306_128x32));
+  assert(caps.supportsDisplay(DisplayKind::Ssd1306_128x32));
   assert(caps.supportsDisplay(DisplayKind::Ssd1306_128x64));
   assert(caps.supportsDisplay(DisplayKind::Ssd1309_128x64));
   assert(caps.supportsDisplay(DisplayKind::Sh1106_128x64));

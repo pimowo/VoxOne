@@ -601,6 +601,7 @@ def main():
                         str(ROOT / "src/core/websocket_command.cpp"), str(ROOT / "src/core/display_scroll.cpp"),
                         str(ROOT / "src/hardware/runtime_hardware_config.cpp"),
                         str(ROOT / "src/hardware/runtime_hardware_web.cpp"),
+                        str(ROOT / "src/displays/display_backend_selection.cpp"),
                         str(ROOT / "src/hardware/hardware_descriptor.cpp"),
                         "-o", str(binary)], check=True)
         subprocess.run([str(binary)], cwd=work, check=True)

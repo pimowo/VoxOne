@@ -6,6 +6,13 @@ checkpointów pozostaje w historii Git i w istniejących raportach.
 
 ## 1. HIL PENDING (do fizycznego przetestowania przez użytkownika)
 
+- [ ] UI UNIFICATION ETAP 2/8: po osobnej zgodzie wykonać fizyczny HIL
+  rozdzielenia SUPPORTED/IMPLEMENTED/ACTIVE: M0 SSD1322, L0 ST7796S,
+  S0 małe OLED i DIN0 bez ekranu. Potwierdzić raport inicjalizacji/fallbacku,
+  zachowanie zapisanych wyborów i blokadę niedostępnych backendów w WWW.
+  Ten etap nie wdraża firmware ani nowych sterowników.
+  Dowody software: `/home/piotrek/voxone-hil/VOXONE-UI-BACKENDS-STAGE2-20261121/`.
+
 - [ ] Po VOXONE-STABILIZE-03 fizycznie potwierdzić na L0/S0 szybkie zmiany
   Tone/Bass/Middle/Treble/presetów i Balance podczas PCM, STOP oraz zmian
   źródła/sample rate i ponownego PLAY. Sprawdzić odsłuchowo przejścia bez

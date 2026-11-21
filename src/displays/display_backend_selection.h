@@ -82,6 +82,23 @@ Selection select(const hardware::RuntimeHardwareConfig& requested,
                  const hardware::HardwareDescriptor& hardware,
                  CompiledBackends compiled);
 
+// Availability is independent of the profile's allowed hardware matrix.
+bool implemented(hardware::RuntimeDisplay display,
+                 const hardware::HardwareDescriptor& hardware,
+                 CompiledBackends compiled);
+
+enum class ActivationStatus : uint8_t { NotStarted, Starting, Disabled, Ready, Failed };
+struct RuntimeStatus {
+  hardware::RuntimeDisplay requested;
+  hardware::RuntimeDisplay selected;
+  ActivationStatus status;
+};
+void beginActivation(const hardware::RuntimeHardwareConfig& requested,
+                     const Selection& selected);
+void completeActivation(bool ready);
+RuntimeStatus runtimeStatus();
+const char* activationStatusName(ActivationStatus status);
+
 const char* runtimeDisplayName(hardware::RuntimeDisplay display);
 const char* controllerName(display_profile::ControllerId controller);
 const char* profileName(display_profile::ProfileId profile);

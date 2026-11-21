@@ -94,7 +94,7 @@ void testUnsupportedDisplayDoesNotOwnRecovery() {
   assert(safe.usedBuildDefault);
   DisplayKind safeKind = DisplayKind::None;
   assert(runtimeDisplayKind(safe.display, safeKind));
-  assert(hardware.capabilities.supportsDisplay(safeKind));
+  assert(safeKind == DisplayKind::None || hardware.capabilities.supportsDisplay(safeKind));
   assert(safe.display == defaults.display);
 }
 

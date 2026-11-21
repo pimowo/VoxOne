@@ -1,4 +1,5 @@
 #include "runtime_hardware_web.h"
+#include "../displays/display_backend_selection.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -14,7 +15,7 @@ constexpr RuntimeDisplay kDisplays[] = {
     RuntimeDisplay::Ch1116g_128x64, RuntimeDisplay::Sh1106_128x64,
     RuntimeDisplay::St7789_284x76,
     RuntimeDisplay::St7796s_480x320, RuntimeDisplay::Ssd1322_256x64,
-    RuntimeDisplay::Gc9a01_240x240};
+    RuntimeDisplay::Gc9a01_240x240, RuntimeDisplay::St7920_128x64};
 constexpr RuntimeInput kInputs[] = {
     RuntimeInput::None, RuntimeInput::Ec11, RuntimeInput::Buttons3};
 constexpr RuntimeAudioOutput kAudioOutputs[] = {
@@ -30,15 +31,13 @@ struct CatalogItem {
 
 constexpr CatalogItem kLargeDisplays[] = {
     {"none", "Brak", ""},
-    {"ssd1306_128x32", "SSD1306_128X32", ""},
-    {"ssd1306_128x64", "SSD1306_128X64", ""},
-    {"ssd1309_128x64", "SSD1309_128X64", ""},
-    {"ch1116_128x64", "CH1116G_128X64", ""},
-    {"sh1106_128x64", "SH1106_128X64", ""},
-    {"st7290_128x64_tbd", "ST7290_128X64 (?)",
-     "Kontroler do potwierdzenia"},
-    {"st7789v_320x240", "ST7789V_320X240", ""},
     {"ssd1322_256x64", "SSD1322_256X64", ""},
+    {"st7796s_480x320", "ST7796S_480X320", ""},
+    {"gc9a01_240x240", "GC9A01_240X240", ""}};
+constexpr CatalogItem kMediumDisplays[] = {
+    {"none", "Brak", ""},
+    {"ssd1322_256x64", "SSD1322_256X64", ""},
+    {"st7920_128x64", "ST7920_128X64", ""},
     {"st7796s_480x320", "ST7796S_480X320", ""},
     {"gc9a01_240x240", "GC9A01_240X240", ""}};
 constexpr CatalogItem kSmallDisplays[] = {
@@ -87,8 +86,8 @@ void catalog(const CatalogItem (&items)[N], const CatalogItem*& output,
 
 void displayCatalog(BoardId board, const CatalogItem*& output, size_t& count) {
   switch (board) {
-    case BoardId::BoardL0:
-    case BoardId::BoardM0: catalog(kLargeDisplays, output, count); return;
+    case BoardId::BoardL0: catalog(kLargeDisplays, output, count); return;
+    case BoardId::BoardM0: catalog(kMediumDisplays, output, count); return;
     case BoardId::BoardS0:
     case BoardId::BoardDIN0: catalog(kSmallDisplays, output, count); return;
   }
@@ -194,6 +193,7 @@ const char* runtimeDisplayWebLabel(RuntimeDisplay display) {
     case RuntimeDisplay::Ch1116g_128x64: return "CH1116G_128X64";
     case RuntimeDisplay::Ssd1322_256x64: return "SSD1322_256X64";
     case RuntimeDisplay::Gc9a01_240x240: return "GC9A01_240X240";
+    case RuntimeDisplay::St7920_128x64: return "ST7920_128X64";
   }
   return nullptr;
 }
@@ -280,12 +280,19 @@ bool appendOptions(JsonWriter& writer, const HardwareDescriptor& hardware,
       status = supportedStatus(
           true, inputPhysicallyValidated(hardware.board.id, input));
     }
+    RuntimeDisplay optionDisplay = RuntimeDisplay::None;
+    const bool executable = !displays ||
+        (parseRuntimeDisplayWebValue(options[index].value, optionDisplay) &&
+         display_backend::implemented(optionDisplay, hardware,
+                                      display_backend::compiledBackends(hardware)));
+    if (displays && !executable) status = HardwareRoadmapStatus::Planned;
     if (!writer.append(
             "{\"value\":\"%s\",\"label\":\"%s\",\"status\":\"%s\","
-            "\"statusLabel\":\"%s\"}",
+            "\"statusLabel\":\"%s\",\"supported\":true,\"implemented\":%s,\"selectable\":%s}",
             options[index].value, options[index].label,
             hardwareRoadmapStatusValue(status),
-            hardwareRoadmapStatusLabel(status))) return false;
+            hardwareRoadmapStatusLabel(status), executable ? "true" : "false",
+            executable ? "true" : "false")) return false;
   }
   return true;
 }
@@ -354,6 +361,7 @@ const char* runtimeDisplayWebValue(RuntimeDisplay display) {
     case RuntimeDisplay::Ch1116g_128x64: return "ch1116_128x64";
     case RuntimeDisplay::Ssd1322_256x64: return "ssd1322_256x64";
     case RuntimeDisplay::Gc9a01_240x240: return "gc9a01_240x240";
+    case RuntimeDisplay::St7920_128x64: return "st7920_128x64";
   }
   return nullptr;
 }
@@ -426,6 +434,21 @@ size_t supportedRuntimeDisplayOptions(
   return count;
 }
 
+size_t selectableRuntimeDisplayOptions(
+    const HardwareDescriptor& hardware, RuntimeHardwareWebOption* output,
+    size_t capacity) {
+  size_t count = 0;
+  const auto compiled = display_backend::compiledBackends(hardware);
+  for (RuntimeDisplay display : kDisplays) {
+    if (!displaySupported(display, hardware.capabilities) ||
+        !display_backend::implemented(display, hardware, compiled)) continue;
+    if (output && count < capacity)
+      output[count] = {runtimeDisplayWebValue(display), runtimeDisplayWebLabel(display)};
+    ++count;
+  }
+  return count;
+}
+
 size_t supportedRuntimeInputOptions(
     const HardwareCapabilities& capabilities, RuntimeHardwareWebOption* output,
     size_t capacity) {
@@ -468,12 +491,14 @@ size_t hardwareDisplayRoadmap(const HardwareDescriptor& hardware,
     RuntimeDisplay runtime = RuntimeDisplay::None;
     const bool runtimeKnown = parseRuntimeDisplayWebValue(items[index].value,
                                                            runtime);
+    const bool executable = runtimeKnown && display_backend::implemented(
+        runtime, hardware, display_backend::compiledBackends(hardware));
     const HardwareRoadmapStatus status = supportedStatus(
-        supported, runtimeKnown &&
+        supported && executable, runtimeKnown &&
                        displayPhysicallyValidated(hardware.board.id, runtime));
     if (output && index < capacity)
       output[index] = {items[index].value, items[index].label,
-                       items[index].note, status, supported,
+                       items[index].note, status, supported && executable,
                        runtimeKnown && config.display == runtime};
   }
   return itemCount;
@@ -564,7 +589,11 @@ RuntimeHardwareValidation makeRuntimeHardwareWebCandidate(
   if (!parseRuntimeDisplayWebValue(displayValue, candidate.display) ||
       !parseRuntimeInputWebValue(inputValue, candidate.input))
     return RuntimeHardwareValidation::Invalid;
-  return validateRuntimeHardwareConfig(candidate, capabilities);
+  const auto validation = validateRuntimeHardwareConfig(candidate, capabilities);
+  if (validation != RuntimeHardwareValidation::Valid) return validation;
+  return display_backend::implemented(candidate.display, currentHardware(),
+      display_backend::compiledBackends(currentHardware()))
+          ? RuntimeHardwareValidation::Valid : RuntimeHardwareValidation::Unsupported;
 }
 
 RuntimeHardwareValidation makeRuntimeHardwareWebCandidate(
@@ -582,7 +611,11 @@ RuntimeHardwareValidation makeRuntimeHardwareWebCandidate(
     return RuntimeHardwareValidation::Invalid;
   if (!capabilities.supportsAudioOutput(audio))
     return RuntimeHardwareValidation::Unsupported;
-  return validateRuntimeHardwareConfig(candidate, capabilities);
+  const auto validation = validateRuntimeHardwareConfig(candidate, capabilities);
+  if (validation != RuntimeHardwareValidation::Valid) return validation;
+  return display_backend::implemented(candidate.display, currentHardware(),
+      display_backend::compiledBackends(currentHardware()))
+          ? RuntimeHardwareValidation::Valid : RuntimeHardwareValidation::Unsupported;
 }
 
 bool formatRuntimeHardwareWebJson(char* output, size_t capacity,
@@ -592,7 +625,7 @@ bool formatRuntimeHardwareWebJson(char* output, size_t capacity,
   const char* input = runtimeInputWebValue(config.input);
   const char* audio = runtimeAudioOutputWebValue(config.audio);
   if (!display || !input || !audio ||
-      validateRuntimeHardwareConfig(config, hardware.capabilities) !=
+      validateStoredRuntimeHardwareConfig(config, hardware) !=
           RuntimeHardwareValidation::Valid)
     return false;
   const char* mcu = hardware.board.mcu == McuFamily::Esp32S3
@@ -622,7 +655,38 @@ bool formatRuntimeHardwareWebJson(char* output, size_t capacity,
   count = hardwareModuleRoadmap(hardware, roadmap, 12);
   writer.append("],\"modules\":[");
   appendRoadmap(writer, roadmap, count);
-  writer.append(" ]},\"restartRequired\":false}");
+  writer.append(" ]},");
+  const auto resolved = display_backend::select(config, hardware,
+      display_backend::compiledBackends(hardware));
+  const auto active = display_backend::runtimeStatus();
+  const bool started = active.status != display_backend::ActivationStatus::NotStarted;
+  const bool ready = active.status == display_backend::ActivationStatus::Ready;
+  const bool disabled = active.status == display_backend::ActivationStatus::Disabled;
+  const bool fallback = resolved.display != config.display;
+  const bool supported = displaySupported(config.display, hardware.capabilities);
+  const bool implemented = display_backend::implemented(config.display, hardware,
+      display_backend::compiledBackends(hardware));
+  writer.append("\"displayBackend\":{\"requested\":\"%s\",\"requestedController\":\"%s\","
+      "\"supported\":%s,\"implemented\":%s,\"resolved\":\"%s\","
+      "\"resolvedController\":\"%s\",\"fallback\":%s,\"fallbackReason\":\"%s\","
+      "\"status\":\"%s\",\"bootRequested\":\"%s\",\"bootSelected\":\"%s\","
+      "\"bootFallback\":%s,\"active\":",
+      display, display_backend::controllerName(runtimeDisplayController(config.display)),
+      supported ? "true" : "false", implemented ? "true" : "false",
+      runtimeDisplayWebValue(resolved.display), display_backend::controllerName(resolved.controller),
+      fallback ? "true" : "false", !fallback ? "none" :
+          !implemented ? "not_implemented" : !supported ? "unsupported" : "invalid",
+      display_backend::activationStatusName(active.status),
+      started ? runtimeDisplayWebValue(active.requested) : "unknown",
+      started ? runtimeDisplayWebValue(active.selected) : "unknown",
+      started && active.requested != active.selected ? "true" : "false");
+  if (ready || disabled) writer.append("\"%s\",\"activeController\":\"%s\"",
+      runtimeDisplayWebValue(active.selected),
+      display_backend::controllerName(runtimeDisplayController(active.selected)));
+  else writer.append("null,\"activeController\":null");
+  const char* restartRequired = started && active.requested != config.display ? "true" : "false";
+  writer.append(",\"restartRequired\":%s},\"restartRequired\":%s}",
+      restartRequired, restartRequired);
   return writer.valid();
 }
 

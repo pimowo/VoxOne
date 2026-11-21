@@ -1,5 +1,6 @@
 #include "../src/hardware/runtime_hardware_web.h"
 #include "../profiles/profile.h"
+#include "../src/displays/display_backend_selection.h"
 
 #include <cassert>
 #include <cstring>
@@ -70,40 +71,37 @@ int main() {
   const size_t displayCount =
       supportedRuntimeDisplayOptions(capabilities, displays,
                                      kRuntimeDisplayOptionCapacity);
-  assert(displayCount == 2 || displayCount == 5 || displayCount == 7);
+  assert(displayCount >= 4 && displayCount <= 6);
   assert(std::strcmp(displays[0].value, "none") == 0);
   assert(std::strcmp(displays[0].label, "Brak") == 0);
 #if defined(VOXONE_PROFILE_S0) || defined(VOXONE_PROFILE_DIN0)
-  assert(displayCount == 5);
+  assert(displayCount == 6);
   assert(hasOption(displays, displayCount, "ssd1306_128x64"));
   assert(hasOption(displays, displayCount, "ssd1309_128x64"));
   assert(hasOption(displays, displayCount, "sh1106_128x64"));
   assert(hasOption(displays, displayCount, "ch1116_128x64"));
-  assert(!hasOption(displays, displayCount, "ssd1306_128x32"));
+  assert(hasOption(displays, displayCount, "ssd1306_128x32"));
   assert(!hasOption(displays, displayCount, "st7796s_480x320"));
   const char* const expectedRuntimeOledOptions[] = {
-      "none", "ssd1306_128x64",
+      "none", "ssd1306_128x32", "ssd1306_128x64",
       "ssd1309_128x64", "ch1116_128x64", "sh1106_128x64"};
   for (size_t index = 0; index < displayCount; ++index)
     assert(std::strcmp(displays[index].value,
                        expectedRuntimeOledOptions[index]) == 0);
 #elif defined(VOXONE_PROFILE_L0) || defined(VOXONE_PROFILE_M0)
-  assert(displayCount == 7);
   assert(hasOption(displays, displayCount, "st7796s_480x320"));
   assert(hasOption(displays, displayCount, "ssd1322_256x64"));
   assert(hasOption(displays, displayCount, "gc9a01_240x240"));
-  assert(hasOption(displays, displayCount, "ssd1306_128x64"));
-  assert(hasOption(displays, displayCount, "ssd1309_128x64"));
-  assert(hasOption(displays, displayCount, "sh1106_128x64"));
-  assert(!hasOption(displays, displayCount, "ch1116_128x64"));
-  assert(!hasOption(displays, displayCount, "ssd1306_128x32"));
-  const char* const expectedL0DisplayOptions[] = {
-      "none", "ssd1306_128x64", "ssd1309_128x64",
-      "sh1106_128x64", "st7796s_480x320", "ssd1322_256x64",
-      "gc9a01_240x240"};
-  for (size_t index = 0; index < displayCount; ++index)
-    assert(std::strcmp(displays[index].value,
-                       expectedL0DisplayOptions[index]) == 0);
+  assert(!hasOption(displays, displayCount, "ssd1306_128x64"));
+  assert(!hasOption(displays, displayCount, "ssd1309_128x64"));
+  assert(!hasOption(displays, displayCount, "sh1106_128x64"));
+#if defined(VOXONE_PROFILE_M0)
+  assert(displayCount == 5);
+  assert(hasOption(displays, displayCount, "st7920_128x64"));
+#else
+  assert(displayCount == 4);
+  assert(!hasOption(displays, displayCount, "st7920_128x64"));
+#endif
 #endif
 
   RuntimeHardwareWebOption inputs[3]{};
@@ -175,12 +173,12 @@ int main() {
   HardwareRoadmapItem displayRoadmap[12]{};
   const size_t displayRoadmapCount =
       hardwareDisplayRoadmap(hardware, current, displayRoadmap, 12);
-#if defined(VOXONE_PROFILE_L0) || defined(VOXONE_PROFILE_M0)
+#if defined(VOXONE_PROFILE_L0)
   const char* const expectedDisplays[] = {
-      "none", "ssd1306_128x32", "ssd1306_128x64", "ssd1309_128x64",
-      "ch1116_128x64", "sh1106_128x64", "st7290_128x64_tbd",
-      "st7789v_320x240", "ssd1322_256x64", "st7796s_480x320",
-      "gc9a01_240x240"};
+      "none", "ssd1322_256x64", "st7796s_480x320", "gc9a01_240x240"};
+#elif defined(VOXONE_PROFILE_M0)
+  const char* const expectedDisplays[] = {
+      "none", "ssd1322_256x64", "st7920_128x64", "st7796s_480x320", "gc9a01_240x240"};
 #elif defined(VOXONE_PROFILE_S0) || defined(VOXONE_PROFILE_DIN0)
   const char* const expectedDisplays[] = {
       "none", "ssd1306_128x32", "ssd1306_128x64",
@@ -194,18 +192,28 @@ int main() {
   assert(noneDisplay->status == HardwareRoadmapStatus::Supported);
   const HardwareRoadmapItem* plannedDisplay = findRoadmapItem(
       displayRoadmap, displayRoadmapCount, "ch1116_128x64");
-  assert(plannedDisplay);
 #if defined(VOXONE_PROFILE_S0) || defined(VOXONE_PROFILE_DIN0)
+  assert(plannedDisplay);
   assert(plannedDisplay->selectable);
   assert(plannedDisplay->status == HardwareRoadmapStatus::Untested);
 #else
-  assert(!plannedDisplay->selectable);
-  assert(plannedDisplay->status == HardwareRoadmapStatus::Planned);
+  assert(!plannedDisplay);
 #endif
   const HardwareRoadmapItem* currentDisplay = findRoadmapItem(
       displayRoadmap, displayRoadmapCount,
       runtimeDisplayWebValue(current.display));
   assert(currentDisplay && currentDisplay->selectable && currentDisplay->current);
+  for (size_t index = 0; index < displayRoadmapCount; ++index) {
+    RuntimeDisplay value;
+    assert(parseRuntimeDisplayWebValue(displayRoadmap[index].value, value));
+    const bool executable = voxone::display_backend::implemented(value, hardware,
+        voxone::display_backend::compiledBackends(hardware));
+    if (!executable) {
+      assert(!displayRoadmap[index].selectable);
+      assert(displayRoadmap[index].status == HardwareRoadmapStatus::Planned);
+    }
+  }
+
 
   HardwareRoadmapItem inputRoadmap[3]{};
   const size_t inputRoadmapCount =
@@ -285,7 +293,7 @@ int main() {
   assert(contains(snapshot, "\"roadmap\":{\"displays\":["));
   assert(contains(snapshot, "\"audio\":["));
   assert(contains(snapshot, "\"modules\":["));
-  assert(contains(snapshot, "\"status\":\"planned\""));
+
   assert(contains(snapshot, "\"status\":\"untested\""));
   assert(contains(snapshot, "\"restartRequired\":false"));
   char shortJson[32];
@@ -309,8 +317,7 @@ int main() {
   assert(makeRuntimeHardwareWebCandidate(
              current, capabilities, "sh1106_128x64", "ec11",
              runtimeAudioOutputWebValue(current.audio), candidate) ==
-#if defined(VOXONE_PROFILE_M0) || defined(VOXONE_PROFILE_S0) || \
-    defined(VOXONE_PROFILE_DIN0) || defined(VOXONE_PROFILE_L0)
+#if defined(VOXONE_PROFILE_S0) || defined(VOXONE_PROFILE_DIN0)
          RuntimeHardwareValidation::Valid);
 #else
          RuntimeHardwareValidation::Unsupported);
@@ -423,18 +430,17 @@ int main() {
   FakeStorage displayNoneStorage;
   assert(saveRuntimeHardwareConfig(displayNoneStorage, current, noDisplay,
                                    capabilities) ==
-         RuntimeHardwareSaveStatus::Saved);
+         (current.display == RuntimeDisplay::None ? RuntimeHardwareSaveStatus::Unchanged : RuntimeHardwareSaveStatus::Saved));
   assert(loadRuntimeHardwareConfig(displayNoneStorage, hardware).config ==
          noDisplay);
 
   FakeStorage displayStorage;
   assert(saveRuntimeHardwareConfig(displayStorage, noDisplay, current,
                                    capabilities) ==
-         RuntimeHardwareSaveStatus::Saved);
+         (current.display == RuntimeDisplay::None ? RuntimeHardwareSaveStatus::Unchanged : RuntimeHardwareSaveStatus::Saved));
   assert(loadRuntimeHardwareConfig(displayStorage, hardware).config == current);
 
-#if defined(VOXONE_PROFILE_M0) || defined(VOXONE_PROFILE_S0) || \
-    defined(VOXONE_PROFILE_DIN0) || defined(VOXONE_PROFILE_L0)
+#if defined(VOXONE_PROFILE_S0) || defined(VOXONE_PROFILE_DIN0)
   RuntimeHardwareConfig sh1106 = current;
   sh1106.display = RuntimeDisplay::Sh1106_128x64;
   FakeStorage sh1106Storage;
@@ -475,7 +481,7 @@ int main() {
   FakeStorage inputNoneStorage;
   assert(saveRuntimeHardwareConfig(inputNoneStorage, current, noInput,
                                    capabilities) ==
-         RuntimeHardwareSaveStatus::Saved);
+         (current.input == RuntimeInput::None ? RuntimeHardwareSaveStatus::Unchanged : RuntimeHardwareSaveStatus::Saved));
   assert(loadRuntimeHardwareConfig(inputNoneStorage, hardware).config == noInput);
 
   RuntimeHardwareConfig buttonsInput = noInput;
@@ -492,11 +498,11 @@ int main() {
   requested.display = RuntimeDisplay::None;
   requested.input = RuntimeInput::None;
   assert(saveRuntimeHardwareConfig(storage, current, requested, capabilities) ==
-         RuntimeHardwareSaveStatus::Saved);
-  assert(storage.writes == 1);
+         (current == requested ? RuntimeHardwareSaveStatus::Unchanged : RuntimeHardwareSaveStatus::Saved));
+  assert(storage.writes == (current == requested ? 0u : 1u));
   const RuntimeHardwareLoadResult loaded =
       loadRuntimeHardwareConfig(storage, hardware);
-  assert(loaded.status == RuntimeHardwareLoadStatus::Loaded);
+  assert(loaded.status == (current == requested ? RuntimeHardwareLoadStatus::DefaultMissing : RuntimeHardwareLoadStatus::Loaded));
   assert(loaded.config == requested);
 
   char savedJson[192];
@@ -514,6 +520,61 @@ int main() {
   assert(formatRuntimeHardwareWebSaveJson(savedJson, sizeof(savedJson),
                                           requested, false));
   assert(contains(savedJson, "\"changed\":false"));
+
+  // Every public option must obey both the board matrix and the BIN inventory.
+  RuntimeHardwareWebOption selectable[kRuntimeDisplayOptionCapacity]{};
+  const auto selectableCount = selectableRuntimeDisplayOptions(hardware,
+      selectable, kRuntimeDisplayOptionCapacity);
+  const auto compiled = voxone::display_backend::compiledBackends(hardware);
+  for (unsigned value = 0; value <= 10; ++value) {
+    RuntimeDisplay display = static_cast<RuntimeDisplay>(value);
+    DisplayKind kind;
+    assert(runtimeDisplayKind(display, kind));
+    const bool allowed = (display == RuntimeDisplay::None || capabilities.supportsDisplay(kind)) &&
+        voxone::display_backend::implemented(display, hardware, compiled);
+    assert(hasOption(selectable, selectableCount, runtimeDisplayWebValue(display)) == allowed);
+    assert(makeRuntimeHardwareWebCandidate(current, capabilities,
+        runtimeDisplayWebValue(display), "none", candidate) ==
+        (allowed ? RuntimeHardwareValidation::Valid : RuntimeHardwareValidation::Unsupported));
+  }
+  using namespace voxone::display_backend;
+  assert(contains(snapshot, "\"status\":\"not_started\""));
+  assert(contains(snapshot, "\"active\":null"));
+  RuntimeHardwareConfig running = current;
+#if defined(VOXONE_PROFILE_DIN0)
+  running.display = RuntimeDisplay::Ssd1306_128x64;
+#endif
+  beginActivation(running, select(running, hardware, compiled));
+  assert(formatRuntimeHardwareWebJson(json, sizeof(json), hardware, running));
+  assert(contains(json, "\"status\":\"starting\""));
+  assert(contains(json, "\"active\":null"));
+  completeActivation(true);
+  assert(formatRuntimeHardwareWebJson(json, sizeof(json), hardware, noDisplay));
+  assert(contains(json, "\"active\":\"" + std::string(runtimeDisplayWebValue(running.display)) + "\""));
+  assert(contains(json, "\"restartRequired\":true"));
+  completeActivation(false);
+  assert(formatRuntimeHardwareWebJson(json, sizeof(json), hardware, running));
+  assert(contains(json, "\"status\":\"failed\""));
+  assert(contains(json, "\"active\":null"));
+  beginActivation(noDisplay, select(noDisplay, hardware, compiled));
+  assert(formatRuntimeHardwareWebJson(json, sizeof(json), hardware, noDisplay));
+  assert(contains(json, "\"active\":\"none\""));
+  assert(contains(json, "\"status\":\"disabled\""));
+#if defined(VOXONE_PROFILE_L0) || defined(VOXONE_PROFILE_M0)
+  RuntimeHardwareConfig legacy = current;
+  legacy.display = RuntimeDisplay::Sh1106_128x64;
+  beginActivation(legacy, select(legacy, hardware, compiled));
+  completeActivation(true);
+  assert(formatRuntimeHardwareWebJson(json, sizeof(json), hardware, legacy));
+  assert(contains(json, "\"supported\":false"));
+#if defined(VOXONE_PROFILE_L0)
+  assert(contains(json, "\"active\":\"sh1106_128x64\""));
+#else
+  assert(contains(json, "\"active\":\"ssd1322_256x64\""));
+  assert(contains(json, "\"bootFallback\":true"));
+  assert(contains(json, "\"fallbackReason\":\"not_implemented\""));
+#endif
+#endif
 
   // The web adapter only validates and persists a candidate. It neither
   // changes the build descriptor nor invokes display/input activation.

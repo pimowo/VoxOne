@@ -2112,8 +2112,8 @@ String firstBootTemplateValue(const String& name) {
   size_t count = 0;
   const char* selected = nullptr;
   if (name == "FIRST_BOOT_DISPLAY_OPTIONS") {
-    count = supportedRuntimeDisplayOptions(
-        capabilities, options, kRuntimeDisplayOptionCapacity);
+    count = selectableRuntimeDisplayOptions(
+        currentHardware(), options, kRuntimeDisplayOptionCapacity);
     selected = runtimeDisplayWebValue(config.display);
   } else if (name == "FIRST_BOOT_INPUT_OPTIONS") {
     count = supportedRuntimeInputOptions(capabilities, options, 5);

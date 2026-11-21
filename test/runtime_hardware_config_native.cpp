@@ -4,6 +4,7 @@
 
 #include <cassert>
 #include <cstring>
+#include <initializer_list>
 
 using namespace voxone::display_profile;
 using namespace voxone::hardware;
@@ -41,8 +42,8 @@ class FakeStorage : public RuntimeHardwareStorage {
 
 RuntimeDisplay unsupportedDisplay(const HardwareCapabilities& capabilities) {
   const RuntimeDisplay candidates[] = {
-      RuntimeDisplay::Ssd1306_128x64, RuntimeDisplay::Ssd1309_128x64,
-      RuntimeDisplay::St7789_284x76, RuntimeDisplay::St7796s_480x320,
+      RuntimeDisplay::St7789_284x76, RuntimeDisplay::Ssd1306_128x64,
+      RuntimeDisplay::Ssd1309_128x64, RuntimeDisplay::St7796s_480x320,
       RuntimeDisplay::Ssd1306_128x32, RuntimeDisplay::Sh1106_128x64,
       RuntimeDisplay::Ch1116g_128x64, RuntimeDisplay::Ssd1322_256x64,
       RuntimeDisplay::Gc9a01_240x240};
@@ -108,8 +109,8 @@ int main() {
   assert(defaults.display == RuntimeDisplay::Ssd1322_256x64);
   assert(defaults.input == RuntimeInput::Ec11);
 #elif defined(VOXONE_PROFILE_DIN0)
-  assert(defaults.display == RuntimeDisplay::Ssd1306_128x64);
-  assert(defaults.input == RuntimeInput::Ec11);
+  assert(defaults.display == RuntimeDisplay::None);
+  assert(defaults.input == RuntimeInput::None);
 #elif defined(VOXONE_PROFILE_L0)
   assert(defaults.display == RuntimeDisplay::St7796s_480x320);
   assert(defaults.input == RuntimeInput::Ec11);
@@ -190,8 +191,7 @@ int main() {
          RuntimeHardwareDecodeStatus::Valid);
   assert(decodedSh1106 == sh1106Record);
   assert(validateRuntimeHardwareConfig(sh1106Record, capabilities) ==
-#if defined(VOXONE_PROFILE_M0) || defined(VOXONE_PROFILE_S0) || \
-    defined(VOXONE_PROFILE_DIN0) || defined(VOXONE_PROFILE_L0)
+#if defined(VOXONE_PROFILE_S0) || defined(VOXONE_PROFILE_DIN0)
          RuntimeHardwareValidation::Valid);
 #else
          RuntimeHardwareValidation::Unsupported);
@@ -443,6 +443,30 @@ int main() {
          DisplayKind::Ssd1306_128x64);
 #endif
 #endif
+
+  // Historical choices survive the matrix change without rewriting the record.
+  for (RuntimeDisplay display : {RuntimeDisplay::Ssd1306_128x64,
+       RuntimeDisplay::Ssd1309_128x64, RuntimeDisplay::Sh1106_128x64}) {
+    RuntimeHardwareConfig legacy = defaults;
+    legacy.display = display;
+    legacy.input = RuntimeInput::Ec11;
+    putRecord(storage, legacy);
+    uint8_t before[32];
+    std::memcpy(before, storage.bytes, sizeof(before));
+    const auto restored = loadRuntimeHardwareConfig(storage, hardware);
+    assert(restored.status == RuntimeHardwareLoadStatus::Loaded);
+    assert(restored.config == legacy);
+    assert(std::memcmp(before, storage.bytes, sizeof(before)) == 0);
+  }
+  // New identities append to the version-1 record; no migration is necessary.
+  RuntimeHardwareConfig st7920 = defaults;
+  st7920.display = RuntimeDisplay::St7920_128x64;
+  putRecord(storage, st7920);
+  assert(storage.bytes[3] == 10);
+  RuntimeHardwareConfig decoded{};
+  assert(deserializeRuntimeHardwareConfig(storage.bytes, storage.size, decoded) ==
+         RuntimeHardwareDecodeStatus::Valid);
+  assert(decoded == st7920);
 
   storage.readError = true;
   loaded = loadRuntimeHardwareConfig(storage, hardware);

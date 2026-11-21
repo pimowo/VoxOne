@@ -2210,9 +2210,34 @@ window.VoxOneRestartWaiter = Object.freeze({
       const option = document.createElement("option");
       option.value = item.value;
       option.textContent = labels[item.value] || item.label;
+      option.disabled = item.selectable === false;
+      if (item.implemented === false) option.textContent += " — niedostępny w tym firmware";
+      select.append(option);
+    }
+    // Keep a historical saved selection visible; never silently replace it
+    // with the first allowed option after the supported matrix changes.
+    if (!supported.some(item => item.value === selected)) {
+      const option = document.createElement("option");
+      option.value = selected;
+      option.textContent = (labels[selected] || selected) + " — zapisany wcześniej";
+      option.disabled = true;
       select.append(option);
     }
     select.value = selected;
+  }
+
+  function hardwareDisplayStatus(snapshot) {
+    const backend = snapshot.displayBackend;
+    if (!backend) return "";
+    const label = value => value === "none" ? "Brak" :
+      (snapshot.supportedDisplays.find(item => item.value === value)?.label || value);
+    const actual = backend.active === null ? "niepotwierdzony" : label(backend.active);
+    let message = "Zapisany ekran: " + label(snapshot.config.display) +
+      ". Uruchomiony: " + actual + ".";
+    if (backend.status === "failed") message += " Inicjalizacja ekranu nie powiodła się.";
+    if (backend.bootFallback) message += " Przy starcie zastosowano ekran domyślny.";
+    if (backend.restartRequired) message += " Zapisany wybór czeka na ponowne uruchomienie.";
+    return message;
   }
 
   async function loadHardwareConfig() {
@@ -2240,7 +2265,7 @@ window.VoxOneRestartWaiter = Object.freeze({
       text("hardware-family", snapshot.family || "—");
       text("hardware-mcu", snapshot.mcu || "—");
       hardwareConfigLoaded = true;
-      setHardwareFeedback("");
+      setHardwareFeedback(hardwareDisplayStatus(snapshot));
     } catch (error) {
       hardwareConfigLoaded = false;
       savedHardwareConfig = null;
@@ -2252,7 +2277,7 @@ window.VoxOneRestartWaiter = Object.freeze({
 
   function hardwareSaveError(error) {
     if (error === "unsupported_hardware")
-      return "Wybrana konfiguracja nie jest obsługiwana przez tę rodzinę sprzętu.";
+      return "Wybrana konfiguracja nie jest dostępna dla tej rodziny sprzętu lub w tym firmware.";
     if (error === "invalid_value" || error === "missing_field")
       return "Urządzenie odrzuciło nieprawidłową konfigurację sprzętu.";
     if (error === "storage_failed")

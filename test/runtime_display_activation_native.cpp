@@ -83,11 +83,7 @@ int main() {
   assert(compiled.contains(ControllerId::Ssd1306));
   assert(compiled.contains(ControllerId::Ssd1309));
   assert(compiled.contains(ControllerId::Sh1106));
-#if defined(VOXONE_PROFILE_S0) || defined(VOXONE_PROFILE_DIN0)
-  assert(compiled.contains(ControllerId::Ch1116g));
-#else
-  assert(!compiled.contains(ControllerId::Ch1116g));
-#endif
+assert(compiled.contains(ControllerId::Ch1116g));
 #if defined(VOXONE_PROFILE_S0)
   assert(selected.profile == ProfileId::Oled128x64);
 #elif defined(VOXONE_PROFILE_L0)
@@ -97,7 +93,7 @@ int main() {
   assert(selected.profile == ProfileId::St7796_480x320);
   assert(rendererKind(selected) == RendererKind::St7796);
 #else
-  assert(selected.profile == ProfileId::Oled128x64);
+  assert(selected.profile == ProfileId::None);
 #endif
 
   RuntimeHardwareConfig stored = defaults;
@@ -110,8 +106,9 @@ int main() {
   stored.display = RuntimeDisplay::Ssd1306_128x64;
   assert(select(stored, hardware, compiled).controller == ControllerId::Ssd1306);
 #else
-  assert(defaults.display == RuntimeDisplay::Ssd1306_128x64);
-  assert(selected.controller == ControllerId::Ssd1306);
+  assert(defaults.display == RuntimeDisplay::None);
+  assert(defaults.input == RuntimeInput::None);
+  assert(selected.controller == ControllerId::None);
   stored.display = RuntimeDisplay::Ssd1309_128x64;
   assert(select(stored, hardware, compiled).controller == ControllerId::Ssd1309);
 #endif
@@ -236,6 +233,36 @@ int main() {
   selected = select(ignored, hardware, compiled);
   assert(selected.usedBuildDefault);
   assert(selected.display == defaults.display);
+#endif
+
+  // Even an inconsistent build inventory must never activate a missing default.
+  RuntimeHardwareConfig invalidBuild = defaults;
+  invalidBuild.display = RuntimeDisplay::Gc9a01_240x240;
+  const auto noBackend = select(invalidBuild, hardware, CompiledBackends{0, false});
+  assert(noBackend.display == RuntimeDisplay::None);
+  assert(!activationPlan(noBackend).initializeBackend);
+  assert(runtimeStatus().status == ActivationStatus::NotStarted);
+  beginActivation(noneBoth, select(noneBoth, hardware, compiled));
+  assert(runtimeStatus().status == ActivationStatus::Disabled);
+  completeActivation(true);
+  assert(runtimeStatus().status == ActivationStatus::Disabled);
+  RuntimeHardwareConfig working = defaults;
+#if defined(VOXONE_PROFILE_DIN0)
+  working.display = RuntimeDisplay::Ssd1306_128x64;
+#endif
+  beginActivation(working, select(working, hardware, compiled));
+  assert(runtimeStatus().status == ActivationStatus::Starting);
+  completeActivation(false);
+  assert(runtimeStatus().status == ActivationStatus::Failed);
+  completeActivation(true);
+  assert(runtimeStatus().status == ActivationStatus::Ready);
+  assert(runtimeStatus().selected == working.display);
+  assert(!implemented(RuntimeDisplay::St7920_128x64, hardware, compiled));
+  assert(!implemented(RuntimeDisplay::Gc9a01_240x240, hardware, compiled));
+#if defined(VOXONE_PROFILE_L0)
+  assert(!implemented(RuntimeDisplay::Ssd1322_256x64, hardware, compiled));
+#elif defined(VOXONE_PROFILE_M0)
+  assert(!implemented(RuntimeDisplay::St7796s_480x320, hardware, compiled));
 #endif
 
   HardwareDescriptor noDisplay = hardware;
