@@ -54,6 +54,7 @@ void sourceManagerWebSnapshot(SourceWebSnapshot& snapshot);
 #if VOXONE_HAS_BT && VOXONE_PIN_MAP_COMPLETE
 #include "bt_transport.h"
 #include "bt_link_protocol.h"
+#include "source_vu_state.h"
 
 void sourceManagerBegin();
 void sourceManagerLoop();
@@ -61,6 +62,7 @@ void sourceManagerStopForUpdate();
 bool bluetoothSourceSelected();
 bool bluetoothAudioOutputAllowed();
 bool bluetoothPhysicallyConnected();
+SourceVuView sourceManagerDisplayVu(uint16_t dimension = 100);
 bool radioI2SOutputEnabled();
 #if VOXONE_BT_I2S_RX_ENABLED
 uint16_t sourceManagerGetVuLevel(uint16_t dimension, bool& playing);

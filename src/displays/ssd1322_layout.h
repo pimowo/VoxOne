@@ -11,14 +11,15 @@ constexpr uint16_t kFrameWidth = 1;
 constexpr uint16_t kMaximumWidth = kWidth - kFrameWidth * 2;
 constexpr uint16_t kBootLogoTop = 8;
 
-// V-Tom geometry adapted to the common VoxOne widgets.  This is the single
-// layout definition used by both the fixed M0 backend and runtime-selected L0.
+// Hi-Fi PLAYER geometry shared by fixed M0 and runtime-selected L0.  The
+// rightmost 48 px are reserved for vertical VU and transport; the scroll rows
+// never overlap those controls.
 const ScrollConfig meta PROGMEM =
-    {{1, 1, 2, WA_LEFT}, 170, 173, 5000, 2, 25};
+    {{1, 12, 2, WA_LEFT}, 170, 205, 5000, 2, 25};
 const ScrollConfig title1 PROGMEM =
-    {{1, 18, 1, WA_LEFT}, 170, 173, 5000, 2, 25};
+    {{1, 29, 1, WA_LEFT}, 170, 205, 5000, 2, 25};
 const ScrollConfig title2 PROGMEM =
-    {{1, 28, 1, WA_LEFT}, 170, 173, 5000, 2, 25};
+    {{1, 38, 1, WA_LEFT}, 170, 205, 5000, 2, 25};
 const ScrollConfig playlist PROGMEM =
     {{kFrameWidth, 30, 1, WA_LEFT}, 140, kMaximumWidth, 500, 2, 25};
 const ScrollConfig apTitle PROGMEM =

@@ -6,6 +6,21 @@ checkpointów pozostaje w historii Git i w istniejących raportach.
 
 ## 1. HIL PENDING (do fizycznego przetestowania przez użytkownika)
 
+- [ ] UI UNIFICATION ETAP 8/8: po osobnej zgodzie wykonać fizyczny HIL
+  nowego PLAYER Hi-Fi na SSD1322 256x64 na M0 i L0. Potwierdzić czytelność
+  źródła/EQ/głośności/BT/Wi-Fi, niezależne przewijanie stacji, wykonawcy i
+  tytułu, PLAY/PAUSE/STOP, dwuwierszowy bitrate/codec oraz rzeczywiste
+  pionowe VU L/R; Unavailable/Stale musi pozostać neutralne. Sprawdzić
+  RADIO MP3/AAC/FLAC, BT, DLNA, AUX, MUTE/LINE, brak zegara/IP/numeru stacji
+  na PLAYER, PLAYER -> STATIONS -> PLAYER i brak regresji ekranów systemowych.
+  Software: wspólny model przenosi znormalizowane VU Known/Unavailable/Stale,
+  a renderer nie odczytuje Playera ani SourceManagera. Bufor pozostaje 8192 B
+  4 bpp; RAM bez zmiany (M0 119648 B, L0 120504 B). Pełny
+  `tools/verify.ps1`: `RESULT: PASS`, exit 0, 200 testów natywnych,
+  ASan/UBSan, HIL diagnostics, buildy/fullimage L0/M0/S0/DIN0 i TX-only PASS.
+  PNG z natywnych framebufferów 256x64: RADIO/BT/DLNA/AUX/STOP/karuzela.
+  Dowody: `/home/piotrek/voxone-hil/VOXONE-UI-SSD1322-HIFI-STAGE8-20261122/`.
+
 - [ ] UI UNIFICATION ETAP 7/8: po osobnej zgodzie wykonać fizyczny HIL
   wybieranego SSD1322 256x64 na L0. Potwierdzić ekran na magistrali SPI
   SCK12/MOSI11, CS10, DC9, zachowanie bez przypisanego GPIO RESET oraz

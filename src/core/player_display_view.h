@@ -7,6 +7,7 @@
 
 #include "display_audio_info.h"
 #include "player_display_metadata.h"
+#include "source_vu_state.h"
 #include "station_metadata.h"
 #include "utf8_text.h"
 
@@ -25,6 +26,7 @@ struct PlayerDisplayView {
   uint8_t wifiLevel = 0;
   uint32_t sampleRate = 0;
   DisplayAudioInfo audioInfo{};
+  SourceVuView vu{};
   const char* audioCodecLabel = "";
 };
 

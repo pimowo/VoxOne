@@ -28,6 +28,7 @@
 #include "../displays/display_backend_selection.h"
 #include "../displays/display_update_widgets.h"
 #include "../displays/ssd1322_layout.h"
+#include "../displays/ssd1322_hifi_renderer.h"
 #include "../displays/widgets/widgets.h"
 #include "../displays/widgets/pages.h"
 #include "../displays/tools/l10n.h"
@@ -335,13 +336,11 @@ class SourceStatusWidget : public Widget {
 };
 
 #if VOXONE_DISPLAY_COMPILES_SSD1322
-// V-Tom reserves x=176..255 for date/clock, y=56 for the footer.
-// VoxOne uses its unused VU band for explicit source and transport state.
 class Ssd1322StatusWidget : public Widget {
  public:
   Ssd1322StatusWidget() { Widget::init({0, 0, 1, WA_LEFT}, WHITE, BLACK); }
   void loop() override {
-    if (_active && uint32_t(millis() - last_) >= 250) {
+    if (_active && voxone::vu::frameDue(millis(), last_)) {
       last_ = millis();
       _draw();
     }
@@ -352,31 +351,7 @@ class Ssd1322StatusWidget : public Widget {
     if (!_active) return;
     PlayerDisplayView view{};
     capturePlayerDisplayView(view, WiFi.RSSI());
-    dsp.setFont();
-    dsp.setTextSize(1);
-    dsp.setTextColor(WHITE, BLACK);
-    // Keep V-Tom's clock/metadata columns; VoxOne owns source and state.
-    dsp.fillRect(1, 42, 254, 8, BLACK);
-    dsp.setCursor(1, 42);
-    dsp.print(view.source == DisplaySourceKind::Radio
-                  ? "RADIO" : displaySourceLabel(view.source));
-    dsp.print(" ");
-    dsp.print(view.playback == DisplayPlaybackState::Paused
-                  ? "PAUSE" : displayPlaybackLabel(view.playback));
-    if (view.source == DisplaySourceKind::Bluetooth) {
-      dsp.print(view.btConnected ? "  CONNECTED" : "  NO PEER");
-    }
-    // Full-width audio row consumes the shared, freshness-aware view model.
-    char audio[40]{};
-    formatDisplayAudioDetails(audio, sizeof(audio), view.audioInfo);
-    dsp.fillRect(1, 56, 254, 8, BLACK);
-    dsp.setCursor(1, 56);
-    dsp.print(audio);
-    char text[16];
-    strftime(text, sizeof(text), "%d.%m.%Y", &network.timeinfo);
-    dsp.fillRect(176, 28, 80, 8, BLACK);
-    dsp.setCursor(256 - strlen(text) * 6, 28);
-    dsp.print(text);
+    voxone::ssd1322_hifi::render(dsp, view, runtimeEqPresetLabel());
   }
 };
 #endif
@@ -1857,7 +1832,7 @@ void Display::_buildPager(){
     if(_vuwidget) pages[PG_PLAYER]->addWidget(_vuwidget);
 #if VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7789_284X76
 #else
-    pages[PG_PLAYER]->addWidget(_clock);
+    if (!ssd1322Active()) pages[PG_PLAYER]->addWidget(_clock);
 #if VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7796_480X320
     if (st7796Active()) {
       if(_st7796Volume) pages[PG_PLAYER]->addWidget(_st7796Volume);

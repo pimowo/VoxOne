@@ -373,6 +373,51 @@ bool bluetoothPhysicallyConnected() {
   return connected;
 }
 
+SourceVuView sourceManagerDisplayVu(uint16_t dimension) {
+  SourceVuView view{};
+  if (systemUpdateAudioBlocked() || dimension == 0) return view;
+  if (dimension > 100) dimension = 100;
+
+  bool bluetoothActive = false;
+  bool bluetoothConnected = false;
+  bool bluetoothPlaying = false;
+  uint16_t vuLeft = 0;
+  uint16_t vuRight = 0;
+  uint32_t lastDataMs = 0;
+  ActiveSource active = ActiveSource::Radio;
+  portENTER_CRITICAL(&sourceMux);
+  active = sourceState.active();
+  bluetoothActive = active == ActiveSource::Bluetooth;
+  bluetoothConnected = sourceState.bluetoothPhysicallyConnected();
+  // Protocol VU is measured by VoxOneBT before M0's optional local output.
+  // It remains real input telemetry when audio=none, so display validity must
+  // follow the negotiated transport rather than DAC availability.
+  bluetoothPlaying = sourceState.bluetoothPlaying();
+  sourceState.bluetoothRawVu(vuLeft, vuRight, lastDataMs);
+  portEXIT_CRITICAL(&sourceMux);
+
+  if (bluetoothActive) {
+    return sourceVuView(
+        bluetoothConnected, bluetoothPlaying,
+        btVuDataFresh(millis(), lastDataMs),
+        btVuScalePeak(vuLeft, dimension), btVuScalePeak(vuRight, dimension));
+  }
+
+  if (active == ActiveSource::Aux) return view;
+  const bool localVuAvailable = config.audioVuMeterEnabled() &&
+                                config.vuThresholdSnapshot() != 0;
+  const bool localPlaying = player.isRunning();
+  if (!localVuAvailable || !localPlaying)
+    return sourceVuView(localVuAvailable, localPlaying, false);
+
+  const SourceVuResult result = sourceVuSelect(
+      false, true, player.get_VUlevel(dimension), false, 0, 0, 0, millis(),
+      dimension);
+  return sourceVuView(true, true, true,
+                      static_cast<uint8_t>(result.levels >> 8),
+                      static_cast<uint8_t>(result.levels));
+}
+
 #if VOXONE_BT_I2S_RX_ENABLED
 uint16_t sourceManagerGetVuLevel(uint16_t dimension, bool& playing) {
   if (systemUpdateAudioBlocked()) { playing = false; return 0; }

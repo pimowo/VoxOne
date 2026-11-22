@@ -10,6 +10,40 @@ struct SourceVuResult {
   bool playing = false;
 };
 
+enum class SourceVuValueState : uint8_t {
+  Unavailable,
+  Known,
+  Stale,
+};
+
+// Renderer-facing, normalized amplitude.  A renderer must only draw active
+// levels when state is Known; Stale and Unavailable are neutral states.
+struct SourceVuView {
+  SourceVuValueState state = SourceVuValueState::Unavailable;
+  uint8_t left = 0;
+  uint8_t right = 0;
+  bool playing = false;
+};
+
+inline bool sourceVuValueKnown(SourceVuValueState state) {
+  return state == SourceVuValueState::Known;
+}
+
+inline SourceVuView sourceVuView(bool available, bool playing, bool fresh,
+                                 uint8_t left = 0, uint8_t right = 0) {
+  SourceVuView view{};
+  view.playing = playing;
+  if (!available) return view;
+  if (!playing || !fresh) {
+    view.state = SourceVuValueState::Stale;
+    return view;
+  }
+  view.state = SourceVuValueState::Known;
+  view.left = left;
+  view.right = right;
+  return view;
+}
+
 inline SourceVuResult sourceVuSelect(bool bluetoothActive,
                                      bool radioPlaying,
                                      uint16_t radioLegacyLevels,

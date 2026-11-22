@@ -5,6 +5,19 @@
 #include "../src/core/source_vu_state.h"
 
 int main() {
+  const SourceVuView unavailable = sourceVuView(false, true, true, 80, 70);
+  assert(unavailable.state == SourceVuValueState::Unavailable &&
+         unavailable.left == 0 && unavailable.right == 0);
+  const SourceVuView stopped = sourceVuView(true, false, true, 80, 70);
+  assert(stopped.state == SourceVuValueState::Stale && !stopped.playing &&
+         stopped.left == 0 && stopped.right == 0);
+  const SourceVuView stale = sourceVuView(true, true, false, 80, 70);
+  assert(stale.state == SourceVuValueState::Stale && stale.playing &&
+         stale.left == 0 && stale.right == 0);
+  const SourceVuView known = sourceVuView(true, true, true, 80, 70);
+  assert(sourceVuValueKnown(known.state) && known.playing &&
+         known.left == 80 && known.right == 70);
+
   assert(btVuScalePeak(0, 100) == 0);
   assert(btVuScalePeak(32768, 100) == 100);
   assert(btVuScalePeak(80, 100) == 0);     // below -50 dBFS

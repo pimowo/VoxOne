@@ -26,4 +26,7 @@ void capturePlayerDisplayView(PlayerDisplayView& out, int rssi) {
                         config.station.bitrate, config.configFmt,
                         runtime.lineOutEnabled, runtime.lineOutVolume,
                         pcm, player.sourceMediaActive());
+#if VOXONE_HAS_BT && VOXONE_PIN_MAP_COMPLETE
+  out.vu = sourceManagerDisplayVu();
+#endif
 }
