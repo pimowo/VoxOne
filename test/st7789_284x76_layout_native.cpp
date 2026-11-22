@@ -105,9 +105,13 @@ int main() {
   assert(delta.fillX + delta.fillWidth == updateBarInteriorWidth);
 
   const std::string display = readSource("src/core/display.cpp");
+  const std::string updateWidgets =
+      readSource("src/displays/display_update_widgets.h");
   const std::string config = readSource("src/displays/conf/displayST7789_76conf.h");
   assert(display.find("class St7789PlayerStatusWidget") != std::string::npos);
-  assert(display.find("class St7789UpdateProgressWidget") != std::string::npos);
+  assert(display.find("class St7789UpdateProgressWidget") == std::string::npos);
+  assert(updateWidgets.find("class St7789UpdateProgressWidget") !=
+         std::string::npos);
   assert(display.find("_pager->setPage(_st7789UpdatePage, true)") != std::string::npos);
   assert(display.find("RSSI %ddBm") == std::string::npos);
   assert(display.find("_st7789Clock") == std::string::npos);

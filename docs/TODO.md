@@ -6,6 +6,16 @@ checkpointów pozostaje w historii Git i w istniejących raportach.
 
 ## 1. HIL PENDING (do fizycznego przetestowania przez użytkownika)
 
+- [ ] UI UNIFICATION ETAP 5/8: po osobnej zgodzie wykonać fizyczną regresję
+  ekranów aktualizacji na L0/ST7796S (standard i Yamaha) oraz S0/OLED 128x64,
+  a także potwierdzić brak zmian pozostałych widoków M0/SSD1322, DIN0/NONE
+  i TX-only. Mechanicznie przeniesiono trzy istniejące klasy pasków postępu
+  z `display.cpp` do `src/displays/display_update_widgets.h`; ich ciała i
+  ślady prymitywów renderujących przed/po są identyczne. Software: pełny
+  `tools/verify.ps1` `RESULT: PASS`, exit 0; 198 testów natywnych, ASan/UBSan,
+  Chromium i buildy L0/M0/S0/DIN0/TX-only PASS. Dowody:
+  `/home/piotrek/voxone-hil/VOXONE-UI-DISPLAY-EXTRACTION-STAGE5-20261122/`.
+
 - [ ] UI UNIFICATION ETAP 4/8: po osobnej zgodzie wykonać fizyczny HIL
   zatwierdzania/anulowania stacji i szybkich sekwencji NEXT/PREV/STOP na
   L0, M0, S0 oraz DIN0. Potwierdzić dokładnie jeden PLAY po zatwierdzeniu,

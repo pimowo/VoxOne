@@ -153,6 +153,8 @@ int main() {
   // DisplayTask owns only LCD rendering while locked. Core UiState owns the
   // semantic mode and decides when update returns to PLAYER.
   const auto display = readSource("src/core/display.cpp");
+  const auto updateWidgets =
+      readSource("src/displays/display_update_widgets.h");
   const auto uiState = readSource("src/core/ui_state.cpp");
   const auto mainLoop = readSource("src/main.cpp");
   assert(display.find("updateScreenOwnsDisplay(update)") != std::string::npos);
@@ -164,9 +166,20 @@ int main() {
   assert(display.find("if (!bootStart && updateLockActive()) return;") !=
          std::string::npos);
   assert(uiState.find("const UiModeContext context{network.status == CONNECTED, update.locked") != std::string::npos);
-  assert(display.find("class St7796UpdateProgressWidget") != std::string::npos);
-  assert(display.find("class Oled128x64UpdateProgressWidget") != std::string::npos);
-  assert(display.find("class St7789UpdateProgressWidget") != std::string::npos);
+  assert(display.find("#include \"../displays/display_update_widgets.h\"") !=
+         std::string::npos);
+  assert(display.find("class St7796UpdateProgressWidget") == std::string::npos);
+  assert(display.find("class Oled128x64UpdateProgressWidget") ==
+         std::string::npos);
+  assert(display.find("class St7789UpdateProgressWidget") == std::string::npos);
+  assert(updateWidgets.find("class St7796UpdateProgressWidget") !=
+         std::string::npos);
+  assert(updateWidgets.find("class Oled128x64UpdateProgressWidget") !=
+         std::string::npos);
+  assert(updateWidgets.find("class St7789UpdateProgressWidget") !=
+         std::string::npos);
+  assert(updateWidgets.find("player.sendCommand") == std::string::npos);
+  assert(updateWidgets.find("SourceManager") == std::string::npos);
   assert(display.find("_pager->setPage(_st7789UpdatePage, true)") != std::string::npos);
-  assert(display.find("progress_.determinate") != std::string::npos);
+  assert(updateWidgets.find("progress_.determinate") != std::string::npos);
 }
