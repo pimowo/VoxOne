@@ -27,6 +27,24 @@ struct LinkHarness {
 };
 
 int main() {
+  // FW 0.6.7-dev / PROTO 2 production STATUS grammar (VoxOneBT
+  // UartProtocol::sendStatus). Shared parser is used by M0 and DIN0 too.
+  LinkHarness currentFirmware;
+  currentFirmware.link.begin(0);
+  for (const char* line : {"READY", "STATUS_BEGIN", "PROTO 2",
+       "FW_VERSION 0.6.7-dev", "BT_NAME VoxOneBT-fixture",
+       "CAPS A2DP AVRCP ABSVOL I2S_TX DIAG VU_RAW FW_UPDATE VOL_SESSION_1",
+       "OTA_STATE NOT_PENDING", "CONNECTED", "DEVICE Test phone",
+       "PLAYING", "SAMPLE_RATE 48000", "VOLUME 64", "STATUS_END"})
+    currentFirmware.line(line, 10);
+  assert(currentFirmware.link.state().runtimeAvailable);
+  assert(currentFirmware.link.volumeSessionCapable());
+  assert(currentFirmware.link.state().sampleRate == 48000);
+  assert(currentFirmware.link.state().connected);
+  assert(std::strcmp(currentFirmware.link.state().firmwareVersion, "0.6.7-dev") == 0);
+  currentFirmware.line("DISCONNECTED", 20);
+  assert(!currentFirmware.link.state().connected);
+
   LinkHarness link;
   link.link.begin(0);
   assert(link.sent.size() == 1 && link.sent[0] == "GET_STATUS");
@@ -36,7 +54,7 @@ int main() {
   link.line("READY", 10);
   link.line("PROTO 2", 11);
   link.line("FW_VERSION 0.6.1-dev", 12);
-  link.line("BT_NAME VoxOneBT-EFF35A", 13);
+  link.line("BT_NAME VoxOneBT-00000C", 13);
   link.line("CAPS AVRCP,A2DP,VOLUME,VOL_SESSION_1", 14);
   assert(link.sent.size() == 1);
   assert(!link.link.state().runtimeAvailable);
@@ -66,7 +84,7 @@ int main() {
   assert(link.link.state().runtimeAvailable);
   assert(link.link.state().protocolVersion == 2);
   assert(std::strcmp(link.link.state().firmwareVersion, "0.6.1-dev") == 0);
-  assert(std::strcmp(link.link.state().btName, "VoxOneBT-EFF35A") == 0);
+  assert(std::strcmp(link.link.state().btName, "VoxOneBT-00000C") == 0);
   assert(std::strcmp(link.link.state().capabilities,
                      "AVRCP,A2DP,VOLUME,VOL_SESSION_1") == 0);
   assert(link.link.volumeSessionCapable());
@@ -506,7 +524,7 @@ int main() {
     h.line("STATUS_BEGIN", at++);
     h.line("PROTO 2", at++);
     h.line("FW_VERSION 0.6.7-dev", at++);
-    h.line("BT_NAME VoxOneBT-EFF35A", at++);
+    h.line("BT_NAME VoxOneBT-00000C", at++);
     h.line("CAPS A2DP AVRCP", at++);
     h.line("OTA_STATE NOT_PENDING", at++);
     h.line(connected ? "CONNECTED" : "DISCONNECTED", at++);
@@ -525,7 +543,7 @@ int main() {
   assert(deferred.sent.size() == beforePlay);
   deferred.line("PROTO 2", 21);
   deferred.line("FW_VERSION 0.6.7-dev", 22);
-  deferred.line("BT_NAME VoxOneBT-EFF35A", 23);
+  deferred.line("BT_NAME VoxOneBT-00000C", 23);
   deferred.line("CAPS A2DP AVRCP", 24);
   deferred.line("OTA_STATE NOT_PENDING", 25);
   deferred.line("CONNECTED", 26);
@@ -544,7 +562,7 @@ int main() {
   assert(deferred.link.pause());
   deferred.line("PROTO 2", 31);
   deferred.line("FW_VERSION 0.6.7-dev", 32);
-  deferred.line("BT_NAME VoxOneBT-EFF35A", 33);
+  deferred.line("BT_NAME VoxOneBT-00000C", 33);
   deferred.line("CAPS A2DP AVRCP", 34);
   deferred.line("OTA_STATE NOT_PENDING", 35);
   deferred.line("DISCONNECTED", 36);
@@ -563,7 +581,7 @@ int main() {
   assert(deferred.link.play());
   deferred.line("PROTO 2", 71);
   deferred.line("FW_VERSION 0.6.7-dev", 72);
-  deferred.line("BT_NAME VoxOneBT-EFF35A", 73);
+  deferred.line("BT_NAME VoxOneBT-00000C", 73);
   deferred.line("CAPS A2DP AVRCP", 74);
   deferred.line("OTA_STATE NOT_PENDING", 75);
   deferred.line("DISCONNECTED", 76);

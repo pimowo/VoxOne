@@ -270,7 +270,8 @@ int main() {
   assert(!bool(ENC_INTERNALPULLUP));
   assert(!bool(ENC_BUTTON_INTERNALPULLUP));
   assert(!caps.supportsRtc);
-  assert(!caps.supportsVoxOneBt);
+  assert(caps.supportsVoxOneBt);
+  assert(caps.supportsBtAudioRx && d.btAudioRxEnabled);
   assert(!caps.supportsBtFirmwareUpdate);
   assert(caps.supportsInput(LocalInputKind::Ec11) &&
          caps.supportsInput(LocalInputKind::Buttons3) && caps.supportsLocalUi);
@@ -280,9 +281,9 @@ int main() {
          d.sdCard.spi.miso == 13);
   assert(caps.supportsIr && d.irSignal == 38);
   assert(!caps.supportsW5500 && caps.supportsAux);
-  assert(d.btUart.rx == kNoPin && d.btUart.tx == kNoPin);
-  assert(d.btAudioIn.bclk == kNoPin && d.btAudioIn.ws == kNoPin &&
-         d.btAudioIn.din == kNoPin && !d.btAudioRxEnabled);
+  assert(d.btUart.rx == 15 && d.btUart.tx == 16);
+  assert(d.btAudioIn.bclk == 1 && d.btAudioIn.ws == 2 &&
+         d.btAudioIn.din == 17 && d.btAudioRxEnabled);
 #elif defined(VOXONE_PROFILE_S0)
   assert(d.board.id == BoardId::BoardS0);
   assert(d.board.family == 'S' && d.board.revision == 0);

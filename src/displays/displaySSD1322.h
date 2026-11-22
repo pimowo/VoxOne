@@ -4,8 +4,7 @@
 #include "Arduino.h"
 #include <Adafruit_GFX.h>
 #include "../SSD1322/SSD1322.h"
-#include "fonts/bootlogo21x32.h"
-#include "fonts/dsfont35.h"
+#include "fonts/voxone_vtom_clock20.h"
 
 typedef GFXcanvas1 Canvas;
 typedef Jamis_SSD1322 yoDisplay;

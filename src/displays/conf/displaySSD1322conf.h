@@ -1,5 +1,7 @@
 /*************************************************************************************
-    SSD1322 256x64 display configuration for VoxOne.
+    SSD1322 256x64: V-Tom geometry adapted to VoxOne widgets.
+    VaraiTamas/yoRadio commit 09024d70537044b67e67efcbc5800cb67f0b4fa2.
+    Source: yoRadio/src/displays/conf/displaySSD1322conf.h (GPL-3.0).
 *************************************************************************************/
 
 #ifndef VOXONE_DISPLAY_SSD1322_CONF_H
@@ -11,6 +13,9 @@
 #define TFT_FRAMEWDT    1
 #define MAX_WIDTH       DSP_WIDTH-TFT_FRAMEWDT*2
 
+#define HIDE_IP
+#define HIDE_RSSI
+#define HIDE_VOLBAR
 #define HIDE_VOL
 #define HIDE_VU
 //#define HIDE_TITLE2
@@ -64,7 +69,7 @@ static const VUBandsConfig& bandsConf = voxone::ssd1322_layout::bands;
 const char         numtxtFmt[]    PROGMEM = "%d";
 const char           rssiFmt[]    PROGMEM = "%d";
 const char          iptxtFmt[]    PROGMEM = "%s";
-//const char         voltxtFmt[]    PROGMEM = "%d";
+const char         voltxtFmt[]    PROGMEM = "V:%d";
 const char        bitrateFmt[]    PROGMEM = "%d kBs";
 
 /* MOVES  */                             /* { left, top, width } */

@@ -7,7 +7,8 @@
   #include "boot_branding_codec.h"
   #include "../fonts/voxone_boot_logo_oled_128x64.h"
   #include "../fonts/voxone_boot_logo_st7796_480x320.h"
-#elif VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_OLED_128X64
+#elif VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_OLED_128X64 || \
+    VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_OLED_256X64
   #include "../fonts/voxone_boot_logo_oled_128x64.h"
 #elif VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7789_284X76
   #include "boot_branding_codec.h"
@@ -70,7 +71,12 @@ class DspCore: public yoDisplay {
       vTaskDelay(DSP_MODEL==DSP_ST7920?10:0);
     }
     inline void drawLogo(uint16_t top) {
-#if VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_OLED_128X64
+#if VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_OLED_256X64
+      using namespace voxone::display_boot_branding::oled;
+      drawBitmap((width() - kBootLogoWidth) / 2, top, kBootLogoBitmap,
+                 kBootLogoWidth, kBootLogoHeight, 15);
+      display();
+#elif VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_OLED_128X64
       (void)top;
       using namespace voxone::display_boot_branding::oled;
       drawBitmap(kBootLogoLeft, kBootLogoTop, kBootLogoBitmap,

@@ -18,9 +18,10 @@ constexpr SpiBusPins kSpi = {
   VOXONE_DISPLAY_SPI_SCK_PIN, VOXONE_DISPLAY_SPI_MOSI_PIN,
   VOXONE_DISPLAY_SPI_MISO_PIN};
 constexpr I2cBusConfig kI2c = {
-  fromLegacyPin(I2C_SDA), fromLegacyPin(I2C_SCL), 4000000UL, SCREEN_ADDRESS};
+  fromLegacyPin(I2C_SDA), fromLegacyPin(I2C_SCL), I2CFREQ_HZ, SCREEN_ADDRESS};
 constexpr RtcKind kRtcKind = RtcKind::None;
-constexpr UartPins kBtUart = {kNoPin, kNoPin};
+constexpr UartPins kBtUart = {fromLegacyPin(VOXONE_BT_UART_RX_PIN),
+                               fromLegacyPin(VOXONE_BT_UART_TX_PIN)};
 constexpr Pin kBacklight = kNoPin;
 constexpr Pin kDacXsmt = kNoPin;
 constexpr HardwareCapabilities kCapabilities = {
@@ -33,7 +34,9 @@ constexpr HardwareCapabilities kCapabilities = {
       audioOutputSupport(AudioOutputKind::Max98357Stereo) |
       audioOutputSupport(AudioOutputKind::None),
   inputSupport(LocalInputKind::Ec11) | inputSupport(LocalInputKind::Buttons3),
-  true, false, false, false, false, false, false, true, false,
+  // SSD1322 has no BT transport-screen renderer; UART/control/audio work
+  // independently. Do not advertise a local screen that is not compiled.
+  true, true, false, true, false, false, false, true, false,
   bool(VOXONE_INCLUDE_DSP), true, true,
   bool(VOXONE_HAS_SD), bool(VOXONE_HAS_IR), bool(VOXONE_HAS_W5500),
   bool(VOXONE_HAS_AUX), false, false, false, false

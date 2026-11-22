@@ -6,7 +6,7 @@
 #include "ssd1322_theme.h"
 
 #ifndef SSD1322_GRAYSCALE
-  #define SSD1322_GRAYSCALE   false
+  #define SSD1322_GRAYSCALE   true
 #endif
 
 #if DSP_HSPI
