@@ -2121,6 +2121,11 @@ uint32_t Audio::stopSong() {
     cancelPendingConnection();
     m_f_running = false;
     m_decodedSampleRate.store(0, std::memory_order_release);
+    m_decodedBitRate.store(0, std::memory_order_release);
+    m_decodedCodec.store(static_cast<uint8_t>(DecodedAudioCodec::None),
+                         std::memory_order_release);
+    m_pcmFramesWritten.store(0, std::memory_order_release);
+    m_pcmBytesWritten.store(0, std::memory_order_release);
     m_audioDecodeReady = false;
     cancelPcmOutput();
     memset(m_outBuff, 0, sizeof(m_outBuff));     //Clear OutputBuffer
@@ -3984,8 +3989,19 @@ int Audio::sendBytes(uint8_t* data, size_t len) {
     if(m_codec == CODEC_AAC || m_codec == CODEC_M4A)
         decodedSampleRate = AACGetSampRate();
     if(m_codec == CODEC_FLAC) decodedSampleRate = FLACGetSampRate();
-    if(m_validSamples > 0 && decodedSampleRate)
+    if(m_validSamples > 0 && decodedSampleRate) {
         m_decodedSampleRate.store(decodedSampleRate, std::memory_order_release);
+        m_decodedBitRate.store(getBitRate(), std::memory_order_release);
+        const DecodedAudioCodec decodedCodec =
+            m_codec == CODEC_WAV ? DecodedAudioCodec::Wav :
+            m_codec == CODEC_MP3 ? DecodedAudioCodec::Mp3 :
+            m_codec == CODEC_AAC ? DecodedAudioCodec::Aac :
+            m_codec == CODEC_M4A ? DecodedAudioCodec::M4a :
+            m_codec == CODEC_FLAC ? DecodedAudioCodec::Flac :
+                                   DecodedAudioCodec::None;
+        m_decodedCodec.store(static_cast<uint8_t>(decodedCodec),
+                             std::memory_order_release);
+    }
 
     if(audio_process_extern){
         bool continueI2S = false;
@@ -3994,13 +4010,20 @@ int Audio::sendBytes(uint8_t* data, size_t len) {
             return bytesDecoded;
         }
     }
-    const bool validPcmFrame = m_validSamples > 0;
+    const uint32_t pcmSamples = m_validSamples > 0
+                                    ? static_cast<uint32_t>(m_validSamples) : 0;
+    const bool validPcmFrame = pcmSamples > 0;
     bool pcmFrameWritten = validPcmFrame;
     while(m_validSamples) {
         if(!playChunk()) {
             pcmFrameWritten = false;
             break;
         }
+    }
+    if(pcmFrameWritten) {
+        m_pcmFramesWritten.fetch_add(1, std::memory_order_release);
+        m_pcmBytesWritten.fetch_add(pcmSamples * sizeof(uint32_t),
+                                    std::memory_order_release);
     }
     if(pcmFrameWritten && m_pcmOutputArmed.exchange(
                               false, std::memory_order_acq_rel))

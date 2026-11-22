@@ -18,6 +18,7 @@ from hls_ts_transport_native import extract_function
 ROOT = Path(__file__).resolve().parents[1]
 PREFIX = r'''
 #include "src/core/audio_balance.h"
+#include "src/core/audio_pcm_telemetry.h"
 #include <atomic>
 #include <cassert>
 #include <cmath>
@@ -72,6 +73,10 @@ CLASS = r'''
   SemaphoreHandle_t m_audioTaskMutex=&mutex;
   bool m_f_running=true,m_audioDecodeReady=true;
   std::atomic<uint32_t> m_decodedSampleRate{44100};
+  std::atomic<uint32_t> m_decodedBitRate{0};
+  std::atomic<uint32_t> m_pcmFramesWritten{0};
+  std::atomic<uint32_t> m_pcmBytesWritten{0};
+  std::atomic<uint8_t> m_decodedCodec{static_cast<uint8_t>(DecodedAudioCodec::None)};
   bool m_f_internalDAC=false,m_f_forceMono=false;
   uint8_t m_i2s_num=0,m_bitsPerSample=16,m_channels=2;
   size_t m_i2s_bytesWritten=0;

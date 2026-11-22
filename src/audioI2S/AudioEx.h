@@ -13,6 +13,7 @@
 #include "../core/flac_bitrate_meter.h"
 #include "../core/audio_runtime_config.h"
 #include "../core/audio_buffer_metrics.h"
+#include "../core/audio_pcm_telemetry.h"
 #include "../core/radio_connect_lifetime.h"
 #include "../core/radio_reconnect_policy.h"
 #include "wav_header_parser.h"
@@ -196,6 +197,15 @@ public:
     uint32_t getSampleRate();
     uint32_t decodedSampleRate() const {
       return m_decodedSampleRate.load(std::memory_order_acquire);
+    }
+    AudioPcmTelemetry pcmTelemetry() const {
+      return {
+          static_cast<DecodedAudioCodec>(
+              m_decodedCodec.load(std::memory_order_acquire)),
+          m_decodedBitRate.load(std::memory_order_acquire),
+          m_decodedSampleRate.load(std::memory_order_acquire),
+          m_pcmFramesWritten.load(std::memory_order_acquire),
+          m_pcmBytesWritten.load(std::memory_order_acquire)};
     }
     uint8_t  getBitsPerSample();
     uint8_t  getChannels();
@@ -510,6 +520,10 @@ private:
     filter_t        m_filter[3];                    // digital filters
     std::atomic<uint32_t> m_sampleRate{16000};
     std::atomic<uint32_t> m_decodedSampleRate{0};   // published only after decoded PCM
+    std::atomic<uint32_t> m_decodedBitRate{0};      // same decoded PCM boundary
+    std::atomic<uint32_t> m_pcmFramesWritten{0};    // complete decoder frames sent to I2S
+    std::atomic<uint32_t> m_pcmBytesWritten{0};     // accepted I2S DMA bytes, wraps after ~6 h
+    std::atomic<uint8_t> m_decodedCodec{static_cast<uint8_t>(DecodedAudioCodec::None)};
     uint32_t        m_bitRate=0;                    // current bitrate given fom decoder
     uint32_t        m_avr_bitrate = 0;              // average bitrate, median computed by VBR
     voxone::audio::FlacBitrateMeter m_flacBitrateMeter;
