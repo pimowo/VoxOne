@@ -226,7 +226,7 @@ void dispatchUiInput(UiInputEvent event, int8_t steps,
       normalizeUiStationSelection();
       const uint16_t selected = uiState.selectedStation();
       transitionUiMode(PLAYER);
-      if (selected != 0) display.putRequest(CLOSEPLAYLIST, selected);
+      if (selected != 0) player.sendCommand({PR_PLAY, selected});
       break;
     }
     case UiInputAction::TogglePlayback:

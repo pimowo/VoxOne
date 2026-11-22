@@ -23,6 +23,25 @@ std::string readFile(const char* path) {
                      std::istreambuf_iterator<char>());
 }
 
+std::string section(const std::string& source, const char* begin,
+                    const char* end) {
+  const size_t first = source.find(begin);
+  assert(first != std::string::npos);
+  const size_t last = source.find(end, first + 1);
+  assert(last != std::string::npos && last > first);
+  return source.substr(first, last - first);
+}
+
+size_t occurrences(const std::string& source, const char* token) {
+  size_t count = 0;
+  size_t cursor = 0;
+  while ((cursor = source.find(token, cursor)) != std::string::npos) {
+    ++count;
+    cursor += std::char_traits<char>::length(token);
+  }
+  return count;
+}
+
 void assertUiStateCriticalSectionsAreRamOnly(const std::string& source) {
   constexpr const char* enter = "portENTER_CRITICAL(&uiStateMux)";
   constexpr const char* leave = "portEXIT_CRITICAL(&uiStateMux)";
@@ -117,11 +136,49 @@ int main() {
   assert(input.find("uiState.mode()") != std::string::npos);
   assert(input.find("transitionUiMode(") != std::string::npos);
   assert(input.find("normalizeUiStationSelection();") != std::string::npos);
-  assert(input.find("if (selected != 0) display.putRequest(CLOSEPLAYLIST, selected);") !=
+  const std::string stationSelect = section(
+      input, "case UiInputAction::StationSelect:",
+      "case UiInputAction::TogglePlayback:");
+  assert(occurrences(stationSelect,
+                     "player.sendCommand({PR_PLAY, selected})") == 1);
+  assert(stationSelect.find("display.putRequest") == std::string::npos);
+  assert(stationSelect.find("normalizeUiStationSelection();") <
+         stationSelect.find("const uint16_t selected"));
+  assert(stationSelect.find("transitionUiMode(PLAYER);") <
+         stationSelect.find("player.sendCommand({PR_PLAY, selected})"));
+  const std::string cancelSelection = section(
+      input, "case UiInputAction::ShowPlayer:",
+      "case UiInputAction::None:");
+  assert(cancelSelection.find("transitionUiMode(PLAYER);") !=
          std::string::npos);
-  const std::string display = readFile("src/core/display.h");
-  assert(display.find("Display::_mode") == std::string::npos);
-  assert(display.find("currentPlItem") == std::string::npos);
+  assert(cancelSelection.find("PR_PLAY") == std::string::npos);
+
+  const std::string displayHeader = readFile("src/core/display.h");
+  assert(displayHeader.find("Display::_mode") == std::string::npos);
+  assert(displayHeader.find("currentPlItem") == std::string::npos);
+  const std::string displayRuntime = readFile("src/core/display.cpp");
+  assert(displayRuntime.find("player.sendCommand") == std::string::npos);
+  assert(displayRuntime.find("player_on_track_change") == std::string::npos);
+  assert(displayRuntime.find("CLOSEPLAYLIST") == std::string::npos);
+  const std::string displayRequests = readFile("src/core/core_utils.h");
+  assert(displayRequests.find("CLOSEPLAYLIST") == std::string::npos);
+
   const std::string uiStateRuntime = readFile("src/core/ui_state.cpp");
   assertUiStateCriticalSectionsAreRamOnly(uiStateRuntime);
+  const std::string playerRuntime = readFile("src/core/player.cpp");
+  const std::string titlePublisher = section(
+      playerRuntime, "void publishPlayerTitleChanged()", "namespace {");
+  assert(occurrences(titlePublisher, "display.putRequest(NEWTITLE)") == 1);
+  assert(occurrences(titlePublisher, "player_on_track_change") == 2);
+  assert(titlePublisher.find("PR_PLAY") == std::string::npos);
+
+  const std::string configRuntime = readFile("src/core/config.cpp");
+  const std::string setTitle = section(
+      configRuntime, "void Config::setTitle", "void Config::setStation");
+  assert(occurrences(setTitle, "publishPlayerTitleChanged();") == 1);
+  assert(setTitle.find("PR_PLAY") == std::string::npos);
+  const std::string sourceManager = readFile("src/core/source_manager.cpp");
+  assert(sourceManager.find(
+      "if (update.titleChanged) publishPlayerTitleChanged();") !=
+         std::string::npos);
 }

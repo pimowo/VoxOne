@@ -6,6 +6,15 @@ checkpointów pozostaje w historii Git i w istniejących raportach.
 
 ## 1. HIL PENDING (do fizycznego przetestowania przez użytkownika)
 
+- [ ] UI UNIFICATION ETAP 4/8: po osobnej zgodzie wykonać fizyczny HIL
+  zatwierdzania/anulowania stacji i szybkich sekwencji NEXT/PREV/STOP na
+  L0, M0, S0 oraz DIN0. Potwierdzić dokładnie jeden PLAY po zatwierdzeniu,
+  brak PLAY po anulowaniu, poprawną walidację po zmianie playlisty i powrót
+  karuzeli do PLAYER. Renderer nie wykonuje już poleceń Playera ani hooka
+  zmiany metadanych. Software: pełny `tools/verify.ps1` `RESULT: PASS`,
+  exit 0; 198 testów natywnych, sanitizery i buildy wszystkich profili PASS.
+  Dowody: `/home/piotrek/voxone-hil/VOXONE-UI-RENDERER-SEPARATION-STAGE4-20261122/`.
+
 - [ ] UI UNIFICATION ETAP 3/8: po osobnej zgodzie wykonać fizyczny HIL
   wspólnego modelu danych audio na L0/ST7796S, M0/SSD1322 i S0/OLED 128x64.
   Potwierdzić RADIO MP3/AAC/FLAC, BT, DLNA i AUX oraz PLAY/PAUSE/STOP,

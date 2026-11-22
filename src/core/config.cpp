@@ -1211,7 +1211,7 @@ void Config::setTitle(const char* title) {
   voxone::utf8::copy(config.station.title, BUFLEN, title);
   u8fix(config.station.title);
   netserver.requestOnChange(TITLE, 0);
-  display.putRequest(NEWTITLE);
+  publishPlayerTitleChanged();
 }
 
 void Config::setStation(const char* station) {

@@ -3007,7 +3007,7 @@ void Display::loop() {
     if (_renderedMode == PLAYER) {
       dsp.fillScreen(config.theme.background);
       _station();
-      _title(false);
+      _title();
       _volume();
       _layoutChange(activeSourceVuVisible());
 #if VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7796_480X320
@@ -3057,7 +3057,6 @@ void Display::loop() {
           break;
         }
         case RESETIDLE: break;
-        case CLOSEPLAYLIST: player.sendCommand({PR_PLAY, request.payload}); break;
         case CLOCK: 
           if(!yamahaTft && (_renderedMode==PLAYER || _renderedMode==SCREENSAVER))
             _time(request.payload==1);
@@ -3067,12 +3066,6 @@ void Display::loop() {
             if (!yamahaTft) {
               _title();
               _layoutChange(activeSourceVuVisible());
-            } else {
-              PlayerDisplayView view{};
-              capturePlayerDisplayView(view, WiFi.RSSI());
-              if (view.source == DisplaySourceKind::Radio &&
-                  player_on_track_change)
-                player_on_track_change();
             }
           }
           break;
@@ -3274,7 +3267,7 @@ char *split(char *str, const char *delim) {
   return dmp + strlen(delim);
 }
 
-void Display::_title(bool notifyTrackChange) {
+void Display::_title() {
 #if VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7789_284X76 || VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7796_480X320 || VOXONE_DISPLAY_PROFILE_IS_SMALL_OLED
 #if VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7796_480X320
   if (!smallOledActive()) _updatePlaybackStatus();
@@ -3321,9 +3314,6 @@ void Display::_title(bool notifyTrackChange) {
     }
   }
 #endif
-  if (notifyTrackChange && view.source == DisplaySourceKind::Radio &&
-      player_on_track_change)
-    player_on_track_change();
 #else
   if (strlen(config.station.title) > 0) {
     const StationMetadataParts parts = parseStationMetadata(
@@ -3346,7 +3336,6 @@ void Display::_title(bool notifyTrackChange) {
     _title1->setText("");
     if (_title2) _title2->setText("");
   }
-  if (notifyTrackChange && player_on_track_change) player_on_track_change();
 #endif
 }
 

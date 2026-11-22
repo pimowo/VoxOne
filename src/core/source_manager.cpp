@@ -65,7 +65,7 @@ void refreshDisplay(const SourceUpdate& update) {
   if (update.activeChanged || update.audioInfoChanged)
     display.putRequest(DBITRATE);
   if (update.stationChanged) display.putRequest(NEWSTATION);
-  if (update.titleChanged) display.putRequest(NEWTITLE);
+  if (update.titleChanged) publishPlayerTitleChanged();
   if (update.activeChanged || update.volumeChanged) display.putRequest(DRAWVOL);
 #else
   (void)update;

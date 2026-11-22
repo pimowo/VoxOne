@@ -30,6 +30,14 @@ QueueHandle_t playerQueue;
 portMUX_TYPE playerVolumeMux = portMUX_INITIALIZER_UNLOCKED;
 static portMUX_TYPE playerCommandMux = portMUX_INITIALIZER_UNLOCKED;
 
+void publishPlayerTitleChanged() {
+  display.putRequest(NEWTITLE);
+  if (!systemUpdateAudioBlocked() &&
+      sourceManagerActiveSource() == SourceId::Web &&
+      player_on_track_change)
+    player_on_track_change();
+}
+
 namespace {
 
 bool startsPlayerTransport(playerRequestType_e type) {
@@ -342,7 +350,7 @@ void Player::_clearStation(bool resetOvol) {
   config.station.title[0] = '\0';
   if (resetOvol) config.station.ovol = 0;
   display.putRequest(NEWSTATION);
-  display.putRequest(NEWTITLE);
+  publishPlayerTitleChanged();
   netserver.requestOnChange(STATION, 0);
   netserver.requestOnChange(TITLE, 0);
 }
@@ -365,7 +373,7 @@ bool Player::_refreshStation(uint16_t stationId, bool* identityChanged) {
   display.putRequest(NEWSTATION);
   netserver.requestOnChange(STATION, 0);
   if (changes.metadataMode) {
-    display.putRequest(NEWTITLE);
+    publishPlayerTitleChanged();
     netserver.requestOnChange(TITLE, 0);
   }
   return true;
@@ -900,7 +908,7 @@ void Player::finishSourceMedia() {
   netserver.requestOnChange(MODE, 0);
   netserver.requestOnChange(WEBSTATUS, 0);
   display.putRequest(NEWSTATION);
-  display.putRequest(NEWTITLE);
+  publishPlayerTitleChanged();
 }
 
 void Player::restoreSourceMediaBase() {
