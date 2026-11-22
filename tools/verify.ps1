@@ -32,6 +32,7 @@ $work=Join-Path $root '.pio/verify'
 function Resolve-RomTestPython {
  $resolver=@'
 import importlib.util
+import os
 from pathlib import Path
 import sys
 
@@ -43,6 +44,9 @@ spec = importlib.util.spec_from_file_location(
 module = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = module
 spec.loader.exec_module(module)
+runtime_root = os.environ.get("VOXONE_TEST_RUNTIME_ROOT")
+if runtime_root:
+    module.configure_runtime_selection(root=Path(runtime_root))
 print(module.resolve_esptool_runtime()[0])
 '@
  $output=@(& $Python -B -c $resolver $root 2>&1)
@@ -661,6 +665,10 @@ foreach($target in @('l0','m0','s0','din0')) {
    Free=$appPartitionSize-$firmwareSize
   }
  }
+}
+Invoke-Step 'SSD1322 source renderer clean checkout' {
+ & $Python (Join-Path $root 'test/ssd1322_render_execution.py') '--cxx' $Cxx
+ if($LASTEXITCODE -ne 0) { throw 'SSD1322 renderer regression failed' }
 }
 Invoke-Step 'Full image validation regression' {
  $previousBuildDir=$env:VOXONE_FULL_IMAGE_BUILD_DIR

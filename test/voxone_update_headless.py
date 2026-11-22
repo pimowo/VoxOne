@@ -195,7 +195,10 @@ function restConfigAdvance(operation) {
   operation.status = operation.plan.shift() || 'pending';
   if (['saved','applied_but_not_persisted'].includes(operation.status)) {
     if (operation.path === '/api/ha') window.haSettings.name = operation.value;
-    else window.tftTheme = operation.value;
+    else if (operation.path === '/api/hardware') {
+      window.hardwareSnapshot.config = {...operation.value};
+      window.hardwareSnapshot.restartRequired = true;
+    } else window.tftTheme = operation.value;
   }
   if (operation.status === 'saved') restConfigDurable[operation.path] = operation.value;
 }
@@ -224,7 +227,9 @@ function restConfigFetch(url, options) {
     if (!operation || operation.owner !== restConfigOwner())
       return reply(404, {error:'operation_not_found'});
     restConfigAdvance(operation);
-    return reply(200, {id,status:operation.status});
+    return reply(200, {id,status:operation.status,
+      ...(operation.path === '/api/hardware' && operation.status === 'saved' ?
+        {result:{ok:true,changed:true,restartRequired:true,config:operation.value}} : {})});
   }
   if (method === 'GET') return reply(200, path === '/api/ha' ? {...haSettings} : {
     supported:window.tftThemeSupported === true, theme:window.tftTheme || 'default'
@@ -403,9 +408,11 @@ window.fetch = (url, options = {}) => {
     window.hardwareRequests.push(request);
     const prepared = window.hardwarePostResponses.shift();
     if (prepared) return Promise.resolve(prepared);
-    const result = {ok:true, changed:true, restartRequired:true,
-      config:{display:request.display,input:request.input,audio:request.audio}};
-    return Promise.resolve({ok:true,status:200,json:() => Promise.resolve(result)});
+    const id = (++window.restConfigSerial).toString(16).padStart(32, '0');
+    restConfigOperations.set(id, {id,path:'/api/hardware',value:request,
+      owner:restConfigOwner(),status:'pending',plan:['pending','saved']});
+    restConfigTrace.push({path:'/api/hardware',method:'POST',status:202,body:{id,status:'pending'}});
+    return Promise.resolve(securityResponse(202, {id,status:'pending'}));
   }
   if (url === '/api/time') {
     window.timeRequests++;
@@ -1839,6 +1846,7 @@ setTimeout(async () => {
           !sourceButton('bt').disabled, 'source restored after reconnect');
         check(muteButtons.every(button => !button.disabled && button.getAttribute('aria-pressed') === 'true'),
           'reconnect mute restored atomically with source');
+        restConfigControlledPolling = true;
         get('hardware-save-restart').click();
         await new Promise(resolve => setTimeout(resolve, 0));
         check(hardwareRequests.at(-1).display === 'none' &&
@@ -1847,8 +1855,22 @@ setTimeout(async () => {
           'supported hardware save request');
         check(Object.keys(hardwareRequests.at(-1)).sort().join(',') === 'audio,display,input',
           'runtime audio enters the hardware save payload');
-        check(btTestSocket.sent.some(item => item === 'reboot=1'),
-          'successful hardware save uses existing restart path');
+        check(get('hardware-feedback').textContent.includes('Oczekiwanie') &&
+          restConfigTrace.some(item => item.path === '/api/hardware' && item.status === 202),
+          'hardware accepted is pending, not saved');
+        for (let poll = 0; poll < 3; ++poll) {
+          restConfigPollTimers.shift()?.();
+          await new Promise(resolve => setTimeout(resolve, 0));
+        }
+        restConfigControlledPolling = false;
+        check(get('hardware-feedback').textContent.includes('została zapisana') &&
+          get('hardware-feedback').dataset.kind !== 'error' &&
+          get('hardware-dirty-badge').hidden && hardwareSnapshot.config.display === 'none' &&
+          restConfigTrace.some(item => item.path === '/api/config/operation' &&
+            item.body.status === 'saved' && item.body.result?.restartRequired === true),
+          'hardware 202 to saved confirms readback and persistence');
+        check(!btTestSocket.sent.some(item => item === 'reboot=1'),
+          'successful hardware save does not request an automatic restart');
         result.textContent = 'PASS';
       } catch (error) { result.textContent = 'FAIL: ' + error.message; }
     }, 1100);
@@ -2483,7 +2505,7 @@ def main():
     ]
     html = re.sub(r'<link rel="stylesheet" href="/voxone\.css[^"]*">',
                   "<style>" + css + "</style>", html, count=1)
-    html = re.sub(r'<script src="/variables.js"></script>', MOCK, html, count=1)
+    html = re.sub(r'<script src="/variables.js"></script>', lambda _match: MOCK, html, count=1)
     html = re.sub(
         r'<script src="/(?:advanced-audio|dsp-client|voxone)\.js[^"]*" defer></script>',
         "", html)
