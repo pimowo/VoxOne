@@ -630,19 +630,28 @@ void VuWidget::_clear(){ }
            dsp.activeProfile() ==
                voxone::display_profile::ProfileId::Oled128x64;
   }
-  static uint8_t runtimeTimeSize() { return runtimeSmallOled() ? 2 : TIME_SIZE; }
+  static bool runtimeSsd1322() {
+    return dsp.activeProfile() ==
+           voxone::display_profile::ProfileId::Oled256x64;
+  }
+  static uint8_t runtimeTimeSize() {
+    return runtimeSmallOled() ? 2 : (runtimeSsd1322() ? 35 : TIME_SIZE);
+  }
   static const GFXfont* runtimeClockFont() {
-    return runtimeSmallOled() ? nullptr : &Clock_GFXfont;
+    return runtimeSmallOled() ? nullptr
+        : (runtimeSsd1322() ? &Ssd1322Clock_GFXfont : &Clock_GFXfont);
   }
   const GFXfont* Clock_GFXfontPtr = &Clock_GFXfont;
   uint8_t _charWidth(unsigned char c) {
     if (runtimeSmallOled()) return CHARWIDTH * runtimeTimeSize();
-    GFXglyph* glyph = Clock_GFXfont.glyph + c - 0x20;
+    const GFXfont* font = runtimeClockFont();
+    GFXglyph* glyph = font->glyph + c - 0x20;
     return pgm_read_byte(&glyph->xAdvance);
   }
   uint16_t _textHeight() {
     if (runtimeSmallOled()) return CHARHEIGHT * runtimeTimeSize();
-    GFXglyph* glyph = Clock_GFXfont.glyph + ('8' - 0x20);
+    const GFXfont* font = runtimeClockFont();
+    GFXglyph* glyph = font->glyph + ('8' - 0x20);
     return pgm_read_byte(&glyph->height);
   }
 #else
@@ -693,6 +702,13 @@ void NumWidget::init(WidgetConfig wconf, uint16_t buffsize, uint16_t fgcolor, ui
 #else
       TIME_SIZE;
 #endif
+#if DSP_MODEL == DSP_SSD1322 || VOXONE_MULTI_DISPLAY_HAS_SSD1322
+#if VOXONE_MULTI_DISPLAY_HAS_SSD1322
+  if (runtimeSsd1322()) _textheight = _textHeight();
+#else
+  _textheight = _textHeight();
+#endif
+#endif
 }
 
 void NumWidget::setText(const char* txt) {
@@ -740,6 +756,17 @@ void NumWidget::setText(int val, const char *format){
 }
 
 void NumWidget::_getBounds() {
+#if DSP_MODEL == DSP_SSD1322 || VOXONE_MULTI_DISPLAY_HAS_SSD1322
+#if VOXONE_MULTI_DISPLAY_HAS_SSD1322
+  if (runtimeSsd1322() &&
+      (strcmp(_text, "MUTE") == 0 || strcmp(_text, "LINE") == 0)) {
+#else
+  if (strcmp(_text, "MUTE") == 0 || strcmp(_text, "LINE") == 0) {
+#endif
+    _textwidth = 4 * CHARWIDTH * 2;
+    return;
+  }
+#endif
 #if VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7796_480X320 || \
     VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7789_284X76
   if (strcmp(_text, "MUTE") == 0) {
@@ -762,6 +789,24 @@ void NumWidget::_getBounds() {
 
 void NumWidget::_draw() {
   if (!available()) return;
+#if DSP_MODEL == DSP_SSD1322 || VOXONE_MULTI_DISPLAY_HAS_SSD1322
+#if VOXONE_MULTI_DISPLAY_HAS_SSD1322
+  if (runtimeSsd1322() &&
+      (strcmp(_text, "MUTE") == 0 || strcmp(_text, "LINE") == 0)) {
+#else
+  if (strcmp(_text, "MUTE") == 0 || strcmp(_text, "LINE") == 0) {
+#endif
+    if (!_active) return;
+    dsp.setFont();
+    dsp.setTextSize(2);
+    dsp.setTextColor(_fgcolor, _bgcolor);
+    dsp.setCursor(_realLeft(), _config.top - 16);
+    dsp.print(_text);
+    strlcpy(_oldtext, _text, _buffsize);
+    dsp.setTextSize(1);
+    return;
+  }
+#endif
 #if VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7796_480X320 || \
     VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7789_284X76
   if (strcmp(_text, "MUTE") == 0) {

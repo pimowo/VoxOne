@@ -178,7 +178,8 @@ void testProductionPathAndSecretBoundary() {
   assert(renderer.find("secondLine") == std::string::npos);
   assert(renderer.find("memcpy") == std::string::npos);
 #else
-  assert(renderer.find("apPass2Conf") != std::string::npos);
+  assert(renderer.find("accessPointPasswordConfig(true)") !=
+         std::string::npos);
 #endif
   assert(renderer.find("apPassword") == std::string::npos);
   assert(renderer.find("PIN") == std::string::npos);

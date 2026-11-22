@@ -1,6 +1,8 @@
 #include "../profiles/profile.h"
 #include "../src/core/local_input_backend.h"
 #include "../src/displays/display_backend_selection.h"
+#include "../src/displays/ssd1322_color.h"
+#include "../src/displays/ssd1322_theme.h"
 
 #include <cassert>
 #include <fstream>
@@ -88,6 +90,7 @@ assert(compiled.contains(ControllerId::Ch1116g));
   assert(selected.profile == ProfileId::Oled128x64);
 #elif defined(VOXONE_PROFILE_L0)
   assert(compiled.contains(ControllerId::St7796));
+  assert(compiled.contains(ControllerId::Ssd1322));
   assert(defaults.display == RuntimeDisplay::St7796s_480x320);
   assert(selected.controller == ControllerId::St7796);
   assert(selected.profile == ProfileId::St7796_480x320);
@@ -148,6 +151,32 @@ assert(compiled.contains(ControllerId::Ch1116g));
   assert(!runtimeSt.usedBuildDefault);
   assert(runtimeSt.controller == ControllerId::St7796);
   assert(rendererKind(runtimeSt) == RendererKind::St7796);
+  RuntimeHardwareConfig ssd1322 = defaults;
+  ssd1322.display = RuntimeDisplay::Ssd1322_256x64;
+  assert(validateRuntimeHardwareConfig(ssd1322, hardware.capabilities) ==
+         RuntimeHardwareValidation::Valid);
+  const Selection runtimeSsd1322 = select(ssd1322, hardware, compiled);
+  assert(!runtimeSsd1322.usedBuildDefault);
+  assert(runtimeSsd1322.controller == ControllerId::Ssd1322);
+  assert(runtimeSsd1322.profile == ProfileId::Oled256x64);
+  assert(rendererKind(runtimeSsd1322) == RendererKind::Oled256x64);
+  constexpr size_t kSsd1322FrameBufferBytes = 256u * 64u / 2u;
+  static_assert(kSsd1322FrameBufferBytes == 8192u,
+                "SSD1322 framebuffer must remain packed 4-bit grayscale");
+  struct Ssd1322ThemeProbe {
+    uint16_t background, meta, metabg, metafill, clock, title1, title2;
+    uint16_t rssi, ip, vol, bitrate, digit, volbarout, volbarin;
+    uint16_t plcurrent, plcurrentbg, plcurrentfill, playlist[5];
+  } theme{};
+  voxone::ssd1322_theme::apply(theme);
+  assert(theme.background == 0 && theme.meta == 15);
+  assert(theme.title1 == 7 && theme.title2 == 3);
+  assert(theme.plcurrentbg == 7 && theme.playlist[4] == 1);
+  assert(voxone::ssd1322_color::fromRgb565(0) == 0);
+  assert(voxone::ssd1322_color::fromRgb565(15) == 15);
+  assert(voxone::ssd1322_color::fromRgb565(0xffff) == 15);
+  for (unsigned color = 0; color <= 0xffff; color += 257)
+    assert(voxone::ssd1322_color::fromRgb565(color) <= 15);
 #endif
 
   RuntimeHardwareConfig invalid = stored;
@@ -204,6 +233,12 @@ assert(compiled.contains(ControllerId::Ch1116g));
   const std::string i2cRuntime = readFile("src/hardware/i2c_runtime.cpp");
   assert(multiFacade.find("selection_.controller == ControllerId::St7796") !=
          std::string::npos);
+  assert(multiFacade.find("selection_.controller == ControllerId::Ssd1322") !=
+         std::string::npos);
+  assert(multiFacade.find("ssd1322_->begin(true, false)") !=
+         std::string::npos);
+  assert(multiFacade.find("SPI.begin(hardware.spi.sck, hardware.spi.miso") !=
+         std::string::npos);
   assert(multiFacade.find("else if (oledActive())") != std::string::npos);
   assert(multiFacade.find("hardwareI2cBus()") !=
          std::string::npos);
@@ -216,11 +251,15 @@ assert(compiled.contains(ControllerId::Ch1116g));
          std::string::npos);
   assert(multiHeader.find("Adafruit_ST7796S_kbv* st7796_ = nullptr") !=
          std::string::npos);
+  assert(multiHeader.find("Jamis_SSD1322* ssd1322_ = nullptr") !=
+         std::string::npos);
   assert(multiHeader.find("RuntimeOled128x64Display* oled_ = nullptr") !=
          std::string::npos);
   assert(devkitBase.find("#define I2CFREQ_HZ 400000UL") !=
          std::string::npos);
-  assert(renderer.find("_st7796PlayerReady = !smallOledActive()") !=
+  assert(renderer.find("_st7796PlayerReady = st7796Active()") !=
+         std::string::npos);
+  assert(renderer.find("ScrollRendererProfile::Oled256x64") !=
          std::string::npos);
   assert(config.find("bool localBacklightInstalled()") != std::string::npos);
   assert(config.find("hardware.display.backlightDisplay") !=
@@ -260,8 +299,9 @@ assert(compiled.contains(ControllerId::Ch1116g));
   assert(!implemented(RuntimeDisplay::St7920_128x64, hardware, compiled));
   assert(!implemented(RuntimeDisplay::Gc9a01_240x240, hardware, compiled));
 #if defined(VOXONE_PROFILE_L0)
-  assert(!implemented(RuntimeDisplay::Ssd1322_256x64, hardware, compiled));
+  assert(implemented(RuntimeDisplay::Ssd1322_256x64, hardware, compiled));
 #elif defined(VOXONE_PROFILE_M0)
+  assert(implemented(RuntimeDisplay::Ssd1322_256x64, hardware, compiled));
   assert(!implemented(RuntimeDisplay::St7796s_480x320, hardware, compiled));
 #endif
 

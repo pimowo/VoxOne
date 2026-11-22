@@ -6,6 +6,23 @@ checkpointów pozostaje w historii Git i w istniejących raportach.
 
 ## 1. HIL PENDING (do fizycznego przetestowania przez użytkownika)
 
+- [ ] UI UNIFICATION ETAP 7/8: po osobnej zgodzie wykonać fizyczny HIL
+  wybieranego SSD1322 256x64 na L0. Potwierdzić ekran na magistrali SPI
+  SCK12/MOSI11, CS10, DC9, zachowanie bez przypisanego GPIO RESET oraz
+  współdzielenie magistrali z kartą SD na osobnym CS18. Sprawdzić start,
+  PLAYER, karuzelę i przewijanie, FIRST BOOT, SECURITY Recovery, UPDATE,
+  shutdown, sleep/wake i 4-bitowe szarości; porównać brak regresji ST7796S
+  i historycznych małych OLED-ów. Software: SSD1322 korzysta z tego samego
+  `Jamis_SSD1322`, wspólnego layoutu i kontraktu UI co M0; L0 nadal domyślnie
+  wybiera ST7796S, WWW oferuje SSD1322, nie oferuje GC9A01 ani historycznych
+  małych OLED-ów, a zapisane historyczne wybory pozostają zgodne. Aktywny
+  SSD1322 alokuje jeden natywny framebuffer 8192 B (4 bpp), bez drugiego
+  16-bitowego bufora PSRAM. Pełny `tools/verify.ps1`: `RESULT: PASS`, exit 0,
+  199 testów natywnych, ASan/UBSan, HIL diagnostics, buildy/fullimage
+  L0/M0/S0/DIN0 oraz TX-only PASS. Fizyczny RESET modułu nie jest
+  potwierdzony; bez HIL nie oznaczać obrazu ani SPI/SD jako PASS. Dowody:
+  `/home/piotrek/voxone-hil/VOXONE-UI-SSD1322-L0-STAGE7-20261122/`.
+
 - [ ] UI UNIFICATION ETAP 6/8: po osobnej zgodzie wykonać fizyczny HIL
   awarii i poprawnego startu backendów: M0/SSD1322, L0/ST7796S,
   S0/OLED 128x64 oraz DIN0 z `display=none`. Potwierdzić, że błąd ekranu

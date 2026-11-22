@@ -27,6 +27,9 @@ CompiledBackends compiledBackends(
       controllerSupport(display_profile::ControllerId::Ssd1309) |
       controllerSupport(display_profile::ControllerId::Sh1106) |
       controllerSupport(display_profile::ControllerId::Ch1116g);
+#if VOXONE_MULTI_DISPLAY_HAS_SSD1322
+  controllers |= controllerSupport(display_profile::ControllerId::Ssd1322);
+#endif
   return CompiledBackends{controllers, true};
 #else
   return CompiledBackends{controllers, false};

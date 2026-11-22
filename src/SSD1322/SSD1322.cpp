@@ -19,7 +19,7 @@
  *
  */
 #include "../core/options.h"
-#if DSP_MODEL==DSP_SSD1322
+#if VOXONE_DISPLAY_COMPILES_SSD1322
 
 
 #define pgm_read_byte(addr) \
@@ -558,4 +558,4 @@ void Jamis_SSD1322::invertDisplay(boolean flag) {
     ssd1322_command(flag ? SSD1322_INVERSEDISPLAY : SSD1322_NORMALDISPLAY);
 }
 
-#endif //if DSP_MODEL==DSP_SSD1322
+#endif // VOXONE_DISPLAY_COMPILES_SSD1322

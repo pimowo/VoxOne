@@ -7,6 +7,8 @@
 #include "../hardware/hardware_descriptor.h"
 #include "../hardware/i2c_runtime.h"
 #include "../hardware/runtime_hardware_config.h"
+#include "ssd1322_color.h"
+#include "ssd1322_theme.h"
 #include <new>
 
 using voxone::display_profile::ControllerId;
@@ -16,6 +18,7 @@ MultiDisplayRuntime::MultiDisplayRuntime() : Adafruit_GFX(480, 320) {}
 
 MultiDisplayRuntime::~MultiDisplayRuntime() {
   delete st7796_;
+  delete ssd1322_;
   delete oled_;
 }
 
@@ -24,12 +27,20 @@ bool MultiDisplayRuntime::oledActive() const {
          selection_.profile == ProfileId::Oled128x64;
 }
 
+bool MultiDisplayRuntime::ssd1322Active() const {
+  return selection_.controller == ControllerId::Ssd1322 &&
+         selection_.profile == ProfileId::Oled256x64;
+}
+
 uint16_t MultiDisplayRuntime::backendColor(uint16_t color) const {
-  return oledActive() ? (color == 0 ? 0 : 1) : color;
+  if (oledActive()) return color == 0 ? 0 : 1;
+  if (ssd1322Active()) return voxone::ssd1322_color::fromRgb565(color);
+  return color;
 }
 
 Adafruit_GFX* MultiDisplayRuntime::active() {
   if (selection_.controller == ControllerId::St7796) return st7796_;
+  if (ssd1322Active()) return ssd1322_;
   if (oledActive()) return oled_;
   return nullptr;
 }
@@ -38,6 +49,8 @@ bool MultiDisplayRuntime::begin(
     const voxone::display_backend::Selection& selection) {
   delete st7796_;
   st7796_ = nullptr;
+  delete ssd1322_;
+  ssd1322_ = nullptr;
   delete oled_;
   oled_ = nullptr;
   selection_ = selection;
@@ -49,6 +62,16 @@ bool MultiDisplayRuntime::begin(
     if (!st7796_) return false;
     st7796_->begin();
     ready_ = true;
+  } else if (selection_.controller == ControllerId::Ssd1322 &&
+             selection_.profile == ProfileId::Oled256x64) {
+    const auto& hardware = voxone::hardware::currentHardware();
+    ssd1322_ = new (std::nothrow) Jamis_SSD1322(
+        256, 64, &SPI, hardware.display.dc, hardware.display.rst,
+        hardware.display.cs);
+    if (!ssd1322_) return false;
+    SPI.begin(hardware.spi.sck, hardware.spi.miso, hardware.spi.mosi,
+              hardware.display.cs);
+    ready_ = ssd1322_->begin(true, false);
   } else if (oledActive()) {
     oled_ = new (std::nothrow) RuntimeOled128x64Display(
         voxone::hardware::hardwareI2cBus());
@@ -62,9 +85,14 @@ bool MultiDisplayRuntime::begin(
 }
 
 void MultiDisplayRuntime::flushSelected(bool force) {
-  if (!ready_ || !oled_) return;
-  oled_->display(force);
-  if (!oled_->ready()) {
+  if (!ready_) return;
+  if (ssd1322_) {
+    (void)force;
+    ssd1322_->display();
+  } else if (oled_) {
+    oled_->display(force);
+  }
+  if (oled_ && !oled_->ready()) {
     ready_ = false;
     voxone::display_backend::completeActivation(false);
   }
@@ -82,6 +110,7 @@ bool MultiDisplayRuntime::forceTftFillScreen(uint16_t color) {
 void MultiDisplayRuntime::sleepSelected() {
   if (!ready_) return;
   if (oled_) oled_->sleep();
+  else if (ssd1322_) ssd1322_->ssd1322_command(SSD1322_DISPLAYOFF);
   else {
     st7796_->sendCommand(ST7796S_SLPIN);
     delay(150);
@@ -93,6 +122,7 @@ void MultiDisplayRuntime::sleepSelected() {
 void MultiDisplayRuntime::wakeSelected() {
   if (!ready_) return;
   if (oled_) oled_->wake();
+  else if (ssd1322_) ssd1322_->ssd1322_command(SSD1322_DISPLAYON);
   else {
     st7796_->sendCommand(ST7796S_DISPON);
     delay(150);
@@ -169,7 +199,9 @@ void DspCore::initDisplay() {
     Serial.println(F("Runtime display backend initialization failed"));
     return;
   }
-  if (activeProfile() != ProfileId::St7796_480x320) {
+  if (activeProfile() == ProfileId::Oled256x64) {
+    voxone::ssd1322_theme::apply(config.theme);
+  } else if (activeProfile() != ProfileId::St7796_480x320) {
     #define TFT_BG 0
     #define TFT_FG 1
     #include "tools/oledcolorfix.h"

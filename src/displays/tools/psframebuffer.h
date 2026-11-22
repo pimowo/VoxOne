@@ -61,6 +61,13 @@ class  psFrameBuffer : public Adafruit_GFX {
     bool _ready = false;
     uint16_t _bgcolor;
     void _createBuffer(){
+#if VOXONE_MULTI_DISPLAY_HAS_SSD1322
+      // SSD1322 owns a native packed 4-bit framebuffer.  Keep renderer
+      // scratch drawing direct, matching the existing M0 path and avoiding
+      // a second 16-bit full/row buffer for the runtime-selected L0 backend.
+      if (_dspl->activeProfile() ==
+          voxone::display_profile::ProfileId::Oled256x64) return;
+#endif
       if(USE_FBUFFER){
         if(voxone::hardware::hardwareCapabilities().supportsPsram &&
            psramInit())

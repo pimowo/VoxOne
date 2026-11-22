@@ -27,6 +27,7 @@
 #include "../displays/dspcore.h"
 #include "../displays/display_backend_selection.h"
 #include "../displays/display_update_widgets.h"
+#include "../displays/ssd1322_layout.h"
 #include "../displays/widgets/widgets.h"
 #include "../displays/widgets/pages.h"
 #include "../displays/tools/l10n.h"
@@ -133,10 +134,17 @@ bool renderPlayerScrollOffset(void* context, uint16_t offsetPixels) {
 
 ScrollRendererProfile activePlayerScrollProfile() {
 #if VOXONE_MULTI_DISPLAY_HAS_ST7796
-  return dsp.activeProfile() ==
-                 voxone::display_profile::ProfileId::St7796_480x320
-             ? ScrollRendererProfile::St7796_480x320
-             : ScrollRendererProfile::Oled128x64;
+  switch (dsp.activeProfile()) {
+    case voxone::display_profile::ProfileId::St7796_480x320:
+      return ScrollRendererProfile::St7796_480x320;
+    case voxone::display_profile::ProfileId::Oled256x64:
+      return ScrollRendererProfile::Oled256x64;
+    case voxone::display_profile::ProfileId::Oled128x32:
+    case voxone::display_profile::ProfileId::Oled128x64:
+      return ScrollRendererProfile::Oled128x64;
+    default:
+      return ScrollRendererProfile::None;
+  }
 #else
 #if VOXONE_DISPLAY_PROFILE_IS_SMALL_OLED
   return ScrollRendererProfile::Oled128x64;
@@ -168,6 +176,79 @@ static const char* runtimeEqPresetLabel() {
 DspCore dsp;
 
 namespace {
+
+bool ssd1322Active() {
+#if VOXONE_MULTI_DISPLAY_HAS_SSD1322
+  return dsp.activeProfile() ==
+         voxone::display_profile::ProfileId::Oled256x64;
+#else
+  return VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_OLED_256X64;
+#endif
+}
+
+bool st7796Active() {
+#if VOXONE_MULTI_DISPLAY_HAS_ST7796
+  return dsp.activeProfile() ==
+         voxone::display_profile::ProfileId::St7796_480x320;
+#else
+  return VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7796_480X320;
+#endif
+}
+
+const ScrollConfig& playerMetaConfig() {
+  return ssd1322Active() ? voxone::ssd1322_layout::meta : metaConf;
+}
+const ScrollConfig& playerTitle1Config() {
+  return ssd1322Active() ? voxone::ssd1322_layout::title1 : title1Conf;
+}
+const ScrollConfig& playerTitle2Config() {
+  return ssd1322Active() ? voxone::ssd1322_layout::title2 : title2Conf;
+}
+const WidgetConfig& playerClockConfig() {
+  return ssd1322Active() ? voxone::ssd1322_layout::clock : clockConf;
+}
+const MoveConfig& playerClockMove() {
+  return ssd1322Active() ? voxone::ssd1322_layout::clockMove : clockMove;
+}
+const WidgetConfig& playerNumberConfig() {
+  return ssd1322Active() ? voxone::ssd1322_layout::number : numConf;
+}
+const WidgetConfig& bootStringConfig() {
+  return ssd1322Active() ? voxone::ssd1322_layout::bootString : bootstrConf;
+}
+const WidgetConfig& bootWatchdogConfig() {
+  return ssd1322Active() ? voxone::ssd1322_layout::bootWatchdog : bootWdtConf;
+}
+const ProgressConfig& bootProgressConfig() {
+  return ssd1322Active() ? voxone::ssd1322_layout::bootProgress : bootPrgConf;
+}
+uint16_t bootLogoTopPosition() {
+  return ssd1322Active() ? voxone::ssd1322_layout::kBootLogoTop : bootLogoTop;
+}
+const ScrollConfig& accessPointTitleConfig() {
+  return ssd1322Active() ? voxone::ssd1322_layout::apTitle : apTitleConf;
+}
+const ScrollConfig& accessPointSettingsConfig() {
+  return ssd1322Active() ? voxone::ssd1322_layout::apSettings : apSettConf;
+}
+const FillConfig& metaBackgroundConfig(bool inverted) {
+  if (ssd1322Active())
+    return inverted ? voxone::ssd1322_layout::metaBackgroundInverse
+                    : voxone::ssd1322_layout::metaBackground;
+  return inverted ? metaBGConfInv : metaBGConf;
+}
+const WidgetConfig& accessPointNameConfig(bool second) {
+  if (ssd1322Active())
+    return second ? voxone::ssd1322_layout::apName2
+                  : voxone::ssd1322_layout::apName;
+  return second ? apName2Conf : apNameConf;
+}
+const WidgetConfig& accessPointPasswordConfig(bool second) {
+  if (ssd1322Active())
+    return second ? voxone::ssd1322_layout::apPassword2Widget
+                  : voxone::ssd1322_layout::apPasswordWidget;
+  return second ? apPass2Conf : apPassConf;
+}
 
 void drawSourceIcon(int16_t left, int16_t top, DisplaySourceKind source,
                     uint16_t color, uint8_t scale = 1) {
@@ -253,9 +334,64 @@ class SourceStatusWidget : public Widget {
   }
 };
 
+#if VOXONE_DISPLAY_COMPILES_SSD1322
+// V-Tom reserves x=176..255 for date/clock, y=56 for the footer.
+// VoxOne uses its unused VU band for explicit source and transport state.
+class Ssd1322StatusWidget : public Widget {
+ public:
+  Ssd1322StatusWidget() { Widget::init({0, 0, 1, WA_LEFT}, WHITE, BLACK); }
+  void loop() override {
+    if (_active && uint32_t(millis() - last_) >= 250) {
+      last_ = millis();
+      _draw();
+    }
+  }
+ private:
+  uint32_t last_ = 0;
+  void _draw() override {
+    if (!_active) return;
+    PlayerDisplayView view{};
+    capturePlayerDisplayView(view, WiFi.RSSI());
+    dsp.setFont();
+    dsp.setTextSize(1);
+    dsp.setTextColor(WHITE, BLACK);
+    // Keep V-Tom's clock/metadata columns; VoxOne owns source and state.
+    dsp.fillRect(1, 42, 254, 8, BLACK);
+    dsp.setCursor(1, 42);
+    dsp.print(view.source == DisplaySourceKind::Radio
+                  ? "RADIO" : displaySourceLabel(view.source));
+    dsp.print(" ");
+    dsp.print(view.playback == DisplayPlaybackState::Paused
+                  ? "PAUSE" : displayPlaybackLabel(view.playback));
+    if (view.source == DisplaySourceKind::Bluetooth) {
+      dsp.print(view.btConnected ? "  CONNECTED" : "  NO PEER");
+    }
+    // Full-width audio row consumes the shared, freshness-aware view model.
+    char audio[40]{};
+    formatDisplayAudioDetails(audio, sizeof(audio), view.audioInfo);
+    dsp.fillRect(1, 56, 254, 8, BLACK);
+    dsp.setCursor(1, 56);
+    dsp.print(audio);
+    char text[16];
+    strftime(text, sizeof(text), "%d.%m.%Y", &network.timeinfo);
+    dsp.fillRect(176, 28, 80, 8, BLACK);
+    dsp.setCursor(256 - strlen(text) * 6, 28);
+    dsp.print(text);
+  }
+};
+#endif
+
 namespace {
 
 UnifiedCarouselLayout activeCarouselLayout() {
+#if VOXONE_DISPLAY_COMPILES_SSD1322
+  if (ssd1322Active()) {
+    const auto& playlist = voxone::ssd1322_layout::playlist;
+    return {{0, 0, 1, WA_CENTER}, playlist.widget,
+            {0, 56, 1, WA_CENTER}, {0, 56, 1, WA_RIGHT},
+            playlist.width};
+  }
+#endif
 #if VOXONE_DISPLAY_COMPILES_SMALL_OLED
   if (dsp.width() == 128 && dsp.height() == 32) {
     return {stations128x32::header, stations128x32::selected.widget,
@@ -286,6 +422,13 @@ UnifiedCarouselLayout activeCarouselLayout() {
 }
 
 UnifiedCarouselTheme activeCarouselTheme() {
+#if VOXONE_DISPLAY_COMPILES_SSD1322
+  if (ssd1322Active()) {
+    // OLED list rows use the page background, not the inverted selection band.
+    return {config.theme.background, config.theme.meta, config.theme.metabg,
+            config.theme.meta, config.theme.background, config.theme.meta};
+  }
+#endif
   return {config.theme.background, config.theme.meta, config.theme.metabg,
           config.theme.plcurrent, config.theme.plcurrentbg,
           config.theme.meta};
@@ -1373,15 +1516,18 @@ void Display::_bootScreen(){
   } else
 #endif
   {
-  _boot->addWidget(new ProgressWidget(bootWdtConf, bootPrgConf, config.theme.title2, config.theme.background));
-  _bootstring = (TextWidget*) &_boot->addWidget(new TextWidget(bootstrConf, 50, config.theme.meta, config.theme.background));
+  _boot->addWidget(new ProgressWidget(
+      bootWatchdogConfig(), bootProgressConfig(), config.theme.title2,
+      config.theme.background));
+  _bootstring = (TextWidget*) &_boot->addWidget(new TextWidget(
+      bootStringConfig(), 50, config.theme.meta, config.theme.background));
   }
   _pager->addOwnedPage(_boot);
   _pager->setPage(_boot, true);
 #if VOXONE_DISPLAY_COMPILES_SMALL_OLED
-  if (!smallOledActive()) dsp.drawLogo(bootLogoTop);
+  if (!smallOledActive()) dsp.drawLogo(bootLogoTopPosition());
 #else
-  dsp.drawLogo(bootLogoTop);
+  dsp.drawLogo(bootLogoTopPosition());
 #endif
   _bootStep = 1;
 }
@@ -1445,9 +1591,9 @@ void Display::_startShutdownSequence(uint32_t nowMs) {
 #endif
   {
     _shutdownPage->addWidget(new ProgressWidget(
-        bootWdtConf, bootPrgConf, config.theme.title2,
+        bootWatchdogConfig(), bootProgressConfig(), config.theme.title2,
         config.theme.background));
-    WidgetConfig goodbyeConfig = bootstrConf;
+    WidgetConfig goodbyeConfig = bootStringConfig();
     if (dsp.width() >= 400) goodbyeConfig.textsize = 4;
     else if (dsp.height() >= 200) goodbyeConfig.textsize = 2;
     TextWidget* goodbye = static_cast<TextWidget*>(&_shutdownPage->addWidget(
@@ -1459,9 +1605,9 @@ void Display::_startShutdownSequence(uint32_t nowMs) {
   _pager->addOwnedPage(_shutdownPage);
   _pager->setPage(_shutdownPage, true);
 #if VOXONE_DISPLAY_COMPILES_SMALL_OLED
-  if (!smallOledActive()) dsp.drawLogo(bootLogoTop);
+  if (!smallOledActive()) dsp.drawLogo(bootLogoTopPosition());
 #else
-  dsp.drawLogo(bootLogoTop);
+  dsp.drawLogo(bootLogoTopPosition());
 #endif
   _shutdownTimeline.begin(nowMs);
   _shutdownVisual.store(ShutdownVisualState::Showing,
@@ -1510,11 +1656,13 @@ void Display::_buildPager(){
   } else
 #endif
   {
-  _meta->init("*", metaConf, config.theme.meta, config.theme.metabg);
+  _meta->init("*", playerMetaConfig(), config.theme.meta,
+              config.theme.metabg);
   #if VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7789_284X76
   _st7789Station = new ScrollWidget("*", st7789StationConf, config.theme.meta, config.theme.metabg);
 #endif
-  _title1->init("*", title1Conf, config.theme.title1, config.theme.background);
+  _title1->init("*", playerTitle1Config(), config.theme.title1,
+                config.theme.background);
   }
 #if VOXONE_DISPLAY_COMPILES_SMALL_OLED
   if (smallOledActive())
@@ -1523,7 +1671,7 @@ void Display::_buildPager(){
                  0, 0);
   else
 #endif
-    _clock->init(clockConf, 0, 0);
+    _clock->init(playerClockConfig(), 0, 0);
   _stationCarousel->init(activeCarouselLayout(), activeCarouselTheme());
   #ifndef HIDE_TITLE2
 #if VOXONE_DISPLAY_COMPILES_SMALL_OLED
@@ -1531,10 +1679,12 @@ void Display::_buildPager(){
       _title2 = new ScrollWidget("*", player128x64::title, WHITE, BLACK);
     else if (!smallOledActive())
 #endif
-    _title2 = new ScrollWidget("*", title2Conf, config.theme.title2, config.theme.background);
+    _title2 = new ScrollWidget("*", playerTitle2Config(),
+                               config.theme.title2,
+                               config.theme.background);
   #endif
 #if VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7796_480X320
-  if (!smallOledActive()) {
+  if (st7796Active()) {
     const auto onTextChanged = [](void* context, uint8_t row) {
       static_cast<Display*>(context)->_st7796ScrollTextChanged(row);
     };
@@ -1544,7 +1694,7 @@ void Display::_buildPager(){
   }
 #endif
   _playerScrollBind();
-    if (!smallOledActive()) {
+    if (st7796Active()) {
       #if DSP_INVERT_TITLE || defined(DSP_OLED)
         _metabackground = new FillWidget(metaBGConf, config.theme.metafill);
       #else
@@ -1552,16 +1702,16 @@ void Display::_buildPager(){
       #endif
     }
   #ifndef HIDE_VU
-    if (!smallOledActive())
+    if (st7796Active())
       _vuwidget = new VuWidget(vuConf, bandsConf, config.theme.vumax, config.theme.vumin, config.theme.background);
   #endif
   #if !defined(HIDE_VOLBAR)
-    if (!smallOledActive())
+    if (!smallOledActive() && !ssd1322Active())
       _volbar = new SliderWidget(volbarConf, config.theme.volbarin, config.theme.background, kDisplayVolumeMax, config.theme.volbarout);
   #endif
   #ifndef HIDE_VOL
 #if VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7796_480X320
-    if (!smallOledActive()) {
+    if (st7796Active()) {
       _st7796Volume = new St7796VolumeWidget(voltxtConf, config.theme.meta, config.theme.background);
       PlayerDisplayView initialView{};
       capturePlayerDisplayView(initialView, WiFi.RSSI());
@@ -1578,7 +1728,7 @@ void Display::_buildPager(){
       _volip = new TextWidget(oled128x32Active() ? player128x32::volumeIp
                                                  : player128x64::volumeIp,
                               30, WHITE, BLACK);
-    else
+    else if (!ssd1322Active())
 #endif
       _volip = new TextWidget(iptxtConf, 30, config.theme.ip, config.theme.background);
   #endif
@@ -1586,12 +1736,12 @@ void Display::_buildPager(){
 #if VOXONE_DISPLAY_COMPILES_SMALL_OLED
     if (smallOledActive() && !oled128x32Active())
       _rssi = new TextWidget(player128x64::wifi, 20, WHITE, BLACK);
-    else if (!smallOledActive())
+    else if (!smallOledActive() && !ssd1322Active())
 #endif
       _rssi = new TextWidget(rssiConf, 20, config.theme.rssi, config.theme.background);
   #endif
 #if VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7796_480X320
-  if (!smallOledActive()) {
+  if (st7796Active()) {
     _st7796Playback = new St7796PlaybackIconWidget(st7796PlaybackFrameConf, config.theme.meta,
                                                  config.theme.background);
     _st7796Loud = new St7796LabelFrameWidget(st7796LoudFrameConf, config.theme.meta,
@@ -1613,10 +1763,16 @@ void Display::_buildPager(){
 #if VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7789_284X76
   _st7789PlayerStatus = new St7789PlayerStatusWidget();
 #endif
+#if VOXONE_DISPLAY_COMPILES_SSD1322
+  if (ssd1322Active()) {
+    pages[PG_PLAYER]->addWidget(new Ssd1322StatusWidget());
+  }
+#endif
 #if !VOXONE_DISPLAY_PROFILE_IS_SMALL_OLED && \
     VOXONE_DISPLAY_PROFILE != VOXONE_DISPLAY_PROFILE_ST7789_284X76 && \
-    VOXONE_DISPLAY_PROFILE != VOXONE_DISPLAY_PROFILE_ST7796_480X320
-  if (!smallOledActive()) {
+    VOXONE_DISPLAY_PROFILE != VOXONE_DISPLAY_PROFILE_ST7796_480X320 && \
+    VOXONE_DISPLAY_PROFILE != VOXONE_DISPLAY_PROFILE_OLED_256X64
+  if (!smallOledActive() && !ssd1322Active()) {
     constexpr uint16_t kGenericSourceWidth = 64;
     constexpr uint16_t kGenericSourceHeight = 8;
     const uint16_t sourceLeft = dsp.width() > kGenericSourceWidth
@@ -1635,12 +1791,16 @@ void Display::_buildPager(){
                 10, WHITE, BLACK);
   else
 #endif
-    _nums->init(numConf, 10, config.theme.digit, config.theme.background);
+    _nums->init(playerNumberConfig(), 10, config.theme.digit,
+                config.theme.background);
   
-  if (smallOledActive()) {
+  if (smallOledActive() || ssd1322Active()) {
     if(_volbar) _footer->addWidget(_volbar);
     if(_voltxt) _footer->addWidget(_voltxt);
     if(_volip) _footer->addWidget(_volip);
+#if VOXONE_DISPLAY_COMPILES_SSD1322
+    if(_rssi) _footer->addWidget(_rssi);
+#endif
   }
   
 #if VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7789_284X76
@@ -1655,7 +1815,7 @@ void Display::_buildPager(){
   if(_title2) pages[PG_PLAYER]->addWidget(_title2);
   if(_sourceStatus) pages[PG_PLAYER]->addWidget(_sourceStatus);
 #if VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7796_480X320
-  if (!smallOledActive())
+  if (st7796Active())
     pages[PG_PLAYER]->addWidget(new FillWidget(st7796LowerDividerConf, config.theme.div));
 #endif
 #if VOXONE_DISPLAY_COMPILES_SMALL_OLED
@@ -1674,17 +1834,23 @@ void Display::_buildPager(){
   }
 #elif BITRATE_FULL
   {
-    _fullbitrate = new BitrateWidget(fullbitrateConf, config.theme.bitrate, config.theme.background);
+    if (!ssd1322Active()) {
+      _fullbitrate = new BitrateWidget(fullbitrateConf, config.theme.bitrate,
+                                       config.theme.background);
 #if VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7796_480X320
-    _fullbitrate->setFrameWidth(fullbitrateWidth);
+      _fullbitrate->setFrameWidth(fullbitrateWidth);
 #endif
-    pages[PG_PLAYER]->addWidget( _fullbitrate);
+      pages[PG_PLAYER]->addWidget(_fullbitrate);
+    }
   }
 
   #else
   {
-    _bitrate = new TextWidget(bitrateConf, 30, config.theme.bitrate, config.theme.background);
-    pages[PG_PLAYER]->addWidget( _bitrate);
+    if (!ssd1322Active()) {
+      _bitrate = new TextWidget(bitrateConf, 30, config.theme.bitrate,
+                                config.theme.background);
+      pages[PG_PLAYER]->addWidget(_bitrate);
+    }
   }
   #endif
   if (!smallOledActive()) {
@@ -1693,14 +1859,18 @@ void Display::_buildPager(){
 #else
     pages[PG_PLAYER]->addWidget(_clock);
 #if VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7796_480X320
-    if(_st7796Volume) pages[PG_PLAYER]->addWidget(_st7796Volume);
-    pages[PG_PLAYER]->addWidget(_st7796Playback);
-    pages[PG_PLAYER]->addWidget(_st7796Loud);
-    pages[PG_PLAYER]->addWidget(_st7796Eq);
-    pages[PG_PLAYER]->addWidget(_st7796Source);
-    pages[PG_PLAYER]->addWidget(_st7796Mode);
-    pages[PG_PLAYER]->addWidget(_st7796BluetoothIcon);
-    if(_rssi) pages[PG_PLAYER]->addWidget(_rssi);
+    if (st7796Active()) {
+      if(_st7796Volume) pages[PG_PLAYER]->addWidget(_st7796Volume);
+      pages[PG_PLAYER]->addWidget(_st7796Playback);
+      pages[PG_PLAYER]->addWidget(_st7796Loud);
+      pages[PG_PLAYER]->addWidget(_st7796Eq);
+      pages[PG_PLAYER]->addWidget(_st7796Source);
+      pages[PG_PLAYER]->addWidget(_st7796Mode);
+      pages[PG_PLAYER]->addWidget(_st7796BluetoothIcon);
+      if(_rssi) pages[PG_PLAYER]->addWidget(_rssi);
+    } else {
+      pages[PG_PLAYER]->addPage(_footer);
+    }
 #else
     pages[PG_PLAYER]->addPage(_footer);
 #endif
@@ -1713,16 +1883,16 @@ void Display::_buildPager(){
   pages[PG_DIALOG]->addWidget(_meta);
   pages[PG_DIALOG]->addWidget(_nums);
 #if VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7796_480X320
-  if (!smallOledActive()) {
+  if (st7796Active()) {
     if(_volip) pages[PG_DIALOG]->addWidget(_volip);
     if(_volip) _volip->lock();
   }
 #endif
-  if (smallOledActive())
+  if (smallOledActive() || ssd1322Active())
     pages[PG_DIALOG]->addPage(_footer);
   pages[PG_PLAYLIST]->addWidget(_stationCarousel);
   #if VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7796_480X320
-  if (!smallOledActive()) {
+  if (st7796Active()) {
     _btTransportPage = new Page();
     _btTransportArtist = new ScrollWidget("*", metaConf, config.theme.meta, config.theme.background);
     _btTransportTitle = new ScrollWidget("*", title1Conf, config.theme.title1, config.theme.background);
@@ -1791,7 +1961,7 @@ void Display::_buildPager(){
   _menuPage->addWidget(_menuWidget);
   _pager->addOwnedPage(_menuPage);
   #if VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7796_480X320
-  if (!smallOledActive()) {
+  if (st7796Active()) {
     _pager->addOwnedPage(_btTransportPage);
     _st7796UpdatePage = new Page();
     TextWidget* updateTitle = new TextWidget({0, 48, 3, WA_CENTER}, 32, 0xFFFF, 0x0000);
@@ -1862,7 +2032,7 @@ void Display::_buildPager(){
   _pager->addOwnedPage(_st7789UpdatePage);
 #endif
 #if VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7796_480X320
-  _st7796PlayerReady = !smallOledActive();
+  _st7796PlayerReady = st7796Active();
 #endif
 }
 
@@ -1960,15 +2130,17 @@ void Display::_apScreen() {
         presentation.mode == voxone::first_boot::Mode::WifiRecovery;
 #endif
       #if DSP_INVERT_TITLE || defined(DSP_OLED)
-      _boot->addWidget(new FillWidget(metaBGConf, config.theme.metafill));
+      _boot->addWidget(new FillWidget(metaBackgroundConfig(false),
+                                      config.theme.metafill));
       #else
-      _boot->addWidget(new FillWidget(metaBGConfInv, config.theme.metafill));
+      _boot->addWidget(new FillWidget(metaBackgroundConfig(true),
+                                      config.theme.metafill));
       #endif
     ScrollWidget *bootTitle = (ScrollWidget*) &_boot->addWidget(new ScrollWidget("*",
 #if VOXONE_DISPLAY_PROFILE_IS_SMALL_OLED
         setup128x64::title,
 #else
-        apTitleConf,
+        accessPointTitleConfig(),
 #endif
         config.theme.meta, config.theme.metabg));
     bootTitle->setText(
@@ -1981,7 +2153,8 @@ void Display::_apScreen() {
 
     if (!activeAp) {
       ScrollWidget *bootStatus = (ScrollWidget*) &_boot->addWidget(
-          new ScrollWidget("*", apSettConf, config.theme.title2,
+          new ScrollWidget("*", accessPointSettingsConfig(),
+                           config.theme.title2,
                            config.theme.background));
       bootStatus->setText(presentationReady ? presentation.statusText : "");
       _pager->addOwnedPage(_boot);
@@ -1993,7 +2166,8 @@ void Display::_apScreen() {
 #if VOXONE_DISPLAY_PROFILE_IS_SMALL_OLED
           new TextWidget(setup128x64::product, 30, config.theme.title1,
 #else
-          new TextWidget(apNameConf, 30, config.theme.title1,
+          new TextWidget(accessPointNameConfig(false), 30,
+                         config.theme.title1,
 #endif
                          config.theme.background));
 #if VOXONE_DISPLAY_PROFILE_IS_SMALL_OLED
@@ -2009,7 +2183,7 @@ void Display::_apScreen() {
 #else
       recoveryTitle->setText(presentation.title);
       TextWidget* recoverySsid = (TextWidget*) &_boot->addWidget(
-          new TextWidget(apName2Conf, 30, config.theme.clock,
+          new TextWidget(accessPointNameConfig(true), 30, config.theme.clock,
                          config.theme.background));
       recoverySsid->setText(presentation.apSsid);
 #endif
@@ -2017,7 +2191,8 @@ void Display::_apScreen() {
 #if VOXONE_DISPLAY_PROFILE_IS_SMALL_OLED
           new TextWidget(setup128x64::detailValue, 30, config.theme.clock,
 #else
-          new TextWidget(apPass2Conf, 30, config.theme.clock,
+          new TextWidget(accessPointPasswordConfig(true), 30,
+                         config.theme.clock,
 #endif
                          config.theme.background));
       recoveryAddress->setText(presentation.apAddress);
@@ -2026,7 +2201,7 @@ void Display::_apScreen() {
       return;
     }
 #if VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7796_480X320
-    if (firstBootSetup) {
+    if (st7796Active() && firstBootSetup) {
       TextWidget* firstBootSsid = (TextWidget*) &_boot->addWidget(
           new TextWidget(firstBootSsidConf, 30, config.theme.clock,
                          config.theme.background));
@@ -2047,7 +2222,7 @@ void Display::_apScreen() {
       dsp.drawFirstBootLogo(firstBootLogoTop);
       return;
     }
-    if (wifiRecovery) {
+    if (st7796Active() && wifiRecovery) {
       TextWidget* recoverySsid = (TextWidget*) &_boot->addWidget(
           new TextWidget(wifiRecoverySsidConf, 30, config.theme.clock,
                          config.theme.background));
@@ -2072,11 +2247,11 @@ void Display::_apScreen() {
 #endif
     TextWidget *apname = (TextWidget*) &_boot->addWidget(new TextWidget(
 #if VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7796_480X320
-      apNameConf,
+      accessPointNameConfig(false),
 #elif VOXONE_DISPLAY_PROFILE_IS_SMALL_OLED
       setup128x64::product,
 #else
-      apNameConf,
+      accessPointNameConfig(false),
 #endif
       30, config.theme.title1, config.theme.background));
     apname->setText("VoxOne");
@@ -2087,31 +2262,31 @@ void Display::_apScreen() {
 #else
     TextWidget *apname2 = (TextWidget*) &_boot->addWidget(new TextWidget(
 #if VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7796_480X320
-      apName2Conf,
+      accessPointNameConfig(true),
 #else
-      apName2Conf,
+      accessPointNameConfig(true),
 #endif
       30, config.theme.clock, config.theme.background));
 #endif
     apname2->setText(presentation.apSsid);
     TextWidget *appass = (TextWidget*) &_boot->addWidget(new TextWidget(
 #if VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7796_480X320
-      apPassConf,
+      accessPointPasswordConfig(false),
 #elif VOXONE_DISPLAY_PROFILE_IS_SMALL_OLED
       setup128x64::detailLabel,
 #else
-      apPassConf,
+      accessPointPasswordConfig(false),
 #endif
       30, config.theme.title1, config.theme.background));
     appass->setText(firstBootSetup ? "IP" :
         (presentation.presentApCredential ? LANG::apPassTxt : ""));
     TextWidget *appass2 = (TextWidget*) &_boot->addWidget(new TextWidget(
 #if VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7796_480X320
-      apPass2Conf,
+      accessPointPasswordConfig(true),
 #elif VOXONE_DISPLAY_PROFILE_IS_SMALL_OLED
       setup128x64::detailValue,
 #else
-      apPass2Conf,
+      accessPointPasswordConfig(true),
 #endif
       30, config.theme.clock, config.theme.background));
     appass2->setText(firstBootSetup ? presentation.apAddress :
@@ -2120,7 +2295,7 @@ void Display::_apScreen() {
 #if VOXONE_DISPLAY_PROFILE_IS_SMALL_OLED
         setup128x64::footer,
 #else
-        apSettConf,
+        accessPointSettingsConfig(),
 #endif
         config.theme.title2, config.theme.background));
     if (firstBootSetup) bootSett->setText(presentation.statusText);
@@ -2146,7 +2321,7 @@ void Display::_start() {
   _renderedMode = PLAYER;
   const bool yamahaPlayer =
 #if VOXONE_DISPLAY_COMPILES_ST7796
-      !smallOledActive() &&
+      st7796Active() &&
       config.runtimeSnapshot().tftTheme == THEME_YAMAHA;
 #else
       false;
@@ -2174,7 +2349,7 @@ void Display::_start() {
   }
 #endif
 #if VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7796_480X320
-  if (!yamahaPlayer && !smallOledActive() && !_playerScrollCoreEnabled())
+  if (!yamahaPlayer && st7796Active() && !_playerScrollCoreEnabled())
     _st7796ScrollMode(true);
 #endif
   config.setTitle(LANG::const_PlReady);
@@ -2196,7 +2371,7 @@ void Display::_start() {
     _volume();
     _station();
 #if VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7796_480X320
-    if (!smallOledActive()) _updatePlaybackStatus();
+    if (st7796Active()) _updatePlaybackStatus();
 #endif
     _time(false);
   }
@@ -2262,7 +2437,7 @@ void Display::_updateUpdateScreen(const UpdateProgressSnapshot& snapshot) {
         _oled128x64UpdatePercent->setText(progress.percent, "%d%%");
       else _oled128x64UpdatePercent->setText("...");
     }
-  } else {
+  } else if (st7796Active()) {
     if (_st7796UpdateTarget) _st7796UpdateTarget->setText(updateTargetDisplayName(snapshot.target));
     if (_st7796UpdateActivity)
       _st7796UpdateActivity->setText(updateActivityDisplayText(snapshot.activity));
@@ -2312,7 +2487,7 @@ void Display::_renderMode(displayMode_e newmode) {
       false;
 #endif
 #if VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7796_480X320
-  if (!smallOledActive() && !_playerScrollCoreEnabled()) {
+  if (st7796Active() && !_playerScrollCoreEnabled()) {
     if (previousMode == PLAYER && newmode != PLAYER)
       _st7796ScrollMode(false);
     else if (!yamahaPlayer && previousMode != PLAYER && newmode == PLAYER)
@@ -2324,19 +2499,20 @@ void Display::_renderMode(displayMode_e newmode) {
   if(_rssi) _rssi->lock(newmode == VOL);
 #endif
 #if VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7796_480X320
-  if(!smallOledActive() && _volip) _volip->lock(newmode != VOL);
+  if(st7796Active() && _volip) _volip->lock(newmode != VOL);
 #endif
   dsp.setScrollId(NULL);
   if (newmode == PLAYER) {
     if (!yamahaPlayer) {
       if(activeSourceVuVisible())
-        if(clockMove.width<0) _clock->moveBack(); else _clock->moveTo(clockMove);
+        if(playerClockMove().width<0) _clock->moveBack();
+        else _clock->moveTo(playerClockMove());
       else
         _clock->moveBack();
     #ifdef META_MOVE
         _meta->moveBack();
     #endif
-      _meta->setAlign(metaConf.widget.align);
+      _meta->setAlign(playerMetaConfig().widget.align);
       _station();
 #if VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7789_284X76
       _st7789Station->setText(config.station.name);
@@ -2345,7 +2521,7 @@ void Display::_renderMode(displayMode_e newmode) {
       _pager->setPage(pages[PG_PLAYER]);
       _playerScrollEnter(millis());
 #if VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7796_480X320
-      if (!smallOledActive()) _updatePlaybackStatus();
+      if (st7796Active()) _updatePlaybackStatus();
 #endif
     }
 #if VOXONE_DISPLAY_COMPILES_ST7796
@@ -2415,8 +2591,9 @@ void Display::_renderMode(displayMode_e newmode) {
   if (newmode == LOST)      _showDialog(LANG::const_DlgLost);
   if (newmode == UPDATING) {
 #if VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7796_480X320
-    _pager->setPage(smallOledActive() ? _oled128x64UpdatePage
-                                      : _st7796UpdatePage, true);
+    if (smallOledActive()) _pager->setPage(_oled128x64UpdatePage, true);
+    else if (st7796Active()) _pager->setPage(_st7796UpdatePage, true);
+    else _showDialog(LANG::const_DlgUpdate);
 #elif VOXONE_DISPLAY_PROFILE_IS_SMALL_OLED
     _pager->setPage(_oled128x64UpdatePage, true);
 #elif VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7789_284X76
@@ -2435,7 +2612,7 @@ void Display::_renderMode(displayMode_e newmode) {
     _pager->setPage(_menuPage, true);
   }
 #if VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7796_480X320
-  if (!smallOledActive() && newmode == BT_TRANSPORT) {
+  if (st7796Active() && newmode == BT_TRANSPORT) {
     _title();
     _pager->setPage(_btTransportPage);
   }
@@ -2451,7 +2628,7 @@ void Display::_renderMode(displayMode_e newmode) {
 
 #if VOXONE_DISPLAY_COMPILES_ST7796
 bool Display::_yamahaTftActive() const {
-  return _bootStep == 2 && _renderedMode == PLAYER && !smallOledActive() &&
+  return _bootStep == 2 && _renderedMode == PLAYER && st7796Active() &&
          config.runtimeSnapshot().tftTheme == THEME_YAMAHA;
 }
 
@@ -2842,7 +3019,7 @@ void Display::loop() {
       _volume();
       _layoutChange(activeSourceVuVisible());
 #if VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7796_480X320
-      if (!smallOledActive()) _updatePlaybackStatus();
+      if (st7796Active()) _updatePlaybackStatus();
 #endif
       _time(false);
       _pager->setPage(pages[PG_PLAYER], true);
@@ -2987,7 +3164,7 @@ void Display::loop() {
 #if VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7796_480X320
           if (!yamahaTft) {
             _station();
-            if (!smallOledActive()) _updatePlaybackStatus();
+            if (st7796Active()) _updatePlaybackStatus();
           }
 #endif
           if(_renderedMode==STATIONS) _drawPlaylist();
@@ -3000,7 +3177,7 @@ void Display::loop() {
 #if VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7796_480X320
           if (!yamahaTft) {
             _station();
-            if (!smallOledActive()) _updatePlaybackStatus();
+            if (st7796Active()) _updatePlaybackStatus();
           }
 #endif
           if(_renderedMode==STATIONS) _drawPlaylist();
@@ -3078,8 +3255,8 @@ void Display::_setRSSI(int rssi) {
 }
 
 void Display::_station() {
-  _meta->setAlign(metaConf.widget.align);
-#if VOXONE_DISPLAY_PROFILE_IS_SMALL_OLED || VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7796_480X320 || VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7789_284X76
+  _meta->setAlign(playerMetaConfig().widget.align);
+#if VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_OLED_256X64 || VOXONE_DISPLAY_PROFILE_IS_SMALL_OLED || VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7796_480X320 || VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7789_284X76
   PlayerDisplayView view{};
   capturePlayerDisplayView(view, WiFi.RSSI());
   _meta->setText(view.station);
@@ -3099,9 +3276,9 @@ char *split(char *str, const char *delim) {
 }
 
 void Display::_title() {
-#if VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7789_284X76 || VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7796_480X320 || VOXONE_DISPLAY_PROFILE_IS_SMALL_OLED
+#if VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7789_284X76 || VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7796_480X320 || VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_OLED_256X64 || VOXONE_DISPLAY_PROFILE_IS_SMALL_OLED
 #if VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7796_480X320
-  if (!smallOledActive()) _updatePlaybackStatus();
+  if (st7796Active()) _updatePlaybackStatus();
 #endif
   PlayerDisplayView view{};
   capturePlayerDisplayView(view, WiFi.RSSI());
@@ -3136,7 +3313,7 @@ void Display::_title() {
 #endif
 #if VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7796_480X320
   // BT transport is a separate screen and keeps the original raw fields.
-  if (!smallOledActive() && view.source == DisplaySourceKind::Bluetooth &&
+  if (st7796Active() && view.source == DisplaySourceKind::Bluetooth &&
       _btTransportArtist && _btTransportTitle) {
     DisplaySourceView source{};
     if (getDisplaySourceView && getDisplaySourceView(source)) {
@@ -3180,11 +3357,13 @@ void Display::_time(bool redraw) {
 #endif
   if(config.isScreensaver && network.timeinfo.tm_sec % 60 == 0){
 #if VOXONE_MULTI_DISPLAY_HAS_ST7796
-    if (smallOledActive()) {
-      const uint16_t clockHeight = 2 * CHARHEIGHT;
+    if (smallOledActive() || ssd1322Active()) {
+      const uint16_t clockHeight = ssd1322Active() ? 35 : 2 * CHARHEIGHT;
       const uint16_t maxTop = dsp.height() > clockHeight + 2
                                   ? dsp.height() - clockHeight - 1 : 1;
-      const uint16_t ft = static_cast<uint16_t>(random(1, maxTop));
+      const uint16_t minTop = ssd1322Active() ? clockHeight : 1;
+      const uint16_t ft = maxTop > minTop
+          ? static_cast<uint16_t>(random(minTop, maxTop)) : minTop;
       const uint16_t maxLeft = dsp.width() > _clock->clockWidth() + 2
                                    ? dsp.width() - _clock->clockWidth() - 1 : 1;
       const uint16_t lt = static_cast<uint16_t>(random(1, maxLeft));
@@ -3197,7 +3376,8 @@ void Display::_time(bool redraw) {
       uint16_t ft=static_cast<uint16_t>(random(TFT_FRAMEWDT+TIME_SIZE, (dsp.height()-_clock->dateSize()-TFT_FRAMEWDT*2)));
     #endif
     uint16_t lt=static_cast<uint16_t>(random(TFT_FRAMEWDT, (dsp.width()-_clock->clockWidth()-TFT_FRAMEWDT)));
-    if(clockConf.align==WA_CENTER) lt-=(dsp.width()-_clock->clockWidth())/2;
+    if(playerClockConfig().align==WA_CENTER)
+      lt-=(dsp.width()-_clock->clockWidth())/2;
     //_clock->moveTo({clockConf.left, ft, 0});
     _clock->moveTo({lt, ft, 0});
 #if VOXONE_MULTI_DISPLAY_HAS_ST7796
@@ -3224,7 +3404,7 @@ void Display::_volume() {
   #endif
 #endif
   if(_renderedMode==VOL) {
-#if VOXONE_DISPLAY_PROFILE_IS_SMALL_OLED || VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7796_480X320
+#if VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_OLED_256X64 || VOXONE_DISPLAY_PROFILE_IS_SMALL_OLED || VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7796_480X320
     PlayerDisplayView view{};
     capturePlayerDisplayView(view, WiFi.RSSI());
 #if VOXONE_DISPLAY_COMPILES_SMALL_OLED

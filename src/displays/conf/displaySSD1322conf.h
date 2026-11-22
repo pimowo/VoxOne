@@ -5,6 +5,8 @@
 #ifndef VOXONE_DISPLAY_SSD1322_CONF_H
 #define VOXONE_DISPLAY_SSD1322_CONF_H
 
+#include "../ssd1322_layout.h"
+
 #define DSP_WIDTH       256
 #define TFT_FRAMEWDT    1
 #define MAX_WIDTH       DSP_WIDTH-TFT_FRAMEWDT*2
@@ -16,39 +18,47 @@
 #define bootLogoTop     8
 
 /* SROLLS  */                            /* {{ left, top, fontsize, align }, buffsize, width, scrolldelay, scrolldelta, scrolltime } */
-const ScrollConfig metaConf       PROGMEM = {{ TFT_FRAMEWDT+1, TFT_FRAMEWDT+1, 2, WA_LEFT }, 140, MAX_WIDTH-2, 5000, 2, 25 };
-const ScrollConfig title1Conf     PROGMEM = {{ 0, 20, 1, WA_LEFT }, 140, DSP_WIDTH/2+2, 5000, 2, 25 };
-const ScrollConfig title2Conf     PROGMEM = {{ 0, 29, 1, WA_LEFT }, 140, DSP_WIDTH/2+2, 5000, 2, 25 };
-const ScrollConfig playlistConf   PROGMEM = {{ TFT_FRAMEWDT, 30, 1, WA_LEFT }, 140, MAX_WIDTH, 500, 2, 25 };
-const ScrollConfig apTitleConf    PROGMEM = {{ TFT_FRAMEWDT+1, TFT_FRAMEWDT+1, 1, WA_CENTER }, 140, MAX_WIDTH-2, 0, 2, 25 };
-const ScrollConfig apSettConf     PROGMEM = {{ TFT_FRAMEWDT, 64-7, 1, WA_LEFT }, 140, MAX_WIDTH, 0, 2, 25 };
+using voxone::ssd1322_layout::meta;
+using voxone::ssd1322_layout::title1;
+using voxone::ssd1322_layout::title2;
+using voxone::ssd1322_layout::playlist;
+using voxone::ssd1322_layout::apTitle;
+using voxone::ssd1322_layout::apSettings;
+static const ScrollConfig& metaConf = meta;
+static const ScrollConfig& title1Conf = title1;
+static const ScrollConfig& title2Conf = title2;
+static const ScrollConfig& playlistConf = playlist;
+static const ScrollConfig& apTitleConf = apTitle;
+static const ScrollConfig& apSettConf = apSettings;
 
 /* BACKGROUNGC9106DS  */                       /* {{ left, top, fontsize, align }, width, height, outlined } */
-const FillConfig   metaBGConf     PROGMEM = {{ 0, 0,  0, WA_LEFT }, DSP_WIDTH, 18, false };
-const FillConfig   metaBGConfInv  PROGMEM = {{ 0, 18, 0, WA_LEFT }, DSP_WIDTH, 1,  false };
-const FillConfig   volbarConf     PROGMEM = {{ 0, 64-1-1-1, 0, WA_LEFT }, DSP_WIDTH, 3, true };
-const FillConfig  playlBGConf     PROGMEM = {{ 0, 26, 0, WA_LEFT }, DSP_WIDTH, 12, false };
+static const FillConfig& metaBGConf = voxone::ssd1322_layout::metaBackground;
+static const FillConfig& metaBGConfInv =
+    voxone::ssd1322_layout::metaBackgroundInverse;
+static const FillConfig& volbarConf = voxone::ssd1322_layout::volumeBar;
+static const FillConfig& playlBGConf =
+    voxone::ssd1322_layout::playlistBackground;
 
 /* WIDGETS  */                           /* { left, top, fontsize, align } */
-const WidgetConfig bootstrConf    PROGMEM = { 0, 64-8, 1, WA_CENTER };
-const WidgetConfig bitrateConf    PROGMEM = { TFT_FRAMEWDT+20, 64-11-10, 1, WA_LEFT };
-//const WidgetConfig voltxtConf     PROGMEM = { 32, 108, 1, WA_RIGHT };
-const WidgetConfig  iptxtConf     PROGMEM = { 0, 64-12, 1, WA_LEFT };
-const WidgetConfig   rssiConf     PROGMEM = { 0, 64-11-10, 1, WA_LEFT };
-const WidgetConfig numConf        PROGMEM = { TFT_FRAMEWDT, 57, 0, WA_CENTER };
-const WidgetConfig apNameConf     PROGMEM = { 0, 18, 1, WA_CENTER };
-const WidgetConfig apName2Conf    PROGMEM = { 0, 26, 1, WA_CENTER };
-const WidgetConfig apPassConf     PROGMEM = { 0, 37, 1, WA_CENTER };
-const WidgetConfig apPass2Conf    PROGMEM = { 0, 45, 1, WA_CENTER };
-//const WidgetConfig  clockConf     PROGMEM = { 6, 34, 2, WA_CENTER };
-const WidgetConfig clockConf      PROGMEM = { 0, 57, 0, WA_RIGHT };
-const WidgetConfig vuConf         PROGMEM = { 1, 28, 1, WA_LEFT };
-
-const WidgetConfig bootWdtConf    PROGMEM = { 0, 64-8*2-5, 1, WA_CENTER };
-const ProgressConfig bootPrgConf  PROGMEM = { 90, 10, 4 };
+static const WidgetConfig& bootstrConf = voxone::ssd1322_layout::bootString;
+static const WidgetConfig& bitrateConf = voxone::ssd1322_layout::bitrate;
+static const WidgetConfig& voltxtConf = voxone::ssd1322_layout::volumeText;
+static const WidgetConfig& iptxtConf = voxone::ssd1322_layout::ipText;
+static const WidgetConfig& rssiConf = voxone::ssd1322_layout::rssi;
+static const WidgetConfig& numConf = voxone::ssd1322_layout::number;
+static const WidgetConfig& apNameConf = voxone::ssd1322_layout::apName;
+static const WidgetConfig& apName2Conf = voxone::ssd1322_layout::apName2;
+static const WidgetConfig& apPassConf =
+    voxone::ssd1322_layout::apPasswordWidget;
+static const WidgetConfig& apPass2Conf =
+    voxone::ssd1322_layout::apPassword2Widget;
+static const WidgetConfig& clockConf = voxone::ssd1322_layout::clock;
+static const WidgetConfig& vuConf = voxone::ssd1322_layout::vu;
+static const WidgetConfig& bootWdtConf = voxone::ssd1322_layout::bootWatchdog;
+static const ProgressConfig& bootPrgConf = voxone::ssd1322_layout::bootProgress;
 
 /* BANDS  */                             /* { onebandwidth, onebandheight, bandsHspace, bandsVspace, numofbands, fadespeed } */
-const VUBandsConfig bandsConf     PROGMEM = { 12, 48, 2, 1, 8, 3 };
+static const VUBandsConfig& bandsConf = voxone::ssd1322_layout::bands;
 
 /* STRINGS  */
 const char         numtxtFmt[]    PROGMEM = "%d";
@@ -58,6 +68,6 @@ const char          iptxtFmt[]    PROGMEM = "%s";
 const char        bitrateFmt[]    PROGMEM = "%d kBs";
 
 /* MOVES  */                             /* { left, top, width } */
-const MoveConfig    clockMove     PROGMEM = { 0, 0, -1 };
+static const MoveConfig& clockMove = voxone::ssd1322_layout::clockMove;
 
 #endif

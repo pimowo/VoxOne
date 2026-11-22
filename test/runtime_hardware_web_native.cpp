@@ -537,6 +537,19 @@ int main() {
         runtimeDisplayWebValue(display), "none", candidate) ==
         (allowed ? RuntimeHardwareValidation::Valid : RuntimeHardwareValidation::Unsupported));
   }
+#if defined(VOXONE_PROFILE_L0)
+  assert(hasOption(selectable, selectableCount, "st7796s_480x320"));
+  assert(hasOption(selectable, selectableCount, "ssd1322_256x64"));
+  assert(!hasOption(selectable, selectableCount, "gc9a01_240x240"));
+  assert(!hasOption(selectable, selectableCount, "ssd1306_128x64"));
+  const HardwareRoadmapItem* l0Ssd1322 =
+      findRoadmapItem(displayRoadmap, displayRoadmapCount, "ssd1322_256x64");
+  const HardwareRoadmapItem* l0Gc9a01 =
+      findRoadmapItem(displayRoadmap, displayRoadmapCount, "gc9a01_240x240");
+  assert(l0Ssd1322 && l0Ssd1322->selectable);
+  assert(l0Gc9a01 && !l0Gc9a01->selectable &&
+         l0Gc9a01->status == HardwareRoadmapStatus::Planned);
+#endif
   using namespace voxone::display_backend;
   assert(contains(snapshot, "\"status\":\"not_started\""));
   assert(contains(snapshot, "\"active\":null"));

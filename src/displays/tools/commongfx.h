@@ -44,6 +44,12 @@ class DspCore: public yoDisplay {
         _drawBootLogoRle(kBootLogoRle565, kBootLogoRle565Size,
                          kBootLogoLeft, kBootLogoTop,
                          kBootLogoWidth, kBootLogoPixelCount);
+      } else if (activeProfile() ==
+                 voxone::display_profile::ProfileId::Oled256x64) {
+        using namespace voxone::display_boot_branding::oled;
+        drawBitmap((width() - kBootLogoWidth) / 2, top, kBootLogoBitmap,
+                   kBootLogoWidth, kBootLogoHeight, 15);
+        flushSelected();
       } else {
         (void)top;
         using namespace voxone::display_boot_branding::oled;

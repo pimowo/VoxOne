@@ -4,7 +4,14 @@
 #include "Arduino.h"
 #include <Adafruit_GFX.h>
 #include "../Adafruit_ST7796S/Adafruit_ST7796S_kbv.h"
+#include "../SSD1322/SSD1322.h"
+#undef BLACK
+#undef WHITE
+#undef INVERSE
 #include "fonts/dsfont70.h"
+#define Clock_GFXfont Ssd1322Clock_GFXfont
+#include "fonts/voxone_vtom_clock20.h"
+#undef Clock_GFXfont
 #define VOXONE_OLED_BACKEND_ONLY 1
 #include "displayOLED128x64Runtime.h"
 #undef VOXONE_OLED_BACKEND_ONLY
@@ -61,10 +68,12 @@ class MultiDisplayRuntime : public Adafruit_GFX {
 
  private:
   bool oledActive() const;
+  bool ssd1322Active() const;
   uint16_t backendColor(uint16_t color) const;
   Adafruit_GFX* active();
 
   Adafruit_ST7796S_kbv* st7796_ = nullptr;
+  Jamis_SSD1322* ssd1322_ = nullptr;
   RuntimeOled128x64Display* oled_ = nullptr;
   voxone::display_backend::Selection selection_{};
   bool ready_ = false;

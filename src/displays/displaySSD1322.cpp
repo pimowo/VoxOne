@@ -3,6 +3,7 @@
 #include "dspcore.h"
 #include "../core/config.h"
 #include "display_backend_selection.h"
+#include "ssd1322_theme.h"
 
 #ifndef SSD1322_GRAYSCALE
   #define SSD1322_GRAYSCALE   false
@@ -18,30 +19,7 @@ void DspCore::initDisplay() {
 #if !SSD1322_GRAYSCALE
   #include "tools/oledcolorfix.h"
 #else
-    config.theme.background = TFT_BG;
-  #if DSP_INVERT_TITLE
-    config.theme.meta       = TFT_BG;
-    config.theme.metabg     = GRAY_9;
-    config.theme.metafill   = GRAY_9;
-  #else
-    config.theme.meta       = GRAY_9;
-    config.theme.metabg     = TFT_BG;
-    config.theme.metafill   = TFT_BG;
-  #endif  
-    config.theme.clock      = TFT_FG;
-    config.theme.title1     = GRAY_B;
-    config.theme.title2     = GRAY_3;
-    config.theme.rssi       = GRAY_5;
-    config.theme.ip         = GRAY_2;
-    config.theme.vol        = TFT_FG;
-    config.theme.bitrate    = TFT_FG;
-    config.theme.digit      = TFT_FG;
-    config.theme.volbarout  = GRAY_9;
-    config.theme.volbarin   = GRAY_9;
-    config.theme.plcurrent     = TFT_BG;
-    config.theme.plcurrentbg   = GRAY_7;
-    config.theme.plcurrentfill = GRAY_7;
-    for(byte i=0;i<5;i++) config.theme.playlist[i] = GRAY_1;
+  voxone::ssd1322_theme::apply(config.theme);
 #endif  //!SSD1322_GRAYSCALE
 
   const bool initialized = begin();

@@ -63,7 +63,9 @@ int main() {
   assert(oled.find("if (!initialized) {") != std::string::npos);
   assert(oled.find("if (!ready_) return;\n  Adafruit_GFX::setRotation") !=
          std::string::npos);
-  assert(multi.find("if (!ready_ || !oled_) return;") != std::string::npos);
+  assert(multi.find("if (!ready_) return;") != std::string::npos);
+  assert(multi.find("if (ssd1322_)") != std::string::npos);
+  assert(multi.find("ssd1322_->display()") != std::string::npos);
   assert(multi.find("completeActivation(false)") != std::string::npos);
   assert(display.find("ActivationStatus::Ready") != std::string::npos);
   assert(display.find("#if VOXONE_MULTI_DISPLAY_HAS_ST7796\n  if (!dsp.ready())") ==
