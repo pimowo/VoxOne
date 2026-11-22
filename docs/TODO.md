@@ -6,6 +6,17 @@ checkpointów pozostaje w historii Git i w istniejących raportach.
 
 ## 1. HIL PENDING (do fizycznego przetestowania przez użytkownika)
 
+- [ ] UI UNIFICATION ETAP 6/8: po osobnej zgodzie wykonać fizyczny HIL
+  awarii i poprawnego startu backendów: M0/SSD1322, L0/ST7796S,
+  S0/OLED 128x64 oraz DIN0 z `display=none`. Potwierdzić, że błąd ekranu
+  nie blokuje bootu, FIRST BOOT ani SECURITY Recovery, status runtime jest
+  `failed`, a po poprawnym restarcie właściwy backend wraca do `ready`.
+  Software: wymuszona odmowa alokacji i regresje inicjalizacji PASS dla
+  L0/M0/S0/DIN0; pełny `tools/verify.ps1` `RESULT: PASS`, exit 0,
+  199 testów natywnych, ASan/UBSan, HIL diagnostics i buildy/fullimage
+  L0/M0/S0/DIN0/TX-only PASS. Dowody:
+  `/home/piotrek/voxone-hil/VOXONE-UI-DISPLAY-BACKEND-FAILURE-STAGE6-20261122/`.
+
 - [ ] UI UNIFICATION ETAP 5/8: po osobnej zgodzie wykonać fizyczną regresję
   ekranów aktualizacji na L0/ST7796S (standard i Yamaha) oraz S0/OLED 128x64,
   a także potwierdzić brak zmian pozostałych widoków M0/SSD1322, DIN0/NONE

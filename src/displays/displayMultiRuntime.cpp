@@ -29,12 +29,17 @@ uint16_t MultiDisplayRuntime::backendColor(uint16_t color) const {
 }
 
 Adafruit_GFX* MultiDisplayRuntime::active() {
-  if (st7796_) return st7796_;
-  return oled_;
+  if (selection_.controller == ControllerId::St7796) return st7796_;
+  if (oledActive()) return oled_;
+  return nullptr;
 }
 
 bool MultiDisplayRuntime::begin(
     const voxone::display_backend::Selection& selection) {
+  delete st7796_;
+  st7796_ = nullptr;
+  delete oled_;
+  oled_ = nullptr;
   selection_ = selection;
   ready_ = false;
   if (selection_.controller == ControllerId::St7796) {
@@ -57,7 +62,12 @@ bool MultiDisplayRuntime::begin(
 }
 
 void MultiDisplayRuntime::flushSelected(bool force) {
-  if (ready_ && oled_) oled_->display(force);
+  if (!ready_ || !oled_) return;
+  oled_->display(force);
+  if (!oled_->ready()) {
+    ready_ = false;
+    voxone::display_backend::completeActivation(false);
+  }
 }
 
 bool MultiDisplayRuntime::forceTftFillScreen(uint16_t color) {

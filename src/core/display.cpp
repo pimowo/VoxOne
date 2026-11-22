@@ -25,6 +25,7 @@
 #include "ui_menu.h"
 #include "unified_carousel_renderer.h"
 #include "../displays/dspcore.h"
+#include "../displays/display_backend_selection.h"
 #include "../displays/display_update_widgets.h"
 #include "../displays/widgets/widgets.h"
 #include "../displays/widgets/pages.h"
@@ -1238,15 +1239,14 @@ void Display::init() {
   _volumeModePending = false;
   _lastVolumeDraw = millis() - DISPLAY_VOLUME_INTERVAL_MS;
   dsp.initDisplay();
-#if VOXONE_MULTI_DISPLAY_HAS_ST7796
-  if (!dsp.ready()) {
+  if (voxone::display_backend::runtimeStatus().status !=
+      voxone::display_backend::ActivationStatus::Ready) {
     _runtimeEnabled = false;
     _bootStep = 2;
     _createDspTask();
     Serial.println("disabled (selected backend unavailable)");
     return;
   }
-#endif
   displayQueue=NULL;
   displayQueue = xQueueCreate( 5, sizeof( requestParams_t ) );
   if (displayQueue == nullptr) {
@@ -1298,13 +1298,12 @@ bool Display::initSecurityRecovery() {
     analogWrite(backlight, 255);
   }
   dsp.initDisplay();
-#if VOXONE_MULTI_DISPLAY_RUNTIME
-  if (!dsp.ready()) {
+  if (voxone::display_backend::runtimeStatus().status !=
+      voxone::display_backend::ActivationStatus::Ready) {
     _runtimeEnabled = false;
     Serial.println("##[WARN]# SECURITY Recovery display backend unavailable");
     return false;
   }
-#endif
   _pager = new (std::nothrow) Pager();
   if (!_pager) {
     _runtimeEnabled = false;

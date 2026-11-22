@@ -170,6 +170,7 @@ $nativeSources=@{
  config_startup_native=@('src/core/config_format.cpp','src/core/volume_map.cpp')
  config_persistence_native=@('src/core/config_format.cpp','src/core/volume_map.cpp')
  ch1116g_driver_native=@('src/displays/ch1116g_driver.cpp')
+ display_backend_failure_native=@('src/displays/display_backend_selection.cpp','src/hardware/runtime_hardware_config.cpp','src/hardware/hardware_descriptor.cpp')
  display_scroll_persistence_native=@('src/core/display_scroll.cpp')
  display_scroll_api_native=@('src/core/display_scroll.cpp')
  display_scroll_runtime_config_native=@('src/core/display_scroll.cpp')
@@ -223,6 +224,7 @@ Invoke-Step 'Native tests' {
    $exe=Join-Path $work ($label+$(if($onWindows) { '.exe' } else { '' }))
    $compileLog=Join-Path $work ($label+'.compile.log')
    $compileArgs=@('-std=c++11','-O2','-Wall','-Wextra','-Werror','-Wno-unused-parameter')
+   if($name -eq 'display_backend_failure_native') { $compileArgs+='-DVOXONE_PROFILE_M0=1' }
   if($name -eq 'ap_ui_www_binding_native' -or $name -eq 'asynctcp_lifecycle_native' -or $name -eq 'asyncweb_lock_native' -or $name -eq 'bt_audio_mute_crosscore_native' -or $name -eq 'bt_link_single_owner_native' -or $name -eq 'config_runtime_snapshot_native' -or $name -eq 'display_scroll_runtime_config_native' -or $name -eq 'first_boot_runtime_snapshot_native' -or $name -eq 'first_boot_transaction_native' -or $name -eq 'sntp_server_lifetime_native' -or $name -eq 'ui_menu_dlna_race_native' -or $name -eq 'websocket_client_lifetime_native' -or $name -eq 'websocket_queue_lifecycle_native') { $compileArgs+='-pthread' }
    if($variant) {
     if($variant -eq 'CLEAN' -or $variant -eq 'DIRTY') { $compileArgs+=@("-DBUILD_ID_TEST_$variant=1",'-DVOXONE_PROFILE_M0=1') }

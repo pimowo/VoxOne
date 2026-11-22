@@ -55,6 +55,8 @@ Adafruit_SSD1306* RuntimeOled128x64Display::activeSsd1306() {
 
 bool RuntimeOled128x64Display::begin(
     ControllerId controller, voxone::display_profile::ProfileId profile) {
+  delete ch1116g_;
+  ch1116g_ = nullptr;
   activeController_ = controller;
   activeProfile_ = profile;
   ready_ = false;
@@ -92,6 +94,7 @@ void RuntimeOled128x64Display::display(bool force) {
   else if (activeController_ == ControllerId::Ch1116g) {
     if (!ch1116g_->display()) {
       ready_ = false;
+      voxone::display_backend::completeActivation(false);
       return;
     }
   }
@@ -174,6 +177,7 @@ void RuntimeOled128x64Display::endWrite() {
 }
 
 void RuntimeOled128x64Display::setRotation(uint8_t rotation) {
+  if (!ready_) return;
   Adafruit_GFX::setRotation(rotation);
   if (Adafruit_GFX* backend = active()) backend->setRotation(rotation);
   dirty_ = true;
@@ -234,8 +238,10 @@ void DspCore::initDisplay() {
           voxone::hardware::currentHardware()));
   const bool initialized = begin(selection.controller, selection.profile);
   voxone::display_backend::completeActivation(initialized);
-  if (!initialized)
+  if (!initialized) {
     Serial.println(F("Runtime OLED backend initialization failed; display disabled"));
+    return;
+  }
 #include "tools/oledcolorfix.h"
   cp437(true);
   flip();

@@ -27,6 +27,7 @@
 
 #include <Adafruit_GFX.h>
 #include "SSD1322.h"
+#include "../displays/display_backend_memory.h"
 //#include "splash.h"
 
 #define ssd1322_swap(a, b) \
@@ -168,7 +169,8 @@ void Jamis_SSD1322::ssd1322_command(uint8_t c) {
 */
 boolean Jamis_SSD1322::begin(boolean reset, boolean periphBegin) {
   // Note: The SSD1322 has 4 bit grayscale color.
-  if((!buffer) && !(buffer = (uint8_t *)malloc( WIDTH * ((HEIGHT) / 2) )))
+  if (!voxone::display_backend::ensureFrameBuffer(
+          buffer, WIDTH * (HEIGHT / 2)))
     return false;
 
   clearDisplay();
