@@ -39,7 +39,7 @@ constexpr HardwareCapabilities kCapabilities = {
   true, true, false, true, false, false, false, true, false,
   bool(VOXONE_INCLUDE_DSP), true, true,
   bool(VOXONE_HAS_SD), bool(VOXONE_HAS_IR), bool(VOXONE_HAS_W5500),
-  bool(VOXONE_HAS_AUX), false, false, false, false
+  false, false
 };
 #elif defined(VOXONE_PROFILE_S0)
 constexpr BoardId kBoardId = BoardId::BoardS0;
@@ -64,20 +64,21 @@ constexpr HardwareCapabilities kCapabilities = {
       audioOutputSupport(AudioOutputKind::Max98357Stereo) |
       audioOutputSupport(AudioOutputKind::None),
   inputSupport(LocalInputKind::Ec11) | inputSupport(LocalInputKind::Buttons3),
-  true, true, true, true, false, false, false, true, false,
+  true, true, true, true, false, false, bool(VOXONE_HAS_VU), true, false,
   bool(VOXONE_INCLUDE_DSP), true, bool(VOXONE_HAS_DLNA),
   bool(VOXONE_HAS_SD), bool(VOXONE_HAS_IR), bool(VOXONE_HAS_W5500),
-  bool(VOXONE_HAS_AUX), false, false, true, false
+  true, false
 };
 #elif defined(VOXONE_PROFILE_DIN0)
 constexpr BoardId kBoardId = BoardId::BoardDIN0;
 constexpr char kBoardFamily = 'D';
-constexpr DisplayKind kDisplayKind = DisplayKind::Ssd1306_128x64;
+constexpr DisplayKind kDisplayKind = DisplayKind::Ssd1306_128x32;
 constexpr SpiBusPins kSpi = {kNoPin, kNoPin, kNoPin};
 constexpr I2cBusConfig kI2c = {
-  fromLegacyPin(I2C_SDA), fromLegacyPin(I2C_SCL), 4000000UL, SCREEN_ADDRESS};
+  fromLegacyPin(I2C_SDA), fromLegacyPin(I2C_SCL), I2CFREQ_HZ, SCREEN_ADDRESS};
 constexpr RtcKind kRtcKind = RtcKind::None;
-constexpr UartPins kBtUart = {kNoPin, kNoPin};
+constexpr UartPins kBtUart = {fromLegacyPin(VOXONE_BT_UART_RX_PIN),
+                               fromLegacyPin(VOXONE_BT_UART_TX_PIN)};
 constexpr Pin kBacklight = kNoPin;
 constexpr Pin kDacXsmt = kNoPin;
 constexpr HardwareCapabilities kCapabilities = {
@@ -87,11 +88,11 @@ constexpr HardwareCapabilities kCapabilities = {
       displaySupport(DisplayKind::Sh1106_128x64) |
       displaySupport(DisplayKind::Ch1116g_128x64),
   audioOutputSupport(AudioOutputKind::Pcm5102a),
-  inputSupport(LocalInputKind::Ec11) | inputSupport(LocalInputKind::Buttons3),
-  true, false, false, false, false, false, false, true, false,
+  inputSupport(LocalInputKind::Buttons3),
+  true, true, true, true, false, false, false, true, false,
   bool(VOXONE_INCLUDE_DSP), true, true,
   bool(VOXONE_HAS_SD), bool(VOXONE_HAS_IR), bool(VOXONE_HAS_W5500),
-  bool(VOXONE_HAS_AUX), false, false, false, false
+  false, false
 };
 #elif defined(VOXONE_PROFILE_L0)
 constexpr BoardId kBoardId = BoardId::BoardL0;
@@ -118,7 +119,7 @@ constexpr HardwareCapabilities kCapabilities = {
   true, true, true, true, true, true, true, true, false,
   bool(VOXONE_INCLUDE_DSP), true, true,
   bool(VOXONE_HAS_SD), bool(VOXONE_HAS_IR), bool(VOXONE_HAS_W5500),
-  bool(VOXONE_HAS_AUX), false, false, false, true
+  false, true
 };
 #else
 // No matching hardware profile.
@@ -138,7 +139,7 @@ constexpr HardwareDescriptor kCurrent = {
   kI2c,
   {fromLegacyPin(I2S_BCLK), fromLegacyPin(I2S_LRC),
    fromLegacyPin(I2S_DOUT), kNoPin},
-  I2S_INTERNAL,
+  false,  // audioOutInternal: audio always uses the serial I2S pins.
   {fromLegacyPin(VOXONE_BT_I2S_BCLK_PIN),
    fromLegacyPin(VOXONE_BT_I2S_WS_PIN), kNoPin,
    fromLegacyPin(VOXONE_BT_I2S_DATA_PIN)},
@@ -203,18 +204,12 @@ static_assert(bool(VOXONE_HAS_VU) == kCapabilities.supportsVu,
               "VU compile gate must match board capabilities");
 static_assert(bool(VOXONE_HAS_SD) == kCapabilities.supportsSdCard,
               "SD compile gate must match board capabilities");
-static_assert(bool(VOXONE_HAS_IR) == kCapabilities.supportsIr,
-              "IR compile gate must match board capabilities");
+static_assert(bool(VOXONE_HAS_IR) == kCapabilities.irSignalReserved,
+              "IR pin reservation flag must match board capabilities");
 static_assert(bool(VOXONE_HAS_W5500) == kCapabilities.supportsW5500,
               "W5500 compile gate must match board capabilities");
-static_assert(bool(VOXONE_HAS_AUX) == kCapabilities.supportsAux,
-              "AUX compile gate must match board capabilities");
 static_assert(bool(VOXONE_INCLUDE_DSP) == kCapabilities.supportsDsp,
               "DSP compile gate must match board capabilities");
-static_assert(bool(VOXONE_HAS_SPDIF) == kCapabilities.supportsSpdif,
-              "SPDIF compile gate must match board capabilities");
-static_assert(bool(VOXONE_HAS_TDA7719) == kCapabilities.supportsTda7719,
-              "TDA7719 compile gate must match board capabilities");
 static_assert(kCapabilities.supportsDspMini ==
                   kCapabilities.supportsAudioOutput(
                       AudioOutputKind::DspMini),
@@ -245,8 +240,8 @@ static_assert(kCapabilities.supportsSdCard ==
                hasPin(kCurrent.sdCard.spi.mosi) &&
                hasPin(kCurrent.sdCard.spi.miso)),
               "SD capability requires a complete pin map");
-static_assert(kCapabilities.supportsIr == hasPin(kCurrent.irSignal),
-              "IR capability requires a signal pin");
+static_assert(kCapabilities.irSignalReserved == hasPin(kCurrent.irSignal),
+              "IR reservation requires a signal pin");
 
 bool validPin(Pin pin, McuFamily mcu) {
   if (!hasPin(pin)) return true;
@@ -319,7 +314,7 @@ bool validateDescriptor(const HardwareDescriptor& d) {
         d.board.mcu != McuFamily::Esp32S3)) ||
       (d.board.psramBytes != 0 && !d.capabilities.supportsPsram) ||
       d.capabilities.supportsSdCard != completeSdPinMap ||
-      d.capabilities.supportsIr != hasPin(d.irSignal) ||
+      d.capabilities.irSignalReserved != hasPin(d.irSignal) ||
       (d.capabilities.supportsLocalUi &&
        (!d.capabilities.hasLocalDisplay() ||
         !d.capabilities.hasLocalInput())))

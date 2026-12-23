@@ -24,9 +24,6 @@
 #ifndef I2S_LRC
 #define I2S_LRC 255
 #endif
-#ifndef I2S_INTERNAL
-#define I2S_INTERNAL false
-#endif
 #ifndef VOXONE_BT_I2S_RX_ENABLED
 #define VOXONE_BT_I2S_RX_ENABLED 0
 #endif
@@ -59,6 +56,9 @@
 #endif
 #ifndef ENC_BTNL
 #define ENC_BTNL 255
+#endif
+#ifndef VOXONE_HAS_BUTTONS3
+#define VOXONE_HAS_BUTTONS3 0
 #endif
 #ifndef ENC_BTNB
 #define ENC_BTNB 255
@@ -94,11 +94,4 @@
 #ifndef RTC_SCL
 #define RTC_SCL 255
 #endif
-#define BTN_LEFT 255
-#define BTN_CENTER 255
-#define BTN_RIGHT 255
-#define BTN_UP 255
-#define BTN_DOWN 255
-#define BTN_MODE 255
-
 #endif

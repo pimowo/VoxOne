@@ -171,15 +171,11 @@ int main() {
   assert(display.find("class St7796UpdateProgressWidget") == std::string::npos);
   assert(display.find("class Oled128x64UpdateProgressWidget") ==
          std::string::npos);
-  assert(display.find("class St7789UpdateProgressWidget") == std::string::npos);
   assert(updateWidgets.find("class St7796UpdateProgressWidget") !=
          std::string::npos);
   assert(updateWidgets.find("class Oled128x64UpdateProgressWidget") !=
          std::string::npos);
-  assert(updateWidgets.find("class St7789UpdateProgressWidget") !=
-         std::string::npos);
   assert(updateWidgets.find("player.sendCommand") == std::string::npos);
   assert(updateWidgets.find("SourceManager") == std::string::npos);
-  assert(display.find("_pager->setPage(_st7789UpdatePage, true)") != std::string::npos);
   assert(updateWidgets.find("progress_.determinate") != std::string::npos);
 }

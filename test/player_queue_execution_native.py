@@ -17,6 +17,7 @@ from hls_ts_transport_native import extract_function
 ROOT = Path(__file__).resolve().parents[1]
 PREFIX = r'''
 #include "src/core/source_manager_state.h"
+#include "src/core/web_status_view.h"
 #include "src/core/source_media_state.h"
 #include "src/core/source_media_request.h"
 #include "src/core/player_station_navigation.h"
@@ -66,9 +67,35 @@ static unsigned uxQueueMessagesWaiting(Queue* q){std::lock_guard<std::mutex> gua
 static void xQueueReset(Queue* q){std::lock_guard<std::mutex> guard(q->mutex);q->items.clear();}
 static bool blocked=false;
 static bool systemUpdateAudioBlocked(){return blocked;}
+struct PowerManagerFake {
+  bool enabled=true;
+  bool controlCommandsAllowed() const { return enabled; }
+} powerManager;
 static uint32_t nowMs=0;
 static uint32_t millis(){return nowMs;}
 static SourceManagerState sources;
+static SourceId sourceManagerActiveSource(){
+  switch(sources.active()) {
+    case ActiveSource::Bluetooth: return SourceId::Bluetooth;
+    case ActiveSource::SOURCE_HA: return SourceId::HomeAssistant;
+    case ActiveSource::SOURCE_DLNA: return SourceId::Dlna;
+    case ActiveSource::SOURCE_LOCAL: return SourceId::Local;
+    default: return SourceId::Web;
+  }
+}
+enum class BtTransportInput { Stop };
+static unsigned btStops=0;
+static bool sourceManagerTransport(BtTransportInput){++btStops;return true;}
+namespace voxone { namespace folder_playback {
+enum class Command { Play, Next, Previous };
+static bool command(SourceId,Command){return true;}
+static void stop(SourceId){}
+static void pauseConfirmed(uint32_t){}
+static void resumeConfirmed(uint32_t){}
+} }
+static void sourceManagerPauseMedia(){}
+static void sourceManagerClearPausedMedia(){sources.clearPausedMedia();}
+static void sourceManagerBeginMedia(SourceId,const char*,const char*){}
 static std::recursive_mutex sourceMux;
 static void sourceManagerRadioCommandQueued(bool play,uint16_t station=0){
   std::lock_guard<std::recursive_mutex> guard(sourceMux);sources.recordRadioCommand(play,station);
@@ -78,7 +105,6 @@ static void sourceManagerRadioStopConsumed(){std::lock_guard<std::recursive_mute
 static bool sourceManagerRadioPlayIntent(){std::lock_guard<std::recursive_mutex> guard(sourceMux);return sources.radioPlayIntent();}
 static bool sourceManagerRadioResumeAllowed(){std::lock_guard<std::recursive_mutex> guard(sourceMux);return sources.radioResumeAllowed();}
 static void sourceManagerPlaylistSelectionCleared(){sources.playlistSelectionCleared();}
-enum class SourceId {Web,Local,HomeAssistant,Dlna};
 static SourceId sourceIdForMedia(voxone::source_media::Source s){return s==voxone::source_media::Source::Local?SourceId::Local:SourceId::HomeAssistant;}
 static bool sourceManagerSourceAvailable(SourceId){return true;}
 static unsigned returns=0;
@@ -105,6 +131,19 @@ struct Config {
 } config;
 struct Network {bool lostPlaying=false;bool ready(){return true;}} network;
 struct Serial {template<class...T>void printf(const char*,T...){assert(!producer);}} serialCli;
+struct SerialConsole {void println(const char*){assert(!producer);}} Serial;
+static constexpr int I2S_NUM_0=0;
+static int pdMS_TO_TICKS(int n){return n;}
+static void i2s_zero_dma_buffer(int){assert(!producer);}
+namespace voxone {namespace hardware {
+const HardwareDescriptor& currentHardware(){
+  static HardwareDescriptor hardware{};
+  hardware.audioOut.dout=kNoPin;
+  return hardware;
+}
+} namespace i2s_output {
+struct Guard {explicit Guard(int){} explicit operator bool() const{return true;}};
+}}
 static void (*player_on_station_change)()=nullptr;
 static unsigned allocations=0,releases=0,connects=0,stops=0;
 struct QueuedSourceMediaRequest { int marker; };
@@ -120,6 +159,9 @@ struct Audio {
   void setDefaults(){assert(!producer);}
   void armPcmOutput(){assert(!producer);}
   void cancelPcmOutput(){assert(!producer);}
+  void setTransportPaused(bool){assert(!producer);}
+  void stopAudioTask(){assert(!producer);}
+  bool startAudioTask(){assert(!producer);return true;}
   bool connecttohost(const char*,const char* = "",const char* = "");
   bool connectToHost(const char*,const char*,const char*,bool){
     assert(!producer);++connects;
@@ -140,17 +182,22 @@ struct Player:Audio {
   PlayerPendingRefresh _pendingStationRefresh;
   QueueHandle_t _sourceMediaUrls=nullptr;
   SourceMediaState _sourceMedia;
+  SourceId _sourceMediaSource=SourceId::HomeAssistant;
+  bool _sourceMediaPaused=false,_sourceMediaPcmStarted=false;
+  char _sourceMediaTitle[128]{},_sourceMediaArtist[128]{};
   SourceId _sourceMediaPrevious=SourceId::Web;
   bool _sourceMediaReturnPending=false,_sourceMediaReturnToPrevious=false;
   voxone::radio::ReconnectPolicy _radioReconnect;
-  bool _hasError=false,remoteStationName=false,_pcmOutputPending=false,_volTimer=false;
+  bool _hasError=false,remoteStationName=false,_pcmOutputPending=false,_volTimer=false,_shutdownSuspended=false;
   std::atomic<bool> connproc{true};
   uint32_t _volTicks=0;
   std::atomic<plStatus_e> _status{STOPPED};
   struct Mute {int outputVolume(int n){return n;}} _mute;
-  bool sendCommand(playerRequestParams_t);
+  bool sendCommand(playerRequestParams_t,bool=true);
   void resetQueue();void clearSourceMediaRequests();
   bool processPlayerCommands();void _applyStop(int,bool);
+  void stopForShutdown();void resumeAfterShutdown();
+  void setMuted(bool){assert(!producer);}
   void _play(uint16_t,bool=false);
   void scheduleRadioReconnect();void serviceRadioReconnect();
   bool requestSourceMedia(const voxone::source_media::Request&);
@@ -159,8 +206,8 @@ struct Player:Audio {
   bool sourceMediaActive(){return _sourceMedia.active();}
   bool isRunning(){return _status==PLAYING;}
   bool suppressSourceMediaReturn(){bool p=_sourceMediaReturnPending||_sourceMediaReturnToPrevious;_sourceMediaReturnPending=_sourceMediaReturnToPrevious=false;return p;}
-  void finishSourceMedia(){assert(!producer);_sourceMedia.finish(_sourceMedia.token());_status=STOPPED;}
-  void _stop(bool=false,RadioStopReason=RadioStopReason::Normal){
+  void finishSourceMedia(){assert(!producer);_sourceMedia.finish(_sourceMedia.token());sources.endMedia();_status=STOPPED;}
+  void _stop(bool=false,RadioStopReason=RadioStopReason::Normal,bool=false){
     assert(!producer);++stops;_status=STOPPED;
     if(duringStop){auto once=duringStop;duringStop={};once();}
   }
@@ -171,6 +218,7 @@ struct Player:Audio {
   void _loadVol(int){assert(!producer);}
   void setOutputPins(bool){assert(!producer);}
   void setError(){assert(!producer);}
+  void setError(const char*){assert(!producer);}
 };
 '''
 TESTS = r'''
@@ -181,6 +229,14 @@ int main(){
   auto drain=[&](){for(int i=0;i<12&&(p._stopPending||!commands.items.empty());++i)p.processPlayerCommands();assert(!p._stopPending&&commands.items.empty());};
   assert(send(PR_PLAY,2));drain();assert(p._status==PLAYING&&config.selected==2);
   assert(send(PR_STOP));assert(p.connectionStopRequested());drain();assert(p._status==STOPPED);
+  BtSourceSnapshot switchBt{};
+  const unsigned beforeSourceSwitch=connects;
+  assert(send(PR_PLAY,3));
+  sources.select(ActiveSource::SOURCE_HA,switchBt);
+  p.processPlayerCommands();
+  assert(connects==beforeSourceSwitch && !send(PR_PLAY,4));
+  sources.select(ActiveSource::Radio,switchBt);
+  assert(send(PR_STOP));drain();
   // A full queue of non-transport commands cannot prevent STOP, or lose data.
   for(int i=0;i<5;++i)assert(send(PR_VOL,i));
   const auto rejected=p._rejectedCommands.load();
@@ -230,10 +286,19 @@ int main(){
   assert(p._stopPending&&p.connectionStopRequested());drain();assert(connects==before);
   assert(send(PR_STOP,-1));assert(send(PR_STOP,-2));assert(send(PR_STOP,0));
   assert(p._stopPayload==-2);drain();assert(config.selected==0);
+  before=connects;
+  assert(send(PR_PLAY,0));drain();
+  assert(config.selected==0 && connects==before && !sources.radioPlayIntent());
   // Mailbox ownership: rejected wakeup must not publish; STOP removes older
   // media but cleanup cannot delete a request admitted after that STOP.
   voxone::source_media::Request media("http://fixture/audio", "", "",
       voxone::source_media::Source::HomeAssistant, false);
+  assert(!p.requestSourceMedia(media)); // inactive HA never enters the mailbox
+  BtSourceSnapshot bt{};sources.select(ActiveSource::SOURCE_HA,bt);
+  powerManager.enabled=false;
+  assert(!p.requestSourceMedia(media)); // standby drops remote media
+  assert(!send(PR_PLAY,1));
+  powerManager.enabled=true;
   for(int i=0;i<5;++i)assert(send(PR_VOL,i));
   assert(!p.requestSourceMedia(media));assert(urls.items.empty());drain();
   assert(p.requestSourceMedia(media));assert(urls.items.size()==1);
@@ -242,8 +307,68 @@ int main(){
   assert(p.requestSourceMedia(media));p.processPlayerCommands();assert(urls.items.size()==1);
   p.clearSourceMediaRequests();drain();assert(allocations==releases);
   p._sourceMedia.begin();p._sourceMediaReturnToPrevious=true;
+  sources.select(ActiveSource::Radio,bt);
   sources.recordRadioCommand(true,2);assert(send(PR_STOP));drain();
   assert(returns==1&&sources.radioPlayIntent()); // preserved media return contract
+  // A resumed DLNA/SD decoder can coexist with a retained PAUSED user view.
+  // STOP must cancel the session and publish STOPPED, including on duplicate
+  // STOP; old generation callbacks must not revive it.
+  for(auto media:{ActiveSource::SOURCE_DLNA,ActiveSource::SOURCE_LOCAL}) {
+    sources.select(media,bt);
+    sources.beginMedia(media,"fixture.mp3","");
+    sources.pauseMedia();
+    const uint32_t oldToken=p._sourceMedia.begin();
+    sources.select(ActiveSource::Radio,bt);
+    producer=true;assert(p.sendCommand({PR_STOP,0},false));producer=false;
+    sources.select(media,bt);
+    sources.restorePausedMedia(media);
+    drain(); // source-switch cancellation must retain the confirmed PAUSE
+    DisplaySourceView beforeView{};
+    sources.displayView(beforeView,false);
+    assert(beforeView.playback==DisplayPlaybackState::Paused);
+    assert(!p._sourceMedia.active());
+    // Explicit PLAY opens a fresh decoder for the saved position. Its STOP
+    // has different presentation semantics from the source-switch barrier.
+    p._sourceMedia.begin();
+    assert(send(PR_STOP));drain();
+    DisplaySourceView afterView{};
+    sources.displayView(afterView,false);
+    assert(afterView.playback==DisplayPlaybackState::Stopped);
+    assert(std::strcmp(selectWebStatusView(afterView,"","","","","",0).transport,"stopped")==0);
+    assert(!p._sourceMedia.active()&&!p._stopPending&&p._status==STOPPED);
+    assert(!p._sourceMedia.signal(oldToken,SourceMediaState::EndReason::Eof));
+    assert(send(PR_STOP));drain();
+    sources.displayView(afterView,false);
+    assert(afterView.playback==DisplayPlaybackState::Stopped);
+  }
+  // SourceManager selects BT before it emits its internal Player STOP. It
+  // must cancel the old decoder, while a later user STOP belongs to BT.
+  sources.select(ActiveSource::Bluetooth,bt);
+  p._sourceMedia.begin();
+  producer=true;assert(p.sendCommand({PR_STOP,0},false));producer=false;
+  assert(p._stopPending&&p.connectionStopRequested()&&btStops==0);
+  drain();assert(!p._sourceMedia.active());
+  assert(send(PR_STOP));assert(btStops==1&&!p._stopPending);
+  sources.select(ActiveSource::Radio,bt);
+  // The actual shutdown path cancels an active decoder seek and leaves no
+  // queued start to execute after wake. The source state is reset at standby.
+  sources.select(ActiveSource::SOURCE_DLNA,bt);
+  sources.beginMedia(ActiveSource::SOURCE_DLNA,"fixture.mp3","");
+  sources.pauseMedia();sources.restorePausedMedia(ActiveSource::SOURCE_DLNA);
+  p._sourceMedia.begin();p._status=PLAYING;p._sourceMediaReturnPending=true;
+  p._stopPending=true;
+  p.stopForShutdown();
+  assert(p._shutdownSuspended&&p.connectionStopRequested()&&
+         !p._sourceMedia.active()&&!p._stopPending&&p._status==STOPPED&&
+         !p._sourceMediaReturnPending);
+  sources.resetForStartup(ActiveSource::Radio);
+  p.resumeAfterShutdown();
+  DisplaySourceView wakeView{};sources.displayView(wakeView,false);
+  assert(!p._shutdownSuspended&&!p.connectionStopRequested()&&
+         wakeView.playback==DisplayPlaybackState::Stopped);
+  config.selected=1;
+  assert(send(PR_PLAY,1));drain();assert(p._status==PLAYING);
+  assert(send(PR_STOP));drain();
   // Multiple producers execute the production admission path under the native
   // portMUX adapter. Exactly five accepted commands, no silent overflow.
   std::atomic<unsigned> accepted{0},denied{0};std::vector<std::thread> threads;
@@ -280,7 +405,7 @@ def main():
     audio = (ROOT / 'src/audioI2S/AudioEx.h').read_text()
     audio_source = (ROOT / 'src/audioI2S/Audio.cpp').read_text()
     types = header[header.index('enum playerRequestType_e'):header.index('struct PlayerRuntimeVolumeSnapshot')]
-    code = PREFIX + types + CLASS
+    code = PREFIX + types + CLASS + '\n#define VOXONE_HAS_BT 1\n#define VOXONE_PIN_MAP_COMPLETE 1\n'
     for signature in ('void setConnectionStopRequested', 'bool connectionStopRequested'):
         body = extract_function(audio, signature)
         code += body.replace(signature, signature.split()[0] + ' Audio::' + signature.split()[1], 1)
@@ -289,6 +414,7 @@ def main():
     code += extract_function(audio_source, 'bool Audio::connecttohost')
     for name in ('bool Player::sendCommand', 'void Player::resetQueue',
                  'void Player::clearSourceMediaRequests', 'void Player::_applyStop',
+                 'void Player::stopForShutdown', 'void Player::resumeAfterShutdown',
                  'bool Player::processPlayerCommands', 'void Player::_play',
                  'void Player::scheduleRadioReconnect', 'void Player::serviceRadioReconnect',
                  'bool Player::requestSourceMedia', 'bool Player::prev', 'bool Player::next',

@@ -118,12 +118,10 @@ inline void makePlayerDisplayView(PlayerDisplayView& out,
   const char* title = "";
   char radioArtist[170]{};
   char radioTitle[170]{};
-  if (source.kind == DisplaySourceKind::Bluetooth ||
-      source.kind == DisplaySourceKind::HomeAssistant ||
-      source.kind == DisplaySourceKind::Dlna) {
-    artist = source.artist;
-    title = source.title;
-  } else if (source.kind == DisplaySourceKind::Radio &&
+  if (source.kind != DisplaySourceKind::Radio) {
+    artist = displayPlayerArtistText(source);
+    title = displayPlayerTitleText(source);
+  } else if (displayMediaContentActive(source.playback) &&
              rawRadioMetadata && rawRadioMetadata[0]) {
     const StationMetadataParts parts = playerStationMetadata(rawRadioMetadata, swapArtistTitle);
     stationMetaCopy(radioArtist, sizeof(radioArtist), parts.artist, parts.artistLength);
@@ -133,7 +131,9 @@ inline void makePlayerDisplayView(PlayerDisplayView& out,
     if (parts.split && playerDisplayArtistIsStation(artist, name)) artist = "";
     if (!parts.split && playerDisplayArtistIsStation(title, name)) title = "";
   }
-  const PlayerDisplayMetadata shown = normalizePlayerMetadataForDisplay(artist, title);
+  const PlayerDisplayMetadata shown = source.kind == DisplaySourceKind::Bluetooth
+      ? PlayerDisplayMetadata{artist, title}
+      : normalizePlayerMetadataForDisplay(artist, title);
   voxone::utf8::copy(out.artist, sizeof(out.artist), shown.displayArtist);
   voxone::utf8::copy(out.title, sizeof(out.title), shown.displayTitle);
 }

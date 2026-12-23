@@ -460,11 +460,15 @@ void testProductionMutationOrdering() {
   const size_t factoryCommit = factoryHandler.find("beginRecoveryCommit");
   const size_t factoryErase =
       factoryHandler.find("performDeviceFactoryReset");
+  const size_t btClear =
+      factoryHandler.find("clearDeviceBluetoothBonds");
   assert(factoryParse != std::string::npos);
   assert(factoryCommit != std::string::npos);
   assert(factoryErase != std::string::npos);
+  assert(btClear != std::string::npos);
   assert(factoryParse < factoryCommit);
-  assert(factoryCommit < factoryErase);
+  assert(factoryCommit < btClear);
+  assert(btClear < factoryErase);
 }
 
 void testBasicRoutes() {

@@ -92,13 +92,13 @@ bool securityWebSocketCommandAllowed(const char* command) {
   // maintenance commands were retired; recovery/configuration use dedicated
   // workflows instead of the general WebSocket dispatcher.
   static const char* const allowed[] = {
-      "ping", "tone", "treble", "middle", "bass", "source",
-      "webtransport", "start", "stop", "playurl", "ha_play", "toggle", "prev", "next",
+      "ping", "tone", "treble", "middle", "bass", "source", "startupsource", "wake",
+      "webtransport", "start", "pause", "stop", "playurl", "ha_play", "toggle", "prev", "next",
       "playstation", "vol100", "mute", "maximumvolume", "startupmode",
       "lineoutenabled", "lineoutvolume",
       "startupfixedvolume", "dim", "getindex", "getrssi",
       "getsystem", "getwebstatus", "getscreen", "stationlisttimeout",
-      "bttransporttimeout", "flipscreen", "scrollsettings",
+      "bttransporttimeout", "menutimeout", "flipscreen", "scrollsettings",
       "encoderuireversed", "timeint", "timeintrtc", "balance", "reboot",
       "vumeter", "hadiscovery"};
   for (const char* allowedCommand : allowed)

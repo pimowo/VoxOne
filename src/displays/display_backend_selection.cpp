@@ -109,7 +109,6 @@ const char* runtimeDisplayName(hardware::RuntimeDisplay display) {
     case hardware::RuntimeDisplay::None: return "NONE";
     case hardware::RuntimeDisplay::Ssd1306_128x64: return "SSD1306_128X64";
     case hardware::RuntimeDisplay::Ssd1309_128x64: return "SSD1309_128X64";
-    case hardware::RuntimeDisplay::St7789_284x76: return "ST7789_284X76";
     case hardware::RuntimeDisplay::St7796s_480x320: return "ST7796S_480X320";
     case hardware::RuntimeDisplay::Ssd1306_128x32: return "SSD1306_128X32";
     case hardware::RuntimeDisplay::Sh1106_128x64: return "SH1106_128X64";
@@ -126,7 +125,6 @@ const char* controllerName(display_profile::ControllerId controller) {
     case display_profile::ControllerId::None: return "NONE";
     case display_profile::ControllerId::Ssd1306: return "SSD1306";
     case display_profile::ControllerId::Ssd1309: return "SSD1309";
-    case display_profile::ControllerId::St7789: return "ST7789";
     case display_profile::ControllerId::St7796: return "ST7796";
     case display_profile::ControllerId::Sh1106: return "SH1106";
     case display_profile::ControllerId::Ch1116g: return "CH1116G";
@@ -141,7 +139,6 @@ const char* profileName(display_profile::ProfileId profile) {
   switch (profile) {
     case display_profile::ProfileId::None: return "NONE";
     case display_profile::ProfileId::Oled128x64: return "OLED_128X64";
-    case display_profile::ProfileId::St7789_284x76: return "ST7789_284X76";
     case display_profile::ProfileId::St7796_480x320: return "ST7796_480X320";
     case display_profile::ProfileId::Oled128x32: return "OLED_128X32";
     case display_profile::ProfileId::Oled256x64: return "OLED_256X64";

@@ -21,9 +21,10 @@ let haSettingsSaving = false, tftThemeSaving = false;
 let powerModeSaving = false, powerModeLoading = false;
 const state = {connection: 'connected', canTftTheme: true, haName: 'Old', tftTheme: 'default'};
 const haNameInput = {value: 'Kitchen'};
-const tftThemeSelect = {value: 'yamaha'};
+const tftThemeSelect = {value: 'spectrum'};
 const tftThemeStatus = {textContent: '', dataset: {}};
-const powerModeSelect = {value:'hard_power'};
+const powerModeSelect = {value:'hard_power',options:['soft_standby','hard_power','mute_only']
+  .map((value)=>({value,hidden:false,disabled:false}))};
 const powerModeStatus = {textContent:'', dataset:{}};
 const powerModeSave = {disabled:false};
 let hardwareSaving=false, hardwareConfigLoaded=true, savedHardwareConfig;
@@ -43,7 +44,7 @@ for (const select of [hardwareDisplay,hardwareInput,hardwareAudio]) {
 function text(){}
 function send(){throw new Error('Hardware must not send reboot or other WS commands');}
 function waitForDeviceRestart(){throw new Error('Hardware must not restart');}
-let powerReadStatus = 200;
+let powerReadStatus = 200, powerReadMode = 'soft_standby', powerReadModes = ['soft_standby'];
 let feedback = '', feedbackError = false, posts = 0, gets = 0;
 let replies = [], postStatus = 202, networkFailure = false, otherId = false;
 const id = '0123456789abcdef0123456789abcdef';
@@ -67,7 +68,8 @@ async function fetch(url, options) {
     return {status: postStatus, json: async () => ({id, status:'pending'})};
   }
   if (url === '/api/power') return {ok:powerReadStatus===200,status:powerReadStatus,
-    json:async()=>({mode:'soft_standby',standby:false,buttonPin:42,relayAvailable:false})};
+    json:async()=>({mode:powerReadMode,availableModes:powerReadModes,standby:false,buttonPin:42,
+      relayAvailable:powerReadModes.includes('hard_power')})};
   if (url === '/api/hardware') return {ok:hardwareReadStatus===200,status:hardwareReadStatus,json:async()=>({
     config:{display:'none',input:'ec11',audio:'none'},
     supportedDisplays:[],supportedInputs:[],supportedAudioOutputs:[],roadmap:{audio:[]}})};
@@ -89,8 +91,11 @@ function reset() {
   tftThemeStatus.dataset.kind='';haSettingsSaving=tftThemeSaving=false;
   postStatus=202;networkFailure=otherId=false;state.haName='Old';state.tftTheme='default';
   powerModeSaving=powerModeLoading=false;powerReadStatus=200;state.powerMode='soft_standby';
+  powerReadMode='soft_standby';powerReadModes=['soft_standby'];
+  // Firmware-reported list of a profile with an assigned power-module output.
+  state.powerModes=['soft_standby','hard_power'];
   powerModeSelect.value='hard_power';powerModeStatus.textContent='';powerModeStatus.dataset.kind='';
-  haNameInput.value='Kitchen';tftThemeSelect.value='yamaha';
+  haNameInput.value='Kitchen';tftThemeSelect.value='spectrum';
   replies=['pending',503,'saved'];
   hardwareSaving=false;hardwareConfigLoaded=true;missingHardwareResult=false;hardwareReadStatus=200;
   savedHardwareConfig={display:'st7796s_480x320',input:'ec11',audio:'pcm5102a'};
@@ -127,7 +132,7 @@ TESTS = r'''
     assert.equal(posts,1);assert.equal(gets,3);
     assert((submit===saveHaSettings?feedback:tftThemeStatus.textContent).startsWith('Zapisano'));
     assert.equal(submit===saveHaSettings?state.haName:state.tftTheme,
-                 submit===saveHaSettings?'Kitchen':'yamaha');
+                 submit===saveHaSettings?'Kitchen':'spectrum');
     for (const result of ['applied_but_not_persisted','failed','cancelled',401,404]) {
       reset();replies=[result];await submit(event);
       assert.equal(posts,1);assert.equal(gets,1);
@@ -151,7 +156,7 @@ TESTS = r'''
   reset();haNameInput.value='x'.repeat(33);await saveHaSettings(event);assert.equal(posts,0);
   reset();haNameInput.value='bad\x01';await saveHaSettings(event);assert.equal(posts,0);
   reset();tftThemeSelect.value='invalid';await saveTftTheme(event);assert.equal(posts,0);
-  for(const mode of ['soft_standby','hard_power','mute_only']) {
+  for(const mode of ['soft_standby','hard_power']) {
     reset();powerModeSelect.value=mode;await savePowerMode(event);
     assert.equal(posts,1);assert.equal(gets,3);assert.equal(state.powerMode,mode);
     assert(powerModeStatus.textContent.startsWith('Zapisano'));
@@ -182,8 +187,30 @@ TESTS = r'''
   reset();otherId=true;replies=['saved'];await savePowerMode(event);
   assert.equal(powerModeStatus.dataset.kind,'error');assert.equal(state.powerMode,'soft_standby');
   reset();powerModeSelect.value='invalid';await savePowerMode(event);assert.equal(posts,0);
+  // Modes missing from availableModes are never submitted.
+  reset();powerModeSelect.value='mute_only';await savePowerMode(event);assert.equal(posts,0);
+  for(const mode of ['hard_power','mute_only']) {
+    reset();state.powerModes=['soft_standby'];powerModeSelect.value=mode;
+    await savePowerMode(event);assert.equal(posts,0);assert.equal(state.powerMode,'soft_standby');
+  }
+  const optionState=()=>Object.fromEntries(powerModeSelect.options
+    .map((option)=>[option.value,option.hidden===option.disabled&&!option.hidden]));
+  // Current profiles: only SOFT_STANDBY is offered.
   reset();await loadPowerMode();assert.equal(posts,0);assert.equal(state.powerMode,'soft_standby');
   assert.equal(powerModeSelect.value,'soft_standby');
+  assert.deepEqual(state.powerModes,['soft_standby']);
+  assert.deepEqual(optionState(),{soft_standby:true,hard_power:false,mute_only:false});
+  // A profile with an assigned output may offer HARD_POWER; MUTE_ONLY stays hidden.
+  reset();powerReadModes=['soft_standby','hard_power'];powerReadMode='hard_power';
+  await loadPowerMode();assert.equal(state.powerMode,'hard_power');
+  assert.deepEqual(optionState(),{soft_standby:true,hard_power:true,mute_only:false});
+  for(const [mode,modes] of [['soft_standby',undefined],['hard_power',['soft_standby']],
+                             ['soft_standby',['soft_standby','relay']]]) {
+    reset();powerReadMode=mode;powerReadModes=modes;await loadPowerMode();
+    assert.equal(state.powerMode,null);assert.deepEqual(state.powerModes,[]);
+    assert.equal(powerModeStatus.dataset.kind,'error');
+    assert(powerModeSave.disabled && powerModeSelect.disabled);
+  }
   reset();powerReadStatus=401;await loadPowerMode();assert.equal(state.powerMode,null);
   assert(powerModeSave.disabled && powerModeSelect.disabled);
   reset();await saveHardwareConfig();

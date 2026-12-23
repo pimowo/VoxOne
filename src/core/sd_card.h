@@ -37,6 +37,7 @@ struct BrowseItem {
 struct BrowseListing {
   char path[sd_path::kPathCapacity]{};
   BrowseItem items[kMaxBrowseItems]{};
+  size_t startingIndex = 0;
   size_t count = 0;
   size_t total = 0;
   bool truncated = false;
@@ -52,7 +53,8 @@ bool mounted();
 // Returns true only after an owned card-state check confirms removal. A busy
 // filesystem is not treated as an eject event.
 bool ejected();
-Status browse(const char* path, BrowseListing& listing);
+Status browse(const char* path, BrowseListing& listing,
+              size_t startingIndex = 0);
 Status validatePlayableFile(const char* path);
 const char* statusName(Status status);
 

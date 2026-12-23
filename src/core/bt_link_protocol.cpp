@@ -2,6 +2,7 @@
 
 #include <string.h>
 #include <stdio.h>
+#include "bt_name_contract.h"
 
 namespace {
 
@@ -70,6 +71,7 @@ BtLinkProtocol::BtLinkProtocol(SendCommand sendCommand, OnEvent onEvent,
     : sendCommand_(sendCommand), onEvent_(onEvent), context_(context) {}
 
 void BtLinkProtocol::begin(uint32_t nowMs) {
+  lastObservedMs_ = nowMs;
   state_ = BtLinkState{};
   diagnostics_ = BtLinkDiagnostics{};
   lineLength_ = 0;
@@ -84,6 +86,7 @@ void BtLinkProtocol::begin(uint32_t nowMs) {
   unsupportedProtocolReported_ = false;
   diagnosticsRequested_ = false;
   volumeSessionHandshakeTrusted_ = false;
+  sampleRateRequiresFreshEvent_ = false;
   diagnosticsFields_ = 0;
   lastRxMs_ = nowMs;
   lastPingMs_ = nowMs;
@@ -127,6 +130,46 @@ bool BtLinkProtocol::sendTransport(const char* command) {
 
 bool BtLinkProtocol::play() { return sendTransport("PLAY"); }
 bool BtLinkProtocol::pause() { return sendTransport("PAUSE"); }
+bool BtLinkProtocol::stop() {
+  return hasCapabilityToken(state_.capabilities, "AVRCP_STOP_1") &&
+         sendControl("STOP_REQ", true);
+}
+bool BtLinkProtocol::standby() { return sendControl("STANDBY_REQ", false); }
+bool BtLinkProtocol::wake() { return sendControl("WAKE_REQ", false); }
+bool BtLinkProtocol::clearBonds() {
+  return sendControl("CLEAR_BONDS_REQ", false);
+}
+bool BtLinkProtocol::cancelControl() {
+  if (!state_.controlPending || updateExclusive_ ||
+      !state_.runtimeAvailable || state_.controlEpoch == 0) return false;
+  state_.controlPending = false;
+  return sendControl("CANCEL_REQ", false);
+}
+
+bool BtLinkProtocol::sendControl(const char* action,
+                                 bool requireConnection) {
+  if (updateExclusive_ ||
+      (statusOpen_ && strcmp(action, "CANCEL_REQ") != 0 &&
+       strcmp(action, "STANDBY_REQ") != 0 &&
+       strcmp(action, "WAKE_REQ") != 0) ||
+      !state_.runtimeAvailable ||
+      state_.protocolVersion != 2 || state_.controlEpoch == 0 ||
+      (state_.controlPending && strcmp(action, "STOP_REQ") == 0) ||
+      !hasCapabilityToken(state_.capabilities, "BT_CTRL_1") ||
+      (requireConnection && !state_.connected)) return false;
+  if (++nextControlRequest_ == 0) ++nextControlRequest_;
+  char line[80];
+  snprintf(line, sizeof(line), "%s %lu %lu %lu", action,
+           static_cast<unsigned long>(state_.controlEpoch),
+           static_cast<unsigned long>(state_.controlGeneration),
+           static_cast<unsigned long>(nextControlRequest_));
+  state_.controlRequest = nextControlRequest_;
+  strcpy(state_.controlResult, "PENDING");
+  state_.controlPending = true;
+  controlStartedMs_ = lastObservedMs_;
+  send(line);
+  return true;
+}
 bool BtLinkProtocol::next() { return sendTransport("NEXT"); }
 bool BtLinkProtocol::prev() { return sendTransport("PREV"); }
 
@@ -172,6 +215,29 @@ bool BtLinkProtocol::volumeSessionCapable() const {
          hasCapabilityToken(state_.capabilities, "VOL_SESSION_1");
 }
 
+bool BtLinkProtocol::nameChangeCapable() const {
+  return !updateExclusive_ && state_.runtimeAvailable &&
+         state_.protocolVersion == 2 &&
+         hasCapabilityToken(state_.capabilities, "NAME_SET_1") &&
+         state_.btName[0] != '\0' &&
+         state_.btDefaultName[0] != '\0' && !statusOpen_;
+}
+
+bool BtLinkProtocol::setBroadcastName(const char* name) {
+  if (!name || !voxone::bt_name::valid(name, strlen(name)) ||
+      !nameChangeCapable()) return false;
+  char command[sizeof("SET_BT_NAME ") + voxone::bt_name::kMaximumBytes];
+  snprintf(command, sizeof(command), "SET_BT_NAME %s", name);
+  send(command);
+  return true;
+}
+
+bool BtLinkProtocol::resetBroadcastName() {
+  if (!nameChangeCapable()) return false;
+  send("RESET_BT_NAME");
+  return true;
+}
+
 bool BtLinkProtocol::queueVolumeSessionEvent(
     const BtVolumeSessionEvent& event) {
   if (volumeSessionCount_ == VolumeSessionQueueCapacity) {
@@ -203,6 +269,7 @@ void BtLinkProtocol::clearSession() {
   state_.album[0] = '\0';
   state_.volume = -1;
   state_.sampleRate = 0;
+  state_.sampleRateFresh = false;
   state_.rawVuLeft = 0;
   state_.rawVuRight = 0;
   state_.rawVuLastMs = 0;
@@ -214,9 +281,14 @@ void BtLinkProtocol::goOffline() {
   state_.protocolVersion = 0;
   state_.firmwareVersion[0] = '\0';
   state_.btName[0] = '\0';
+  state_.btDefaultName[0] = '\0';
   state_.capabilities[0] = '\0';
   state_.otaState = BtOtaState::Missing;
   clearSession();
+  state_.controlPending = false;
+  strcpy(state_.controlResult, "OFFLINE");
+  state_.controlEpoch = 0;
+  state_.controlGeneration = 0;
   clearVolumeSessionEvents();
   statusOpen_ = false;
   statusDisconnectedSeen_ = false;
@@ -227,6 +299,7 @@ void BtLinkProtocol::goOffline() {
   protocolSeen_ = false;
   diagnosticsRequested_ = false;
   volumeSessionHandshakeTrusted_ = false;
+  sampleRateRequiresFreshEvent_ = false;
   if (wasOnline) notify(BtLinkEvent::Offline);
 }
 
@@ -237,9 +310,15 @@ void BtLinkProtocol::suspend() {
 }
 
 void BtLinkProtocol::tick(uint32_t nowMs) {
+  lastObservedMs_ = nowMs;
   if (updateExclusive_) return;
   if (state_.runtimeAvailable && nowMs - lastRxMs_ >= OfflineTimeoutMs) {
     goOffline();
+  }
+  if (state_.controlPending &&
+      static_cast<uint32_t>(nowMs - controlStartedMs_) >= 5000U) {
+    state_.controlPending = false;
+    strcpy(state_.controlResult, "TIMEOUT");
   }
   if (!state_.runtimeAvailable) {
     if (nowMs - lastProbeMs_ >= ProbeIntervalMs) requestStatus(nowMs);
@@ -249,6 +328,7 @@ void BtLinkProtocol::tick(uint32_t nowMs) {
 }
 
 void BtLinkProtocol::feed(char byte, uint32_t nowMs) {
+  lastObservedMs_ = nowMs;
   if (byte == '\r') return;
   if (byte == '\n') {
     if (!discardingLine_ && lineLength_ != 0) {
@@ -271,6 +351,42 @@ void BtLinkProtocol::feed(char byte, uint32_t nowMs) {
 }
 
 bool BtLinkProtocol::handleLine(uint32_t nowMs) {
+  if (strncmp(line_, "BT_SESSION ", 11) == 0) {
+    const char* cursor = line_ + 11;
+    uint32_t epoch = 0, generation = 0;
+    if (!parseToken(cursor, UINT32_MAX, epoch) ||
+        !parseToken(cursor, UINT32_MAX, generation) ||
+        !atEnd(cursor) || epoch == 0) return false;
+    if (state_.controlPending &&
+        (state_.controlEpoch != epoch ||
+         state_.controlGeneration != generation)) {
+      state_.controlPending = false;
+      strcpy(state_.controlResult, "STALE_SESSION");
+    }
+    state_.controlEpoch = epoch;
+    state_.controlGeneration = generation;
+    return true;
+  }
+  if (strncmp(line_, "BT_RESULT ", 10) == 0) {
+    const char* cursor = line_ + 10;
+    uint32_t epoch = 0, generation = 0, request = 0;
+    if (!parseToken(cursor, UINT32_MAX, epoch) ||
+        !parseToken(cursor, UINT32_MAX, generation) ||
+        !parseToken(cursor, UINT32_MAX, request)) return false;
+    while (*cursor == ' ') ++cursor;
+    if (!state_.controlPending || epoch != state_.controlEpoch ||
+        generation != state_.controlGeneration ||
+        request != state_.controlRequest || strlen(cursor) >=
+            sizeof(state_.controlResult)) return true;
+    strcpy(state_.controlResult, cursor);
+    if (strcmp(cursor, "ACCEPTED") != 0 &&
+        strcmp(cursor, "STACK_SUBMITTED") != 0 &&
+        strcmp(cursor, "STACK_REJECTED") != 0 &&
+        strcmp(cursor, "STACK_UNKNOWN") != 0 &&
+        strcmp(cursor, "PAUSE_FALLBACK") != 0)
+      state_.controlPending = false;
+    return true;
+  }
   if (strcmp(line_, "READY") == 0) {
     goOffline();
     // Protocol v1 repeats READY in every GET_STATUS response. Rate-limit it.
@@ -297,6 +413,9 @@ bool BtLinkProtocol::handleLine(uint32_t nowMs) {
   if (strcmp(line_, "STATUS_END") == 0) {
     if (!statusOpen_) return false;
     statusOpen_ = false;
+    if (!sampleRateRequiresFreshEvent_ && state_.connected &&
+        state_.playback == BtPlayback::Playing && state_.sampleRate != 0)
+      state_.sampleRateFresh = true;
     const bool completeOtaIdentity = statusIdentityFields_ == 0x0f &&
                                      !statusOtaMalformed_;
     if (updateExclusive_ && !completeOtaIdentity) {
@@ -356,6 +475,7 @@ bool BtLinkProtocol::handleLine(uint32_t nowMs) {
   if (strcmp(line_, "DISCONNECTED") == 0) {
     if (statusOpen_) statusDisconnectedSeen_ = true;
     clearSession();
+    sampleRateRequiresFreshEvent_ = false;
     return true;
   }
   if (strcmp(line_, "PLAYING") == 0) {
@@ -364,6 +484,9 @@ bool BtLinkProtocol::handleLine(uint32_t nowMs) {
   }
   if (strcmp(line_, "PAUSED") == 0) {
     state_.playback = BtPlayback::Paused;
+    state_.artist[0] = state_.title[0] = state_.album[0] = '\0';
+    state_.sampleRateFresh = false;
+    sampleRateRequiresFreshEvent_ = true;
     state_.rawVuLeft = 0;
     state_.rawVuRight = 0;
     state_.rawVuLastMs = 0;
@@ -371,6 +494,9 @@ bool BtLinkProtocol::handleLine(uint32_t nowMs) {
   }
   if (strcmp(line_, "STOPPED") == 0) {
     state_.playback = BtPlayback::Stopped;
+    state_.artist[0] = state_.title[0] = state_.album[0] = '\0';
+    state_.sampleRateFresh = false;
+    sampleRateRequiresFreshEvent_ = true;
     state_.rawVuLeft = 0;
     state_.rawVuRight = 0;
     state_.rawVuLastMs = 0;
@@ -405,6 +531,8 @@ bool BtLinkProtocol::handleLine(uint32_t nowMs) {
   }
   if ((value = fieldValue(line_, "BT_NAME ")) != nullptr)
     return copyField(state_.btName, value);
+  if ((value = fieldValue(line_, "BT_DEFAULT_NAME ")) != nullptr)
+    return copyField(state_.btDefaultName, value);
   if ((value = fieldValue(line_, "CAPS ")) != nullptr) {
     if (!copyField(state_.capabilities, value)) return false;
     if (statusOpen_) statusIdentityFields_ |= 0x04;
@@ -438,11 +566,14 @@ bool BtLinkProtocol::handleLine(uint32_t nowMs) {
   if ((value = fieldValue(line_, "DEVICE ")) != nullptr)
     return copyField(state_.peerName, value);
   if ((value = fieldValue(line_, "ARTIST ")) != nullptr)
-    return copyField(state_.artist, value);
+    return state_.connected && state_.playback == BtPlayback::Playing
+        ? copyField(state_.artist, value) : true;
   if ((value = fieldValue(line_, "TITLE ")) != nullptr)
-    return copyField(state_.title, value);
+    return state_.connected && state_.playback == BtPlayback::Playing
+        ? copyField(state_.title, value) : true;
   if ((value = fieldValue(line_, "ALBUM ")) != nullptr)
-    return copyField(state_.album, value);
+    return state_.connected && state_.playback == BtPlayback::Playing
+        ? copyField(state_.album, value) : true;
   if ((value = fieldValue(line_, "VOLUME ")) != nullptr) {
     if (!parseUnsigned(value, 127, number)) return false;
     state_.volume = static_cast<int16_t>(number);
@@ -523,6 +654,11 @@ bool BtLinkProtocol::handleLine(uint32_t nowMs) {
     if (!parseUnsigned(value, UINT32_MAX, number) || number == 0)
       return false;
     state_.sampleRate = number;
+    if (state_.connected && state_.playback == BtPlayback::Playing &&
+        (!statusOpen_ || !sampleRateRequiresFreshEvent_)) {
+      state_.sampleRateFresh = true;
+      if (!statusOpen_) sampleRateRequiresFreshEvent_ = false;
+    }
     return true;
   }
   if (!diagnosticsOpen_) return false;

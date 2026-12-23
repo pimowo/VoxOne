@@ -32,4 +32,19 @@ int main() {
   assert(noCurrent.selected == 1);
   assert(stationSelectionRelative(noCurrent, -1) == 5);
   assert(stationSelectionRelative(noCurrent, 1) == 2);
+
+  assert(stationCommitAction(2, 2, true, true) ==
+         StationCommitAction::CloseOnly);
+  assert(stationCommitAction(2, 2, true, false) ==
+         StationCommitAction::CloseOnly);
+  assert(stationCommitAction(2, 2, false, true) ==
+         StationCommitAction::CloseOnly);
+  assert(stationCommitAction(0, 0, true, true) ==
+         StationCommitAction::CloseOnly);
+  assert(stationCommitAction(3, 2, true, true) ==
+         StationCommitAction::Play);
+  assert(stationCommitAction(3, 2, true, false) ==
+         StationCommitAction::SelectOnly);
+  assert(stationCommitAction(3, 2, false, true) ==
+         StationCommitAction::SelectOnly);
 }

@@ -20,6 +20,7 @@ int main() {
 
   const std::string audio = readFile("src/audioI2S/Audio.cpp");
   const std::string header = readFile("src/audioI2S/AudioEx.h");
+  const std::string server = readFile("src/core/netserver.cpp");
   assert(audio.find("const uint32_t pcmSamples = m_validSamples") !=
          std::string::npos);
   assert(audio.find("if(pcmFrameWritten)") != std::string::npos);
@@ -28,8 +29,10 @@ int main() {
          std::string::npos);
   assert(header.find("AudioPcmTelemetry pcmTelemetry() const") !=
          std::string::npos);
-  assert(header.find("m_decodedBitRate") != std::string::npos);
-  assert(header.find("m_pcmFramesWritten") != std::string::npos);
-  assert(header.find("m_pcmBytesWritten") != std::string::npos);
+  assert(server.find("\\\"pcmFrames\\\":%lu,\\\"pcmBytes\\\":%lu") !=
+         std::string::npos);
+  assert(server.find("audioTaskStackHwm") != std::string::npos);
+  assert(server.find("connectTaskStackHwm") != std::string::npos);
+  assert(server.find("asyncTcpStackHwm") != std::string::npos);
   return 0;
 }

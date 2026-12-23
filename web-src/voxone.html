@@ -110,7 +110,7 @@
           <div class="status-metadata" aria-label="Metadane odtwarzania">
             <div class="status-station-row"><span class="label" id="status-name-label">ŹRÓDŁO</span><h3 id="current-station-name">—</h3></div>
             <div class="status-metadata-row"><span class="status-metadata-label">ARTYSTA</span><p class="track" id="status-artist">—</p></div>
-            <div class="status-metadata-row"><span class="status-metadata-label">UTWÓR</span><p class="track" id="status-track">—</p></div>
+            <div class="status-metadata-row"><span class="status-metadata-label" id="status-track-label">UTWÓR</span><p class="track" id="status-track">—</p></div>
           </div>
           <p class="track" id="bt-disconnected" hidden>Brak połączenia z telefonem.</p>
           <div class="status-control-row">
@@ -198,6 +198,8 @@
             <label for="dlna-server-select">Serwer DLNA</label>
             <select id="dlna-server-select" class="setting-select" disabled><option>Nie wykryto serwerów</option></select>
             <button id="dlna-discover" type="button">Wyszukaj</button>
+            <label for="dlna-mode">Odtwarzanie</label>
+            <select id="dlna-mode" class="setting-select"><option value="repeat_one">Powtarzaj utwór</option><option value="repeat_folder">Powtarzaj katalog</option><option value="shuffle_folder">Losuj katalog</option></select>
           </div>
           <div class="dlna-toolbar">
             <button id="dlna-back" type="button" disabled>← Wstecz</button>
@@ -216,6 +218,8 @@
             <label for="sd-server-select">Nośnik</label>
             <select id="sd-server-select" class="setting-select" disabled><option>Karta SD</option></select>
             <button id="sd-mount" type="button">Sprawdź kartę</button>
+            <label for="sd-mode">Odtwarzanie</label>
+            <select id="sd-mode" class="setting-select"><option value="repeat_one">Powtarzaj utwór</option><option value="repeat_folder">Powtarzaj katalog</option><option value="shuffle_folder">Losuj katalog</option></select>
           </div>
           <div class="dlna-toolbar">
             <button id="sd-back" type="button" disabled>← Wstecz</button>
@@ -251,7 +255,7 @@
           <h3 id="volume-settings-title">Ustawienia głośności</h3>
           <div class="audio-control">
             <label class="display-setting-toggle" for="line-out-enabled-toggle"><input id="line-out-enabled-toggle" type="checkbox" disabled><span>Tryb LINE OUT (Stała głośność)</span></label>
-            <p class="hint">Blokuje zwykłą regulację i utrzymuje jeden poziom wyjścia. MUTE pozostaje aktywny.</p>
+            <p class="hint">Blokuje zwykłą regulację. Stały poziom wyznacza „Maksymalna głośność”; MUTE pozostaje aktywny.</p>
           </div>
           <div id="line-out-volume-control" class="audio-control" hidden>
             <div class="audio-control-heading"><label for="line-out-volume-slider">Stały poziom LINE OUT</label><output id="line-out-volume-value">—</output></div>
@@ -308,7 +312,7 @@
               <label for="tft-theme">Motyw TFT</label>
               <select id="tft-theme" class="setting-select" disabled>
                 <option value="default">Domyślny</option>
-                <option value="yamaha">Yamaha</option>
+                <option value="spectrum">Spectrum</option>
               </select>
               <p id="tft-theme-status" class="scroll-settings-status" role="status" aria-live="polite"></p>
               <button id="tft-theme-save" type="submit" disabled>Zapisz motyw</button>
@@ -316,6 +320,7 @@
             <div id="auto-return-control" class="audio-control" hidden>
               <h4>Automatyczny powrót</h4>
               <label class="idle-setting" for="station-list-timeout">Lista stacji <span>(sekundy)</span><input id="station-list-timeout" type="number" min="0" max="120" step="1" inputmode="numeric" disabled></label>
+              <label class="idle-setting" for="menu-timeout">Czas powrotu z menu <span>(sekundy)</span><input id="menu-timeout" type="number" min="0" max="120" step="1" inputmode="numeric" disabled></label>
               <label id="bt-timeout-control" class="idle-setting" for="bt-transport-timeout" hidden>Sterowanie Bluetooth <span>(sekundy)</span><input id="bt-transport-timeout" type="number" min="0" max="120" step="1" inputmode="numeric" disabled></label>
               <p class="hint">0 wyłącza automatyczny powrót dla danego ekranu.</p>
             </div>
@@ -361,6 +366,19 @@
               <p class="hint">Pozostaw puste, aby użyć nazwy utworzonej z adresu MAC, np. VoxOne-ABCDEF.</p>
               <button id="ha-settings-save" type="submit" disabled>Zapisz nazwę</button>
               <p id="ha-name-feedback" class="ha-settings-feedback" role="status" aria-live="polite"></p>
+            </form>
+          </article>
+          <article id="bt-name-card" class="card" aria-labelledby="bt-name-title" hidden>
+            <h3 id="bt-name-title">Bluetooth</h3>
+            <form id="bt-name-form" class="audio-control bt-name-form">
+              <label for="bt-name-input">Nazwa urządzenia Bluetooth</label>
+              <input id="bt-name-input" type="text" maxlength="32" autocomplete="off" disabled>
+              <p class="hint">Nazwa rozgłaszana przez lokalny moduł VoxOneBT. Maksymalnie 32 bajty UTF-8.</p>
+              <div class="settings-actions">
+                <button id="bt-name-save" type="submit" disabled>Zapisz</button>
+                <button id="bt-name-reset" type="button" disabled>Przywróć domyślną</button>
+              </div>
+              <p id="bt-name-status" class="hint" role="status" aria-live="polite"></p>
             </form>
           </article>
           <article class="card local-access-card" aria-labelledby="local-access-title">
@@ -452,7 +470,7 @@
               <option value="hard_power">Hard Power</option>
               <option value="mute_only">Tylko Mute</option>
             </select>
-            <p class="hint">Hard Power steruje przekaźnikiem tylko na profilach z przypisanym pinem.</p>
+            <p class="hint">Lista pokazuje tylko tryby obsługiwane przez ten profil. Hard Power wymaga przypisanego wyjścia do zewnętrznego modułu zasilania.</p>
             <p id="power-mode-status" class="scroll-settings-status" role="status" aria-live="polite"></p>
             <button id="power-mode-save" type="submit" disabled>Zapisz tryb zasilania</button>
           </form>

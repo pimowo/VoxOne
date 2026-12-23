@@ -1,6 +1,5 @@
 #include "../src/displays/tools/boot_branding_codec.h"
 #include "../src/displays/fonts/voxone_boot_logo_oled_128x64.h"
-#include "../src/displays/fonts/voxone_boot_logo_st7789_284x76.h"
 #include "../src/displays/fonts/voxone_boot_logo_st7796_480x320.h"
 
 #include <cassert>
@@ -56,14 +55,6 @@ int main() {
                 "OLED data must remain row-major MSB-first");
   assert(crc32(oled::kBootLogoBitmap, sizeof(oled::kBootLogoBitmap)) ==
          0x82D6520CU);
-
-  static_assert(st7789::kBootLogoLeft == 53 &&
-                    st7789::kBootLogoTop == 4 &&
-                    st7789::kBootLogoWidth == 178 &&
-                    st7789::kBootLogoHeight == 40,
-                "ST7789 boot-logo placement changed");
-  verifyTft(st7789::kBootLogoRle565, st7789::kBootLogoWidth,
-            st7789::kBootLogoHeight, 0xF14F08A8U);
 
   static_assert(st7796::kBootLogoLeft == 36 &&
                     st7796::kBootLogoTop == 115 &&

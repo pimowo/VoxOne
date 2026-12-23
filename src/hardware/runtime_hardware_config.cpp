@@ -17,7 +17,6 @@ bool validRuntimeDisplay(RuntimeDisplay value) {
     case RuntimeDisplay::None:
     case RuntimeDisplay::Ssd1306_128x64:
     case RuntimeDisplay::Ssd1309_128x64:
-    case RuntimeDisplay::St7789_284x76:
     case RuntimeDisplay::St7796s_480x320:
     case RuntimeDisplay::Ssd1306_128x32:
     case RuntimeDisplay::Sh1106_128x64:
@@ -57,7 +56,6 @@ RuntimeDisplay runtimeDisplayFromKind(DisplayKind kind) {
     case DisplayKind::None: return RuntimeDisplay::None;
     case DisplayKind::Ssd1306_128x64: return RuntimeDisplay::Ssd1306_128x64;
     case DisplayKind::Ssd1309_128x64: return RuntimeDisplay::Ssd1309_128x64;
-    case DisplayKind::St7789_284x76: return RuntimeDisplay::St7789_284x76;
     case DisplayKind::St7796_480x320: return RuntimeDisplay::St7796s_480x320;
     case DisplayKind::Ssd1306_128x32: return RuntimeDisplay::Ssd1306_128x32;
     case DisplayKind::Sh1106_128x64: return RuntimeDisplay::Sh1106_128x64;
@@ -146,8 +144,6 @@ bool runtimeDisplayKind(RuntimeDisplay selection, DisplayKind& output) {
       output = DisplayKind::Ssd1306_128x64; return true;
     case RuntimeDisplay::Ssd1309_128x64:
       output = DisplayKind::Ssd1309_128x64; return true;
-    case RuntimeDisplay::St7789_284x76:
-      output = DisplayKind::St7789_284x76; return true;
     case RuntimeDisplay::St7796s_480x320:
       output = DisplayKind::St7796_480x320; return true;
     case RuntimeDisplay::Ssd1306_128x32:

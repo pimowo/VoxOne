@@ -71,8 +71,8 @@ static FakeWidget scrolling(uint32_t revision) {
 
 static void configure(PlayerScrollRuntime& runtime, bool featureEnabled = true,
                       bool scrollEnabled = true, uint16_t pauseMs = 0,
-                      ScrollSpeed speed = ScrollSpeed::Normal) {
-  runtime.configure(featureEnabled, ScrollRendererProfile::St7789_284x76,
+                      ScrollSpeed speed = ScrollSpeed::Slow) {
+  runtime.configure(featureEnabled, ScrollRendererProfile::Oled128x64,
                     ScrollSettings{scrollEnabled, speed, pauseMs},
                     ScrollSettingsSource::UserSettings);
 }
@@ -142,12 +142,12 @@ int main() {
   assert(runtime.controller().parameters().pauseMs == 5000);
   assert(runtime.controller().parameters().intervalMs == 35);
   assert(runtime.controller().parameters().stepPixels == 2);
-  runtime.configure(true, ScrollRendererProfile::St7789_284x76,
+  runtime.configure(true, ScrollRendererProfile::Oled256x64,
                     defaultScrollSettings(),
                     ScrollSettingsSource::RendererDefaults);
   assert(runtime.controller().parameters().pauseMs == 5000);
-  assert(runtime.controller().parameters().intervalMs == 9);
-  assert(runtime.controller().parameters().stepPixels == 1);
+  assert(runtime.controller().parameters().intervalMs == 25);
+  assert(runtime.controller().parameters().stepPixels == 2);
   runtime.configure(true, ScrollRendererProfile::St7796_480x320,
                     defaultScrollSettings(),
                     ScrollSettingsSource::RendererDefaults);
@@ -159,8 +159,7 @@ int main() {
   const ScrollSpeed speeds[3] = {ScrollSpeed::Slow, ScrollSpeed::Normal,
                                   ScrollSpeed::Fast};
   const uint8_t oledSteps[3] = {1, 2, 4};
-  const uint8_t st7789Steps[3] = {1, 1, 2};
-  const uint16_t st7789Intervals[3] = {18, 9, 9};
+  const uint8_t oled256Steps[3] = {1, 2, 4};
   const uint8_t st7796Steps[3] = {1, 2, 4};
   for (uint8_t index = 0; index < 3; ++index) {
     runtime.configure(true, ScrollRendererProfile::Oled128x64,
@@ -168,12 +167,11 @@ int main() {
                       ScrollSettingsSource::UserSettings);
     assert(runtime.controller().parameters().intervalMs == 35);
     assert(runtime.controller().parameters().stepPixels == oledSteps[index]);
-    runtime.configure(true, ScrollRendererProfile::St7789_284x76,
+    runtime.configure(true, ScrollRendererProfile::Oled256x64,
                       ScrollSettings{true, speeds[index], 0},
                       ScrollSettingsSource::UserSettings);
-    assert(runtime.controller().parameters().intervalMs ==
-           st7789Intervals[index]);
-    assert(runtime.controller().parameters().stepPixels == st7789Steps[index]);
+    assert(runtime.controller().parameters().intervalMs == 25);
+    assert(runtime.controller().parameters().stepPixels == oled256Steps[index]);
     runtime.configure(true, ScrollRendererProfile::St7796_480x320,
                       ScrollSettings{true, speeds[index], 0},
                       ScrollSettingsSource::UserSettings);
@@ -203,27 +201,27 @@ int main() {
   expectTick(runtime, 0, true, 0, 0);
   expectTick(runtime, 1, true, 1, 0);
   expectTick(runtime, 2, true, 2, 0);
-  expectTick(runtime, 9, true, 0, 1);
-  expectTick(runtime, 18, true, 0, 0);
-  expectTick(runtime, 19, false);
-  expectTick(runtime, 28, true, 1, 1);
-  expectTick(runtime, 37, true, 1, 0);
-  expectTick(runtime, 38, false);
-  expectTick(runtime, 47, true, 2, 1);
-  expectTick(runtime, 56, true, 2, 0);
-  expectTick(runtime, 57, false);
+  expectTick(runtime, 35, true, 0, 1);
+  expectTick(runtime, 70, true, 0, 0);
+  expectTick(runtime, 71, false);
+  expectTick(runtime, 106, true, 1, 1);
+  expectTick(runtime, 141, true, 1, 0);
+  expectTick(runtime, 142, false);
+  expectTick(runtime, 177, true, 2, 1);
+  expectTick(runtime, 212, true, 2, 0);
+  expectTick(runtime, 213, false);
   assert(runtime.controller().activeRow() == 0);
 
   // Metadata and geometry are read from cached widget metrics. A changed row
   // resets to zero while unrelated rows retain fair scheduling.
-  expectTick(runtime, 66, true, 0, 1);
+  expectTick(runtime, 248, true, 0, 1);
   station.metrics.contentRevision++;
-  expectTick(runtime, 67, true, 0, 0);
-  expectTick(runtime, 68, false);
+  expectTick(runtime, 249, true, 0, 0);
+  expectTick(runtime, 250, false);
   assert(runtime.controller().activeRow() == 1);
   artist.metrics.viewportPixels = artist.metrics.textPixels;
-  expectTick(runtime, 69, true, 1, 0);
-  expectTick(runtime, 70, false);
+  expectTick(runtime, 251, true, 1, 0);
+  expectTick(runtime, 252, false);
   assert(runtime.controller().activeRow() == 2);
 
   // Waiting is anchored at enter(). A metadata change during the pause resets
@@ -251,13 +249,13 @@ int main() {
   // its waiting cycle. A real change leaves it once; Display then re-enters at
   // the publication time so the replacement pause starts from that moment.
   const uint32_t stationControlsBefore = station.controlChanges;
-  assert(!runtime.configure(true, ScrollRendererProfile::St7789_284x76,
-                            ScrollSettings{true, ScrollSpeed::Normal, 1000},
+  assert(!runtime.configure(true, ScrollRendererProfile::Oled128x64,
+                            ScrollSettings{true, ScrollSpeed::Slow, 1000},
                             ScrollSettingsSource::UserSettings));
   assert(runtime.active());
   assert(station.controlChanges == stationControlsBefore);
   assert(runtime.controller().phase() == ScrollEnginePhase::Waiting);
-  assert(runtime.configure(true, ScrollRendererProfile::St7789_284x76,
+  assert(runtime.configure(true, ScrollRendererProfile::Oled128x64,
                            ScrollSettings{true, ScrollSpeed::Slow, 2000},
                            ScrollSettingsSource::UserSettings));
   assert(!runtime.active() && !station.coreControlled);
@@ -272,7 +270,7 @@ int main() {
   // all offsets reset, and no overdue frame is caught up.
   expectTick(runtime, 4000, true, 0, 1);
   assert(runtime.controller().phase() == ScrollEnginePhase::Moving);
-  assert(runtime.configure(true, ScrollRendererProfile::St7789_284x76,
+  assert(runtime.configure(true, ScrollRendererProfile::Oled128x64,
                            ScrollSettings{true, ScrollSpeed::Fast, 0},
                            ScrollSettingsSource::UserSettings));
   assert(!runtime.active());
@@ -280,7 +278,7 @@ int main() {
   expectTick(runtime, 5000, true, 0, 0);
   expectTick(runtime, 5001, true, 1, 0);
   expectTick(runtime, 5002, true, 2, 0);
-  expectTick(runtime, 5009, true, 0, 0);
+  expectTick(runtime, 5035, true, 0, 0);
 
   // Empty, short and absent rows never animate. enabled=false retains static
   // core-controlled rendering without starting a legacy scheduler.
@@ -347,8 +345,6 @@ int main() {
   assert(displayHeader.find("PlayerScrollRuntime _playerScrollRuntime") !=
          std::string::npos);
   assert(countText(displaySource, "_playerScrollRuntime.tick(nowMs)") == 1);
-  assert(displaySource.find("if (_st7789Station) rows[count++]") !=
-         std::string::npos);
   assert(displaySource.find("if (_meta) rows[count++]") != std::string::npos);
   assert(displaySource.find("if (_title1) rows[count++]") != std::string::npos);
   assert(displaySource.find("if (_title2) rows[count++]") != std::string::npos);
@@ -357,8 +353,6 @@ int main() {
   assert(displaySource.find("_playerScrollRefresh(nowMs);") !=
          std::string::npos);
   assert(displaySource.find("readScrollSettingsPersistent") ==
-         std::string::npos);
-  assert(displaySource.find("ScrollWidget::nextSt7789ScrollFrame()") !=
          std::string::npos);
   assert(displaySource.find("_st7796ScrollTick()") != std::string::npos);
   assert(runtimeHeader.find("xTaskCreate") == std::string::npos);

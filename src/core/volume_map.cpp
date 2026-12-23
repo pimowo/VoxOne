@@ -54,19 +54,24 @@ uint8_t volumeRawToUser(uint8_t raw, uint8_t maximum) {
 }
 VolumeState volumeStateFromUser(uint8_t user, uint8_t maximum) {
   if (user > 100) user = 100;
-  return {volumeUserToRaw(user, maximum), user};
+  if (user > maximum) user = maximum;
+  return {volumeUserToRaw(user), user};
 }
 VolumeState volumeStateFromRaw(uint8_t raw, uint8_t maximum) {
   const uint8_t ceiling = volumeRawMaximum(maximum);
   if (raw > ceiling) raw = ceiling;
-  return {raw, volumeRawToUser(raw, maximum)};
+  return {raw, volumeRawToUser(raw)};
 }
 VolumeState volumeStateAfterMaximum(VolumeState current, uint8_t oldMaximum, uint8_t newMaximum) {
-  if (newMaximum < oldMaximum) return volumeStateFromUser(current.user, newMaximum);
-  return volumeStateFromRaw(current.raw, newMaximum);
+  (void)oldMaximum;
+  if (newMaximum < current.user)
+    return volumeStateFromUser(current.user, newMaximum);
+  return current;
 }
 VolumeState volumeStateAtStartup(uint8_t storedRaw, uint8_t lastUser, uint8_t maximum,
                                  bool fixed, uint8_t fixedUser, bool justMigrated) {
+  // Keep the configured LAST/FIXED percentage. The output path applies Max;
+  // mapping into Max here would scale 30% to 12% when Max is 40%.
   if (fixed) return volumeStateFromUser(fixedUser, maximum);
   if (justMigrated) return {storedRaw, lastUser};
   return volumeStateFromUser(lastUser, maximum);

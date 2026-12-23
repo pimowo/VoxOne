@@ -17,9 +17,6 @@
 #define VOXONE_HAS_SD 1
 #define VOXONE_HAS_IR 1
 #define VOXONE_HAS_W5500 1
-#define VOXONE_HAS_AUX 1
-#define VOXONE_HAS_SPDIF 0
-#define VOXONE_HAS_TDA7719 false
 #define VOXONE_HAS_LOCAL_UI 1
 #define VOXONE_INCLUDE_DSP 1
 #define VOXONE_PIN_MAP_COMPLETE 1
@@ -43,7 +40,7 @@
 // DS3231 and every selectable L0 OLED support the standard fast-mode rate.
 // Do not inherit the 4 MHz SSD1306-only default on this shared bus.
 
-// VoxOneBT UART uses the NEXTION connector, independently of legacy Nextion.
+// UART VoxOneBT przez fizyczne złącze oznaczone na płycie L0 jako NEXTION (nazwa historyczna; brak obsługi ekranu Nextion).
 #define VOXONE_BT_UART_RX_PIN 15
 #define VOXONE_BT_UART_TX_PIN 16
 
@@ -53,7 +50,5 @@
 #define VOXONE_BT_I2S_BCLK_PIN 1
 #define VOXONE_BT_I2S_WS_PIN 2
 #define VOXONE_BT_I2S_DATA_PIN 17
-
-// Future TDA7719 shares the RTC I2C pins: SCL 7, SDA 8.
 
 #endif

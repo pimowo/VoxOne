@@ -1,4 +1,3 @@
-#include "../src/hardware/runtime_audio_output.h"
 #include "../src/core/audio_runtime_config.h"
 
 #include <cassert>
@@ -23,20 +22,6 @@ void contains(const std::string& text, const char* value) {
 }  // namespace
 
 int main() {
-  const auto none = runtimeAudioActivationPlan(RuntimeAudioOutput::None);
-  const auto pcm = runtimeAudioActivationPlan(RuntimeAudioOutput::Pcm5102a);
-  const auto max = runtimeAudioActivationPlan(RuntimeAudioOutput::Max98357);
-  const auto maxStereo =
-      runtimeAudioActivationPlan(RuntimeAudioOutput::Max98357Stereo);
-  const auto dsp = runtimeAudioActivationPlan(RuntimeAudioOutput::DspMini);
-  assert(!none.initializeSerialI2s && !none.localPlaybackAvailable);
-  assert(pcm.initializeSerialI2s && pcm.localPlaybackAvailable);
-  assert(max.initializeSerialI2s && max.localPlaybackAvailable);
-  assert(maxStereo.initializeSerialI2s && maxStereo.localPlaybackAvailable);
-  assert(maxStereo.initializeSerialI2s == max.initializeSerialI2s);
-  assert(maxStereo.localPlaybackAvailable == max.localPlaybackAvailable);
-  assert(!dsp.initializeSerialI2s && !dsp.localPlaybackAvailable);
-
   const auto pcmPath = voxone::audio_runtime::outputActivationPlan(
       AudioOutputKind::Pcm5102a, AUDIO_PCM5102, true);
   const auto dspPath = voxone::audio_runtime::outputActivationPlan(

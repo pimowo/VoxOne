@@ -213,10 +213,10 @@ pozwala także wybrać `display=NONE` i `input=NONE`.
 
 | Profil | MCU / pamięć builda | Wyświetlacz runtime | Sterowanie | Pozostałe potwierdzone capability bieżącego BIN |
 |---|---|---|---|---|
-| M0 | ESP32-S3 N16R8 DevKit, 16 MiB flash, 8 MiB PSRAM | SSD1306/SSD1309/SH1106/CH1116G | EC11 / Buttons3 / NONE | PCM5102A lub MAX98357A, RADIO, WWW, Web Update; bez BT, RTC, DSP i VU. |
-| S0 | ESP32-S3 Zero, 4 MiB flash, 2 MiB PSRAM | SSD1306 lub SSD1309 128×64 | EC11 / Buttons3 / NONE | Pinout bazy Zero współdzielony z DIN0; przyszłe wyposażenie rodziny S nie jest dostępne. |
-| DIN0 | ESP32-S3 Zero, 4 MiB flash, 2 MiB PSRAM | SSD1306 lub SSD1309 128×64 | EC11 / Buttons3 / NONE | Pinout bazy Zero współdzielony z S0; przyszłe wyposażenie DIN nie jest dostępne. |
-| L0 | ESP32-S3, build 16 MiB flash i PSRAM OPI | ST7796S 480×320 | EC11 / Buttons3 / NONE | PCM5102A lub DSPmini (I2S przygotowane, konfiguracja ADAU1701 przez I2C jeszcze nieaktywna), DS3231, VoxOneBT przez UART/I2S, VU, RADIO, WWW i Web Update. |
+| M0 | ESP32-S3 N16R8 DevKit, 16 MiB flash, 8 MiB PSRAM | SSD1322 256×64 (ST7920, ST7796S i GC9A01A planowane, niekompilowane) | EC11 / Buttons3 / NONE | PCM5102A lub MAX98357A, RADIO, WWW, Web Update; bez BT, RTC, DSP i VU. |
+| S0 | ESP32-S3 Zero, 4 MiB flash, 2 MiB PSRAM | SSD1306 128×64/128×32, SSD1309, SH1106 lub CH1116G | EC11 / Buttons3 / NONE | Pinout bazy Zero współdzielony z DIN0; przyszłe wyposażenie rodziny S nie jest dostępne. |
+| DIN0 | ESP32-S3 Zero, 4 MiB flash, 2 MiB PSRAM | SSD1306 128×64/128×32, SSD1309, SH1106 lub CH1116G | Buttons3 / NONE | Pinout bazy Zero współdzielony z S0; przyszłe wyposażenie DIN nie jest dostępne. |
+| L0 | ESP32-S3, build 16 MiB flash i PSRAM OPI | ST7796S 480×320 lub SSD1322 256×64 (GC9A01A planowany, niekompilowany) | EC11 / Buttons3 / NONE | PCM5102A lub DSPmini (I2S przygotowane, konfiguracja ADAU1701 przez I2C jeszcze nieaktywna), DS3231, VoxOneBT przez UART/I2S, VU, RADIO, WWW i Web Update. |
 
 Domyślną ścieżką audio pozostaje PCM5102A. DSPmini można wybrać wyłącznie w
 L0; bieżący etap przełącza konfigurację, UI oraz inicjalizację I2S, ale nie

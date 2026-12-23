@@ -87,6 +87,18 @@ bool RuntimeOled128x64Display::begin(
 }
 
 void RuntimeOled128x64Display::display(bool force) {
+  if (ready_ && (activeProfile_ == voxone::display_profile::ProfileId::Oled128x64 ||
+                 activeProfile_ == voxone::display_profile::ProfileId::Oled128x32)) {
+    const uint32_t now = millis();
+    static uint32_t lastPlayerDraw = 0;
+    // Both small OLED bridges use the 35 ms CORE OLED scroll cadence.
+    const uint32_t playerTickMs = 35;
+    if (dirty_ || force || static_cast<uint32_t>(now - lastPlayerDraw) >= playerTickMs) {
+      extern bool voxoneRenderSmallOledPlayer(RuntimeOled128x64Display&, uint32_t);
+      if (voxoneRenderSmallOledPlayer(*this, now)) dirty_ = true;
+      lastPlayerDraw = now;
+    }
+  }
   if (!ready_ || (!dirty_ && !force)) return;
   if (activeController_ == ControllerId::Ssd1306) activeSsd1306()->display();
   else if (activeController_ == ControllerId::Ssd1309) ssd1309_.display();

@@ -149,7 +149,7 @@ static_assert(right(kPlayback) == kSource.left &&
                   right(kBluetoothBand) == kWifi.left,
               "OLED64 status bounds must remain ordered and disjoint");
 static_assert(textWidth(7) <= kSource.width,
-              "[SPDIF] must fit the source band");
+              "Seven-character source tags must fit the source band");
 static_assert(textWidth(3) <= kVolume.width,
               "Volume 100 must fit the volume band");
 static_assert(kBluetoothTextWidth <= kBluetoothBand.width,

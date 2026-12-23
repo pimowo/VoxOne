@@ -95,12 +95,20 @@ const EndpointCase kEndpoints[] = {
      SecurityEndpoint::DlnaBrowse, SecurityRouteClass::ProtectedRest, false, false},
     {SecurityAccessMethod::Post, "/api/dlna/play",
      SecurityEndpoint::DlnaPlay, SecurityRouteClass::ProtectedRest, true, false},
+    {SecurityAccessMethod::Get, "/api/dlna/mode",
+     SecurityEndpoint::DlnaModeRead, SecurityRouteClass::ProtectedRest, false, false},
+    {SecurityAccessMethod::Post, "/api/dlna/mode",
+     SecurityEndpoint::DlnaModeWrite, SecurityRouteClass::ProtectedRest, true, false},
     {SecurityAccessMethod::Get, "/api/sd/servers",
      SecurityEndpoint::SdServers, SecurityRouteClass::ProtectedRest, false, false},
     {SecurityAccessMethod::Get, "/api/sd/browse?path=/Music",
      SecurityEndpoint::SdBrowse, SecurityRouteClass::ProtectedRest, false, false},
     {SecurityAccessMethod::Post, "/api/sd/play",
      SecurityEndpoint::SdPlay, SecurityRouteClass::ProtectedRest, true, false},
+    {SecurityAccessMethod::Get, "/api/sd/mode",
+     SecurityEndpoint::SdModeRead, SecurityRouteClass::ProtectedRest, false, false},
+    {SecurityAccessMethod::Post, "/api/sd/mode",
+     SecurityEndpoint::SdModeWrite, SecurityRouteClass::ProtectedRest, true, false},
     {SecurityAccessMethod::Get, "/api/stations/export", SecurityEndpoint::StationsExport,
      SecurityRouteClass::ProtectedRest, false, false},
     {SecurityAccessMethod::Post, "/api/stations/import", SecurityEndpoint::StationsImport,
@@ -122,6 +130,10 @@ const EndpointCase kEndpoints[] = {
     {SecurityAccessMethod::Get, "/api/ha", SecurityEndpoint::HaSettingsRead,
      SecurityRouteClass::ProtectedRest, false, false},
     {SecurityAccessMethod::Post, "/api/ha", SecurityEndpoint::HaSettingsWrite,
+     SecurityRouteClass::ProtectedRest, true, false},
+    {SecurityAccessMethod::Get, "/api/bt/name", SecurityEndpoint::BtNameRead,
+     SecurityRouteClass::ProtectedRest, false, false},
+    {SecurityAccessMethod::Post, "/api/bt/name", SecurityEndpoint::BtNameWrite,
      SecurityRouteClass::ProtectedRest, true, false},
     {SecurityAccessMethod::Get, "/api/display/theme", SecurityEndpoint::DisplayThemeRead,
      SecurityRouteClass::ProtectedRest, false, false},
@@ -286,11 +298,11 @@ void testCompleteEndpointInventory() {
     assert(std::strcmp(securityEndpointName(actual.endpoint), "unknown") != 0);
     assert(std::strcmp(securityRouteClassName(actual.routeClass), "unknown") != 0);
   }
-  assert(sizeof(kEndpoints) / sizeof(kEndpoints[0]) == 67);
+  assert(sizeof(kEndpoints) / sizeof(kEndpoints[0]) == 73);
 
   size_t ruleCount = 0;
   const SecurityRouteRule* rules = securityAccessRouteRules(ruleCount);
-  assert(rules != nullptr && ruleCount == 67);
+  assert(rules != nullptr && ruleCount == 73);
   for (size_t index = 0; index < ruleCount; ++index) {
     const SecurityRouteRule& rule = rules[index];
     assert(rule.path && rule.path[0] == '/');
@@ -488,6 +500,10 @@ void testProtectedOpenAndLockedPolicy() {
        SecurityRouteClass::ProtectedRest, true, false},
       {SecurityAccessMethod::Post, "/api/ha", SecurityEndpoint::HaSettingsWrite,
        SecurityRouteClass::ProtectedRest, true, false},
+      {SecurityAccessMethod::Get, "/api/bt/name", SecurityEndpoint::BtNameRead,
+       SecurityRouteClass::ProtectedRest, false, false},
+      {SecurityAccessMethod::Post, "/api/bt/name", SecurityEndpoint::BtNameWrite,
+       SecurityRouteClass::ProtectedRest, true, false},
       {SecurityAccessMethod::Post, "/api/display/theme", SecurityEndpoint::DisplayThemeWrite,
        SecurityRouteClass::ProtectedRest, true, false},
       {SecurityAccessMethod::WebSocketHandshake, "/ws", SecurityEndpoint::WebSocket,
@@ -667,7 +683,7 @@ void testProductionInventoryAndHttpOnlyIntegration() {
       "dlna::kPlayRoute",
       "/api/stations/add", "/api/stations/edit", "/api/stations/delete",
       "/api/stations/reorder", "/api/stations/metadata",
-      "/api/hardware", "/api/ha", "/api/display/theme", "kBackupRoute", "kRestoreRoute", "/api/time",
+      "/api/hardware", "/api/ha", "/api/bt/name", "/api/display/theme", "kBackupRoute", "kRestoreRoute", "/api/time",
       "/api/time/sync", "kSecurityStateRoute", "kSecuritySetupRoute",
       "kSecurityLoginRoute", "kSecurityLogoutRoute", "kSecurityManageRoute",
       "/api/ready",

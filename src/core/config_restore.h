@@ -14,34 +14,42 @@ namespace voxone {
 namespace config_backup {
 
 constexpr uint16_t kLegacyBackupSchemaVersion = 1;
-constexpr uint16_t kBackupSchemaVersion = 2;
+constexpr uint16_t kScrollBackupSchemaVersion = 2;
+constexpr uint16_t kBackupSchemaVersion = 3;
 // Schemas 1 and 2 carried a 388-byte integration record here. Keep the wire
 // slot opaque so old VXCF backups remain parseable without restoring retired
 // credentials or changing the frozen backup offsets.
 constexpr std::size_t kRetiredIntegrationWireSize = 388;
-constexpr std::size_t kUiWireSize = 3;
+constexpr std::size_t kLegacyUiWireSize = 3;
+constexpr std::size_t kUiWireSize = 4;
 constexpr std::size_t kBackupHeaderSize = 34;
 constexpr std::size_t kScrollWireSize =
     1 + display_scroll::kScrollSettingsRecordSize;
 constexpr std::size_t kLegacyBackupFixedOverhead =
     kBackupHeaderSize + config_format::kConfigV7SerializedSize +
     hardware::kRuntimeHardwareConfigSerializedSize + kRetiredIntegrationWireSize +
-    kUiWireSize + 4;
+    kLegacyUiWireSize + 4;
 constexpr std::size_t kLegacyBackupVariableOffset =
     kLegacyBackupFixedOverhead - 4;
-constexpr std::size_t kBackupFixedOverhead =
+constexpr std::size_t kScrollBackupFixedOverhead =
     kLegacyBackupFixedOverhead + kScrollWireSize;
+constexpr std::size_t kBackupFixedOverhead =
+    kScrollBackupFixedOverhead + (kUiWireSize - kLegacyUiWireSize);
 constexpr std::size_t kBackupVariableOffset = kBackupFixedOverhead - 4;
+constexpr std::size_t kScrollBackupVariableOffset =
+    kScrollBackupFixedOverhead - 4;
 
 constexpr std::size_t backupVariableOffsetForSchema(uint16_t schema) {
   return schema == kLegacyBackupSchemaVersion
              ? kLegacyBackupVariableOffset
+         : schema == kScrollBackupSchemaVersion ? kScrollBackupVariableOffset
          : schema == kBackupSchemaVersion ? kBackupVariableOffset : 0;
 }
 
 constexpr std::size_t backupFixedOverheadForSchema(uint16_t schema) {
   return schema == kLegacyBackupSchemaVersion
              ? kLegacyBackupFixedOverhead
+         : schema == kScrollBackupSchemaVersion ? kScrollBackupFixedOverhead
          : schema == kBackupSchemaVersion ? kBackupFixedOverhead : 0;
 }
 

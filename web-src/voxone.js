@@ -531,13 +531,19 @@ window.VoxOneRestartWaiter = Object.freeze({
   const dlnaBack = document.getElementById("dlna-back");
   const dlnaRefresh = document.getElementById("dlna-refresh");
   const dlnaServerSelect = document.getElementById("dlna-server-select");
+  const dlnaMode = document.getElementById("dlna-mode");
   const dlnaDiscover = document.getElementById("dlna-discover");
   let dlnaItems = [];
+  let dlnaPageStart = 0;
+  let dlnaPageNext = 0;
+  let dlnaPageTotal = 0;
+  let dlnaHasMore = false;
   let dlnaServers = [];
   let dlnaPathStack = [{id: "0", title: "Główne"}];
   let dlnaRequestGeneration = 0;
   let dlnaLoaded = false;
   let dlnaServersLoaded = false;
+  let dlnaHasSelection = false;
   let dlnaBusy = false;
   const sdServer = document.getElementById("sd-server");
   const sdPath = document.getElementById("sd-path");
@@ -546,12 +552,44 @@ window.VoxOneRestartWaiter = Object.freeze({
   const sdBack = document.getElementById("sd-back");
   const sdRefresh = document.getElementById("sd-refresh");
   const sdMount = document.getElementById("sd-mount");
+  const sdMode = document.getElementById("sd-mode");
   let sdItems = [];
+  let sdPageStart = 0;
+  let sdPageNext = 0;
+  let sdPageTotal = 0;
+  let sdHasMore = false;
   let sdPathStack = [{id: "/", title: "Główne"}];
   let sdLoaded = false;
   let sdMounted = false;
   let sdUnavailable = false;
   let sdBusy = false;
+  async function loadFolderMode(source, control) {
+    try {
+      const response = await securityFetch("/api/" + source + "/mode",
+        {cache: "no-store", credentials: "same-origin"}, 7000);
+      if (!response.ok) return;
+      const payload = await response.json();
+      if (Array.from(control.options).some(option => option.value === payload.mode))
+        control.value = payload.mode;
+    } catch (_) { /* Browse status handles connection failures. */ }
+  }
+  async function saveFolderMode(source, control, status) {
+    control.disabled = true;
+    try {
+      const response = await securityFetch("/api/" + source + "/mode", {
+        method: "POST", credentials: "same-origin", cache: "no-store",
+        headers: {"Content-Type": "application/x-www-form-urlencoded"},
+        body: new URLSearchParams({mode: control.value}).toString()
+      }, 7000);
+      if (!response.ok) throw new Error("Nie udało się zapisać trybu odtwarzania.");
+      const payload = await response.json();
+      if (payload.mode !== control.value) throw new Error("Nie potwierdzono trybu odtwarzania.");
+      status.textContent = "Zapisano tryb odtwarzania.";
+    } catch (error) {
+      status.textContent = error?.message || "Błąd zapisu trybu odtwarzania.";
+      await loadFolderMode(source, control);
+    } finally { control.disabled = false; }
+  }
   const updateImages = {
     firmware: {
       file: document.getElementById("update-firmware-file"),
@@ -580,6 +618,16 @@ window.VoxOneRestartWaiter = Object.freeze({
     });
     if (!response.ok) throw new Error("HTTP " + response.status);
     const readiness = await response.json();
+    if (readiness?.ready === false) {
+      const ota = readiness.ota;
+      const details = ota && typeof ota === "object" ?
+        [ota.firmwareUpdateReason, ota.health, ota.imageState]
+          .filter(value => typeof value === "string" && value && value !== "none") : [];
+      throw new Error("Aktualizacja zablokowana: ready=false" +
+        (details.length ? " · " + details.join(" · ") : "") +
+        (typeof ota?.lastFailure === "string" && ota.lastFailure !== "none" ?
+          " · poprzedni błąd: " + ota.lastFailure : ""));
+    }
     if (readiness?.ready !== true || typeof readiness.bootId !== "string" ||
         !readiness.bootId) throw new Error("invalid readiness response");
     return readiness;
@@ -637,6 +685,12 @@ window.VoxOneRestartWaiter = Object.freeze({
   const haNameInput = document.getElementById("ha-name");
   const haSettingsSave = document.getElementById("ha-settings-save");
   const haNameFeedback = document.getElementById("ha-name-feedback");
+  const btNameCard = document.getElementById("bt-name-card");
+  const btNameForm = document.getElementById("bt-name-form");
+  const btNameInput = document.getElementById("bt-name-input");
+  const btNameSave = document.getElementById("bt-name-save");
+  const btNameReset = document.getElementById("bt-name-reset");
+  const btNameStatus = document.getElementById("bt-name-status");
   const brightnessControl = document.getElementById("brightness-control");
   const brightnessUnavailable = document.getElementById("brightness-unavailable");
   const brightnessSlider = document.getElementById("brightness-slider");
@@ -653,6 +707,7 @@ window.VoxOneRestartWaiter = Object.freeze({
   const encoderUiReversedValue = document.getElementById("encoder-ui-reversed-value");
   const autoReturnControl = document.getElementById("auto-return-control");
   const stationListTimeoutInput = document.getElementById("station-list-timeout");
+  const menuTimeoutInput = document.getElementById("menu-timeout");
   const btTimeoutControl = document.getElementById("bt-timeout-control");
   const btTransportTimeoutInput = document.getElementById("bt-transport-timeout");
   const scrollSettingsForm = document.getElementById("scroll-settings-form");
@@ -732,6 +787,8 @@ window.VoxOneRestartWaiter = Object.freeze({
   let hardwareSaving = false;
   let haSettingsLoading = false;
   let haSettingsSaving = false;
+  let btNameBusy = false;
+  let btNameLoading = false;
   let tftThemeLoading = false;
   let tftThemeSaving = false;
   let powerModeLoading = false;
@@ -765,8 +822,10 @@ window.VoxOneRestartWaiter = Object.freeze({
     canTftTheme: false,
     tftTheme: null,
     powerMode: null,
+    powerModes: [],
     encoderUiReversed: null,
     stationListTimeout: null,
+    menuTimeout: null,
     btTransportTimeout: null,
     canBtTransport: false,
     flip: null,
@@ -1355,11 +1414,13 @@ window.VoxOneRestartWaiter = Object.freeze({
     const readinessTimeout = setTimeout(() => readinessController.abort(), 2500);
     try {
       readiness = await readDeviceReadiness(readinessController.signal);
-    } catch (_) {
+    } catch (error) {
       updateBusy = false;
       renderUpdateFiles();
       updateProgress.hidden = true;
-      setUpdateStatus("Nie udało się przygotować monitorowania restartu. Spróbuj ponownie.", true);
+      setUpdateStatus(error?.message?.startsWith("Aktualizacja zablokowana:") ?
+        error.message :
+        "Nie udało się przygotować monitorowania restartu. Spróbuj ponownie.", true);
       return;
     } finally {
       clearTimeout(readinessTimeout);
@@ -1510,6 +1571,26 @@ window.VoxOneRestartWaiter = Object.freeze({
       row.append(button);
       return row;
     });
+    if (dlnaPageStart > 0) {
+      const row = document.createElement("li");
+      const button = document.createElement("button");
+      button.type = "button";
+      button.dataset.dlnaPage = String(Math.max(0, dlnaPageStart - 24));
+      button.disabled = dlnaBusy;
+      button.textContent = "← Poprzednia strona";
+      row.append(button);
+      rows.unshift(row);
+    }
+    if (dlnaHasMore) {
+      const row = document.createElement("li");
+      const button = document.createElement("button");
+      button.type = "button";
+      button.dataset.dlnaPage = String(dlnaPageNext);
+      button.disabled = dlnaBusy;
+      button.textContent = "Następna strona →";
+      row.append(button);
+      rows.push(row);
+    }
     if (!rows.length && !dlnaBusy && dlnaServersLoaded && !dlnaServers.length) {
       const empty = document.createElement("li");
       empty.className = "dlna-empty";
@@ -1527,6 +1608,8 @@ window.VoxOneRestartWaiter = Object.freeze({
   async function dlnaError(response, fallback) {
     try {
       const payload = await response.json();
+      if (payload?.error === "incomplete_catalog")
+        return "Lista niepełna — nie można pobrać dalszych pozycji.";
       if (payload?.error) return fallback + " (" + payload.error + ")";
     } catch (_) {}
     return fallback + " (HTTP " + response.status + ")";
@@ -1566,6 +1649,7 @@ window.VoxOneRestartWaiter = Object.freeze({
         typeof server.ip === "string").slice(0, 3);
       if (!dlnaServers.length) {
         dlnaServersLoaded = true;
+        dlnaHasSelection = false;
         dlnaServer.textContent = "Brak serwerów";
         const option = document.createElement("option");
         option.textContent = "Nie wykryto serwerów";
@@ -1580,15 +1664,25 @@ window.VoxOneRestartWaiter = Object.freeze({
       });
       dlnaServerSelect.replaceChildren(...options);
       const active = dlnaServers.some(server => server.index === payload.active)
-        ? payload.active : dlnaServers[0].index;
-      dlnaServerSelect.value = String(active);
+        ? payload.active : null;
+      dlnaHasSelection = active !== null;
+      if (active !== null) dlnaServerSelect.value = String(active);
+      else {
+        const option = document.createElement("option");
+        option.value = "";
+        option.textContent = "Zapisany serwer jest niedostępny — wybierz serwer";
+        dlnaServerSelect.prepend(option);
+        dlnaServerSelect.value = "";
+      }
       const selected = dlnaServers.find(server => server.index === active);
-      dlnaServer.textContent = selected?.name || "MediaServer";
+      dlnaServer.textContent = selected?.name || "Brak wybranego serwera";
       dlnaServersLoaded = true;
       dlnaLoaded = false;
       dlnaItems = [];
       dlnaPathStack = [{id: "0", title: "Główne"}];
-      browseAfterDiscovery = true;
+      browseAfterDiscovery = dlnaHasSelection;
+      if (!dlnaHasSelection)
+        dlnaStatus.textContent = "Zapisany serwer DLNA jest niedostępny. Wybierz serwer świadomie.";
       return true;
     } catch (error) {
       if (generation === dlnaRequestGeneration)
@@ -1605,6 +1699,7 @@ window.VoxOneRestartWaiter = Object.freeze({
 
   async function selectDlnaServer() {
     if (dlnaBusy || !dlnaServers.length) return;
+    if (!dlnaServerSelect.value) return;
     const selectedIndex = Number(dlnaServerSelect.value);
     if (!Number.isInteger(selectedIndex)) return;
     dlnaBusy = true;
@@ -1621,6 +1716,7 @@ window.VoxOneRestartWaiter = Object.freeze({
         throw new Error(await dlnaError(response, "Nie udało się wybrać serwera"));
       const selected = dlnaServers.find(server => server.index === selectedIndex);
       dlnaServer.textContent = selected?.name || "MediaServer";
+      dlnaHasSelection = true;
       dlnaLoaded = false;
       dlnaItems = [];
       dlnaPathStack = [{id: "0", title: "Główne"}];
@@ -1634,15 +1730,16 @@ window.VoxOneRestartWaiter = Object.freeze({
     }
   }
 
-  async function browseDlna(parent, pathAction = null) {
-    if (dlnaBusy) return false;
+  async function browseDlna(parent, pathAction = null, start = 0) {
+    if (dlnaBusy || !dlnaHasSelection) return false;
     const generation = ++dlnaRequestGeneration;
     dlnaBusy = true;
     dlnaStatus.textContent = "Wyszukiwanie serwera i pobieranie folderu…";
     renderDlnaBrowser();
     try {
       let response = await securityFetch("/api/dlna/browse?parent=" +
-        encodeURIComponent(parent), {cache: "no-store", credentials: "same-origin"}, 7000);
+        encodeURIComponent(parent) + "&start=" + start,
+        {cache: "no-store", credentials: "same-origin"}, 7000);
       if (response.status !== 202)
         throw new Error(await dlnaError(response, "Nie udało się rozpocząć przeglądania"));
       const accepted = await response.json();
@@ -1665,12 +1762,22 @@ window.VoxOneRestartWaiter = Object.freeze({
       dlnaItems = payload.items.filter(item => item &&
         (item.type === "folder" || item.type === "file") &&
         typeof item.id === "string" && typeof item.title === "string");
+      if (payload.startingIndex !== start ||
+          payload.numberReturned !== payload.items.length ||
+          !Number.isInteger(payload.totalMatches) ||
+          payload.nextIndex !== start + payload.items.length ||
+          (payload.hasMore && payload.nextIndex <= start))
+        throw new Error("Serwer zwrócił niespójną stronę katalogu.");
+      dlnaPageStart = start;
+      dlnaPageNext = payload.nextIndex;
+      dlnaPageTotal = payload.totalMatches;
+      dlnaHasMore = payload.hasMore === true;
       if (pathAction?.push) dlnaPathStack.push(pathAction.push);
       if (pathAction?.pop) dlnaPathStack.pop();
       dlnaServer.textContent = payload.server?.name || "MediaServer";
       dlnaLoaded = true;
-      dlnaStatus.textContent = "Elementy: " + dlnaItems.length +
-        (payload.truncated ? " (lista skrócona)" : "");
+      dlnaStatus.textContent = "Pozycje: " + (dlnaItems.length ? start + 1 : 0) +
+        "–" + dlnaPageNext + " / " + dlnaPageTotal;
       return true;
     } catch (error) {
       if (generation === dlnaRequestGeneration)
@@ -1699,7 +1806,7 @@ window.VoxOneRestartWaiter = Object.freeze({
       });
       if (!response.ok)
         throw new Error(await dlnaError(response, "Nie udało się uruchomić utworu"));
-      dlnaStatus.textContent = "Odtwarzanie: " + (item.title || "utwór");
+      dlnaStatus.textContent = "Żądanie startu przyjęte: " + (item.title || "utwór") + ". Oczekiwanie na audio.";
     } catch (error) {
       dlnaStatus.textContent = error?.message || "Błąd uruchamiania utworu.";
     } finally {
@@ -1731,6 +1838,26 @@ window.VoxOneRestartWaiter = Object.freeze({
       row.append(button);
       return row;
     });
+    if (sdPageStart > 0) {
+      const row = document.createElement("li");
+      const button = document.createElement("button");
+      button.type = "button";
+      button.dataset.sdPage = String(Math.max(0, sdPageStart - 24));
+      button.disabled = sdBusy;
+      button.textContent = "← Poprzednia strona";
+      row.append(button);
+      rows.unshift(row);
+    }
+    if (sdHasMore) {
+      const row = document.createElement("li");
+      const button = document.createElement("button");
+      button.type = "button";
+      button.dataset.sdPage = String(sdPageNext);
+      button.disabled = sdBusy;
+      button.textContent = "Następna strona →";
+      row.append(button);
+      rows.push(row);
+    }
     if (!rows.length && !sdBusy && !sdMounted) {
       const empty = document.createElement("li");
       empty.className = "dlna-empty";
@@ -1798,14 +1925,15 @@ window.VoxOneRestartWaiter = Object.freeze({
     }
   }
 
-  async function browseSd(path, pathAction = null) {
+  async function browseSd(path, pathAction = null, start = 0) {
     if (sdBusy) return false;
     sdBusy = true;
     sdStatus.textContent = "Odczytywanie folderu…";
     renderSdBrowser();
     try {
       const response = await securityFetch("/api/sd/browse?path=" +
-        encodeURIComponent(path), {cache: "no-store", credentials: "same-origin"}, 7000);
+        encodeURIComponent(path) + "&start=" + start,
+        {cache: "no-store", credentials: "same-origin"}, 7000);
       if (!response.ok)
         throw new Error(await sdError(response, "Nie udało się odczytać folderu"));
       const payload = await response.json();
@@ -1815,14 +1943,24 @@ window.VoxOneRestartWaiter = Object.freeze({
       sdItems = payload.items.filter(item => item &&
         (item.type === "folder" || item.type === "file") &&
         typeof item.id === "string" && typeof item.title === "string");
+      if (payload.startingIndex !== start ||
+          payload.numberReturned !== payload.items.length ||
+          !Number.isInteger(payload.totalMatches) ||
+          payload.nextIndex !== start + payload.items.length ||
+          (payload.hasMore && payload.nextIndex <= start))
+        throw new Error("Karta zwróciła niespójną stronę katalogu.");
+      sdPageStart = start;
+      sdPageNext = payload.nextIndex;
+      sdPageTotal = payload.totalMatches;
+      sdHasMore = payload.hasMore === true;
       if (pathAction?.push) sdPathStack.push(pathAction.push);
       if (pathAction?.pop) sdPathStack.pop();
       sdMounted = true;
       sdUnavailable = false;
       sdLoaded = true;
       sdServer.textContent = "Karta SD";
-      sdStatus.textContent = "Elementy: " + sdItems.length +
-        (payload.truncated ? " (lista skrócona)" : "");
+      sdStatus.textContent = "Pozycje: " + (sdItems.length ? start + 1 : 0) +
+        "–" + sdPageNext + " / " + sdPageTotal;
       return true;
     } catch (error) {
       if (error?.message === "Brak karty SD") markSdUnavailable();
@@ -1850,7 +1988,7 @@ window.VoxOneRestartWaiter = Object.freeze({
         throw new Error(await sdError(response, "Nie udało się uruchomić utworu"));
       const payload = await response.json();
       if (payload?.status === "error") throw new Error("Brak karty SD");
-      sdStatus.textContent = "Odtwarzanie: " + (item.title || "utwór");
+      sdStatus.textContent = "Żądanie startu przyjęte: " + (item.title || "utwór") + ". Oczekiwanie na audio.";
     } catch (error) {
       if (error?.message === "Brak karty SD") markSdUnavailable();
       else sdStatus.textContent = error?.message || "Błąd uruchamiania utworu.";
@@ -1885,11 +2023,14 @@ window.VoxOneRestartWaiter = Object.freeze({
     if (selected === "stations" && state.stationsStatus === "idle") loadStations();
     if (selected === "dlna" && !dlnaServersLoaded && !dlnaBusy)
       discoverDlnaServers();
+    if (selected === "dlna") loadFolderMode("dlna", dlnaMode);
     if (selected === "sd" && !sdLoaded && !sdBusy && !sdUnavailable)
       loadSdCard();
+    if (selected === "sd") loadFolderMode("sd", sdMode);
     if (selected === "settings") {
       loadTimeStatus();
       loadHaSettings();
+      loadBtName();
       loadTftTheme();
     }
     if (selected === "system") loadPowerMode();
@@ -1970,6 +2111,109 @@ window.VoxOneRestartWaiter = Object.freeze({
     }
   }
 
+  function renderBtName(settings) {
+    btNameCard.hidden = !settings.supported;
+    const ready = settings.capable && settings.online &&
+      !settings.peerConnected && !btNameBusy;
+    btNameInput.disabled = btNameSave.disabled = btNameReset.disabled = !ready;
+    if (!btNameBusy && document.activeElement !== btNameInput)
+      btNameInput.value = settings.online ? settings.name : "";
+    if (!settings.online) {
+      btNameStatus.textContent = "Moduł VoxOneBT jest offline. Nazwa jest niedostępna.";
+    } else if (!settings.capable) {
+      btNameStatus.textContent = "Firmware VoxOneBT nie obsługuje zmiany nazwy.";
+    } else if (settings.peerConnected) {
+      btNameStatus.textContent = "Rozłącz telefon z VoxOneBT przed zmianą nazwy.";
+    } else if (settings.phase === "failed") {
+      btNameStatus.textContent = "Moduł nie potwierdził nowej nazwy. Sprawdź połączenie i spróbuj ponownie.";
+    } else if (settings.phase === "pending") {
+      btNameStatus.textContent = "Moduł zapisuje nazwę i uruchamia Bluetooth ponownie. Czekam na potwierdzenie…";
+    } else if (settings.phase === "applied") {
+      btNameStatus.textContent = "Potwierdzona nazwa rozgłaszana: " + settings.name;
+    } else {
+      btNameStatus.textContent = "Aktualna nazwa rozgłaszana: " + (settings.name || "brak informacji");
+    }
+  }
+
+  async function readBtName() {
+    const response = await fetch("/api/bt/name", {cache: "no-store"});
+    if (!response.ok) throw new Error("HTTP " + response.status);
+    const settings = await response.json();
+    if (typeof settings.supported !== "boolean" ||
+        typeof settings.online !== "boolean" ||
+        typeof settings.peerConnected !== "boolean" ||
+        typeof settings.capable !== "boolean" ||
+        typeof settings.name !== "string" ||
+        typeof settings.defaultName !== "string" ||
+        !["idle", "pending", "applied", "failed"].includes(settings.phase) ||
+        settings.maximumBytes !== 32) throw new Error("invalid Bluetooth name response");
+    return settings;
+  }
+
+  async function loadBtName() {
+    if (btNameBusy || btNameLoading) return;
+    btNameLoading = true;
+    try {
+      renderBtName(await readBtName());
+    } catch (_) {
+      btNameCard.hidden = false;
+      btNameInput.disabled = btNameSave.disabled = btNameReset.disabled = true;
+      btNameInput.value = "";
+      btNameStatus.textContent = "Nie udało się odczytać nazwy modułu VoxOneBT.";
+    } finally {
+      btNameLoading = false;
+    }
+  }
+
+  async function saveBtName(reset) {
+    if (btNameBusy) return;
+    const name = btNameInput.value;
+    const bytes = new TextEncoder().encode(name).length;
+    if (!reset && (!name || bytes > 32 || /^ | $/u.test(name) ||
+        /[\u0000-\u001f\u007f]/u.test(name))) {
+      btNameStatus.textContent = "Podaj nazwę 1–32 bajtów UTF-8 bez znaków sterujących i spacji na końcach.";
+      return;
+    }
+    btNameBusy = true;
+    btNameInput.disabled = btNameSave.disabled = btNameReset.disabled = true;
+    btNameStatus.textContent = "Wysyłanie do modułu VoxOneBT…";
+    try {
+      const body = new URLSearchParams(reset ? {reset: "1"} : {name});
+      const response = await fetch("/api/bt/name", {
+        method: "POST",
+        headers: {"Content-Type": "application/x-www-form-urlencoded;charset=UTF-8"},
+        body
+      });
+      if (!response.ok) {
+        const failure = await response.json().catch(() => ({}));
+        throw new Error(failure.error === "bt_peer_connected"
+          ? "Rozłącz telefon z VoxOneBT przed zmianą nazwy."
+          : response.status === 409
+            ? "Moduł jest offline, aktualizowany lub nie obsługuje tej funkcji."
+            : "Nie udało się wysłać nazwy.");
+      }
+      btNameStatus.textContent = "Moduł zapisuje nazwę i uruchamia Bluetooth ponownie. Czekam na potwierdzenie…";
+      const deadline = Date.now() + 50000;
+      while (Date.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 1000));
+        const settings = await readBtName();
+        if (settings.phase === "failed") throw new Error("Moduł nie potwierdził nazwy.");
+        if (settings.phase === "applied" && settings.online) {
+          btNameBusy = false;
+          renderBtName(settings);
+          return;
+        }
+      }
+      throw new Error("Upłynął czas oczekiwania na potwierdzenie z modułu.");
+    } catch (error) {
+      btNameStatus.textContent = error.message || "Nie potwierdzono nazwy modułu.";
+    } finally {
+      btNameBusy = false;
+      btNameInput.disabled = btNameSave.disabled = btNameReset.disabled = false;
+      setTimeout(loadBtName, 4000);
+    }
+  }
+
   async function loadTftTheme() {
     if (tftThemeLoading || tftThemeSaving) return;
     tftThemeLoading = true;
@@ -1979,7 +2223,7 @@ window.VoxOneRestartWaiter = Object.freeze({
       if (!response.ok) throw new Error("HTTP " + response.status);
       const settings = await response.json();
       if (typeof settings.supported !== "boolean" ||
-          !["default", "yamaha"].includes(settings.theme))
+          !["default", "spectrum"].includes(settings.theme))
         throw new Error("invalid TFT theme response");
       state.canTftTheme = settings.supported;
       state.tftTheme = settings.theme;
@@ -2022,7 +2266,7 @@ window.VoxOneRestartWaiter = Object.freeze({
     event.preventDefault();
     const theme = tftThemeSelect.value;
     if (tftThemeSaving || !state.canTftTheme ||
-        !["default", "yamaha"].includes(theme)) return;
+        !["default", "spectrum"].includes(theme)) return;
     tftThemeSaving = true;
     tftThemeStatus.textContent = "Zapisywanie…";
     renderTftTheme();
@@ -2055,13 +2299,22 @@ window.VoxOneRestartWaiter = Object.freeze({
       const response = await fetch("/api/power", {cache: "no-store"});
       if (!response.ok) throw new Error("HTTP " + response.status);
       const settings = await response.json();
-      if (!["soft_standby", "hard_power", "mute_only"].includes(settings.mode))
+      const knownModes = ["soft_standby", "hard_power", "mute_only"];
+      const modes = settings.availableModes;
+      if (!Array.isArray(modes) ||
+          !modes.every((mode) => knownModes.includes(mode)) ||
+          !modes.includes(settings.mode))
         throw new Error("invalid power settings response");
+      // Only modes with an implemented control path may be selected.
+      for (const option of powerModeSelect.options)
+        option.hidden = option.disabled = !modes.includes(option.value);
+      state.powerModes = modes;
       state.powerMode = settings.mode;
       powerModeSelect.value = settings.mode;
       powerModeStatus.textContent = "";
     } catch (_) {
       state.powerMode = null;
+      state.powerModes = [];
       powerModeStatus.dataset.kind = "error";
       powerModeStatus.textContent = "Nie udało się odczytać trybu zasilania.";
     } finally {
@@ -2073,8 +2326,7 @@ window.VoxOneRestartWaiter = Object.freeze({
   async function savePowerMode(event) {
     event.preventDefault();
     const mode = powerModeSelect.value;
-    if (powerModeSaving ||
-        !["soft_standby", "hard_power", "mute_only"].includes(mode)) return;
+    if (powerModeSaving || !state.powerModes.includes(mode)) return;
     powerModeSaving = true;
     powerModeStatus.textContent = "Zapisywanie…";
     renderPowerMode();
@@ -2354,7 +2606,7 @@ window.VoxOneRestartWaiter = Object.freeze({
     startupModeSelect.disabled = !connected || state.startupMode === null;
     startupFixedSlider.disabled = !connected || state.startupMode !== 1 || state.startupFixedVolume === null;
     lineOutEnabledToggle.disabled = !connected || state.lineOutEnabled === null;
-    lineOutVolumeSlider.disabled = !connected || state.lineOutEnabled !== true || state.lineOutVolume === null;
+    lineOutVolumeSlider.disabled = true;
     brightnessSlider.disabled = !connected || !state.canBrightness || state.brightness === null;
     for (const [key, control] of Object.entries(audioControls)) {
       control.slider.disabled = !connected || state[key] === null;
@@ -2383,11 +2635,18 @@ window.VoxOneRestartWaiter = Object.freeze({
   function renderMetadata() {
     const status = state.webStatus;
     const bt = status?.source === "BT";
-    const connected = !bt || status.btConnected;
     document.getElementById("bt-disconnected").hidden = !bt || status.btConnected;
-    text("status-artist", connected && status?.artist ? status.artist : "—");
-    text("status-track", connected && (status?.title || status?.metadata) ?
-      (status.title || status.metadata) : "—");
+    if (bt) {
+      text("status-artist", status?.artist || "");
+      text("status-track", status?.btConnected ? (status.title || "") : "");
+      return;
+    }
+    text("status-artist", status?.artist || "—");
+    const selectedOnly = (status?.activeSource === "dlna" ||
+      status?.activeSource === "local") &&
+      status?.transport !== "playing" && status?.selectedFile;
+    text("status-track-label", selectedOnly ? "WYBRANY PLIK" : "UTWÓR");
+    text("status-track", selectedOnly || status?.title || status?.metadata || "—");
   }
 
   function renderStream() {
@@ -2412,7 +2671,7 @@ window.VoxOneRestartWaiter = Object.freeze({
   function renderSourceSelector() {
     const status = state.webStatus;
     const sources = Array.isArray(status?.availableSources) ? status.availableSources : [];
-    const knownSources = ["radio", "bt", "ha", "dlna", "aux", "local"];
+    const knownSources = ["radio", "bt", "ha", "dlna", "local"];
     const sourceLabel = source => source === "radio" ? "WEB (RADIO)" :
       source === "ha" ? "HOME ASSISTANT" :
       source === "local" ? "SD / LOCAL" : source.toUpperCase();
@@ -2494,7 +2753,7 @@ window.VoxOneRestartWaiter = Object.freeze({
   function renderVolumeSettings() {
     const lineOutEnabled = volumeSettingEditing.lineOutEnabled ?? state.lineOutEnabled;
     if (lineOutEnabled !== null) lineOutEnabledToggle.checked = lineOutEnabled;
-    lineOutVolumeControl.hidden = lineOutEnabled !== true;
+    lineOutVolumeControl.hidden = true;
     const maxShown = state.maximumVolume;
     const lineOutMaximum = Number.isInteger(maxShown) ? maxShown : 100;
     lineOutVolumeSlider.max = String(lineOutMaximum);
@@ -2546,11 +2805,15 @@ window.VoxOneRestartWaiter = Object.freeze({
     autoReturnControl.hidden = !state.canFlip;
     stationListTimeoutInput.disabled = state.connection !== "connected" ||
       !state.canFlip || state.stationListTimeout === null;
+    menuTimeoutInput.disabled = state.connection !== "connected" ||
+      !state.canFlip || state.menuTimeout === null;
     btTimeoutControl.hidden = !state.canBtTransport;
     btTransportTimeoutInput.disabled = state.connection !== "connected" ||
       !state.canBtTransport || state.btTransportTimeout === null;
     if (document.activeElement !== stationListTimeoutInput && state.stationListTimeout !== null)
       stationListTimeoutInput.value = String(state.stationListTimeout);
+    if (document.activeElement !== menuTimeoutInput && state.menuTimeout !== null)
+      menuTimeoutInput.value = String(state.menuTimeout);
     if (document.activeElement !== btTransportTimeoutInput && state.btTransportTimeout !== null)
       btTransportTimeoutInput.value = String(state.btTransportTimeout);
     scrollSettingsForm.hidden = !state.canScrollSettings;
@@ -3108,13 +3371,14 @@ window.VoxOneRestartWaiter = Object.freeze({
   }
   function resetRuntime() {
     const previousCurrent = state.current;
-    for (const key of ["source", "station", "metadata", "codec", "bitrate", "rssi", "volume", "volume100", "muted", "maximumVolume", "startupMode", "startupFixedVolume", "lineOutEnabled", "lineOutVolume", "brightness", "stationListTimeout", "btTransportTimeout", "bass", "middle", "treble", "balance", "playing", "current", "ip", "haDiscoveryEnabled"]) {
+    for (const key of ["source", "station", "metadata", "codec", "bitrate", "rssi", "volume", "volume100", "muted", "maximumVolume", "startupMode", "startupFixedVolume", "lineOutEnabled", "lineOutVolume", "brightness", "stationListTimeout", "btTransportTimeout", "menuTimeout", "bass", "middle", "treble", "balance", "playing", "current", "ip", "haDiscoveryEnabled"]) {
       state[key] = null;
     }
     state.webStatus = null;
     state.systemInfo = null;
     state.networkInfo = null;
     state.powerMode = null;
+    state.powerModes = [];
     state.encoderUiReversed = null;
     encoderUiReversedPending = null;
     clearTimeout(encoderUiReversedTimer);
@@ -3123,6 +3387,8 @@ window.VoxOneRestartWaiter = Object.freeze({
     renderEncoderUiMode();
     renderNetworkInfo();
     state.canBrightness = false;
+    state.canTftTheme = false;
+    state.tftTheme = null;
     state.canBtTransport = false;
     state.flip = null;
     state.canFlip = false;
@@ -3345,10 +3611,10 @@ window.VoxOneRestartWaiter = Object.freeze({
       return;
     }
     const status = message.webStatus;
-    if (status && ["WEB", "BT", "HA", "DLNA", "AUX", "SD"].includes(status.source) &&
+    if (status && ["WEB", "BT", "HA", "DLNA", "SD"].includes(status.source) &&
         ["name", "metadata", "artist", "title", "codec", "playback", "activeSource", "transport"]
           .every(key => typeof status[key] === "string") &&
-        ["radio", "bt", "ha", "dlna", "aux", "local"].includes(status.activeSource) &&
+        ["radio", "bt", "ha", "dlna", "local"].includes(status.activeSource) &&
         ["playing", "paused", "stopped", "unavailable"].includes(status.transport) &&
         Number.isInteger(status.bitrate) && Number.isInteger(status.sampleRate) &&
         typeof status.btConnected === "boolean" &&
@@ -3435,6 +3701,8 @@ window.VoxOneRestartWaiter = Object.freeze({
       state.canBtTransport = message.canBtTransport === 1;
     if (Number.isInteger(message.stationListTimeout) && message.stationListTimeout >= 0 && message.stationListTimeout <= 120)
       state.stationListTimeout = message.stationListTimeout;
+    if (Number.isInteger(message.menuTimeout) && message.menuTimeout >= 0 && message.menuTimeout <= 120)
+      state.menuTimeout = message.menuTimeout;
     if (Number.isInteger(message.btTransportTimeout) && message.btTransportTimeout >= 0 && message.btTransportTimeout <= 120)
       state.btTransportTimeout = message.btTransportTimeout;
     if (Number.isInteger(message.br) && message.br >= 0 && message.br <= 100) {
@@ -3483,6 +3751,7 @@ window.VoxOneRestartWaiter = Object.freeze({
         message.canVu === 0 || message.canVu === 1 ||
         message.vu === 0 || message.vu === 1 ||
         Number.isInteger(message.stationListTimeout) ||
+        Number.isInteger(message.menuTimeout) ||
         Number.isInteger(message.btTransportTimeout) ||
         message.canBtTransport === 0 || message.canBtTransport === 1 ||
         scrollSnapshotValid) renderDisplaySettings();
@@ -3511,6 +3780,7 @@ window.VoxOneRestartWaiter = Object.freeze({
       extraSyncTimer = setTimeout(requestExtraSync, 1500);
       scheduleSystemInfoRefresh();
       if (location.hash.slice(1) === "system") loadPowerMode();
+      if (location.hash.slice(1) === "settings") loadTftTheme();
     };
     ws.onmessage = event => {
       if (socket === ws) receive(event.data);
@@ -3827,6 +4097,14 @@ window.VoxOneRestartWaiter = Object.freeze({
 
   haSettingsForm.addEventListener("submit", saveHaSettings);
   haNameInput.addEventListener("input", () => setHaNameFeedback(""));
+  btNameForm.addEventListener("submit", event => {
+    event.preventDefault();
+    saveBtName(false);
+  });
+  btNameReset.addEventListener("click", () => saveBtName(true));
+  setInterval(() => {
+    if (location.hash === "#settings") loadBtName();
+  }, 5000);
   tftThemeForm.addEventListener("submit", saveTftTheme);
   tftThemeSelect.addEventListener("change", renderTftTheme);
   powerModeForm.addEventListener("submit", savePowerMode);
@@ -3903,6 +4181,8 @@ window.VoxOneRestartWaiter = Object.freeze({
 
   stationListTimeoutInput.addEventListener("change", () =>
     saveIdleTimeout(stationListTimeoutInput, "stationListTimeout", "stationlisttimeout"));
+  menuTimeoutInput.addEventListener("change", () =>
+    saveIdleTimeout(menuTimeoutInput, "menuTimeout", "menutimeout"));
   btTransportTimeoutInput.addEventListener("change", () =>
     saveIdleTimeout(btTransportTimeoutInput, "btTransportTimeout", "bttransporttimeout"));
 
@@ -3987,23 +4267,6 @@ window.VoxOneRestartWaiter = Object.freeze({
                       lineOutEnabledToggle.checked ? 1 : 0);
   });
 
-  lineOutVolumeSlider.addEventListener("input", () => {
-    if (lineOutVolumeSlider.disabled) return;
-    volumeSettingDragging.lineOutVolume = true;
-    lineOutVolumeValue.textContent = lineOutVolumeSlider.value + "%";
-  });
-  lineOutVolumeSlider.addEventListener("change", () => {
-    if (lineOutVolumeSlider.disabled) return;
-    const value = Number(lineOutVolumeSlider.value);
-    volumeSettingDragging.lineOutVolume = false;
-    const maximum = state.maximumVolume ?? 100;
-    if (!Number.isInteger(value) || value < 0 || value > maximum) {
-      renderVolumeSettings();
-      return;
-    }
-    sendVolumeSetting("lineOutVolume", "lineoutvolume", value);
-  });
-
   startupFixedSlider.addEventListener("input", () => {
     if (startupFixedSlider.disabled) return;
     volumeSettingDragging.startupFixedVolume = true;
@@ -4085,6 +4348,12 @@ window.VoxOneRestartWaiter = Object.freeze({
   }
 
   dlnaItemsElement.addEventListener("click", event => {
+    const pageButton = event.target.closest("button[data-dlna-page]");
+    if (pageButton && !pageButton.disabled) {
+      browseDlna(dlnaPathStack[dlnaPathStack.length - 1].id, null,
+        Number(pageButton.dataset.dlnaPage));
+      return;
+    }
     const button = event.target.closest("button[data-dlna-index]");
     if (!button || button.disabled) return;
     const item = dlnaItems[Number(button.dataset.dlnaIndex)];
@@ -4104,8 +4373,16 @@ window.VoxOneRestartWaiter = Object.freeze({
   });
   dlnaDiscover.addEventListener("click", discoverDlnaServers);
   dlnaServerSelect.addEventListener("change", selectDlnaServer);
+  dlnaMode.addEventListener("change", () =>
+    saveFolderMode("dlna", dlnaMode, dlnaStatus));
 
   sdItemsElement.addEventListener("click", event => {
+    const pageButton = event.target.closest("button[data-sd-page]");
+    if (pageButton && !pageButton.disabled) {
+      browseSd(sdPathStack[sdPathStack.length - 1].id, null,
+        Number(pageButton.dataset.sdPage));
+      return;
+    }
     const button = event.target.closest("button[data-sd-index]");
     if (!button || button.disabled) return;
     const item = sdItems[Number(button.dataset.sdIndex)];
@@ -4130,6 +4407,8 @@ window.VoxOneRestartWaiter = Object.freeze({
     sdUnavailable = false;
     loadSdCard();
   });
+  sdMode.addEventListener("change", () =>
+    saveFolderMode("sd", sdMode, sdStatus));
 
   window.addEventListener("hashchange", showTab);
   window.addEventListener("pageshow", event => {

@@ -66,10 +66,20 @@ struct BrowseItem {
 struct BrowseListing {
   BrowseItem items[kMaxBrowseItems];
   size_t count = 0;
+  uint32_t startingIndex = 0;
+  uint32_t requestedCount = kMaxBrowseItems;
   uint32_t numberReturned = 0;
   uint32_t totalMatches = 0;
+  bool hasCounts = false;
   bool truncated = false;
+  bool complete = false;
 };
+
+// Validate the server's reported page before using it as a catalogue window.
+// A short nonterminal page or an empty page before TotalMatches is not a
+// complete listing and must never drive an automatic playback transition.
+bool validateBrowsePage(BrowseListing& listing, uint32_t startingIndex,
+                        uint32_t requestedCount);
 
 namespace detail {
 
@@ -173,6 +183,8 @@ class BrowseResponseParser : private detail::XmlCallbacks {
   DidlCapture didlCapture_ = DidlCapture::None;
   bool inItem_ = false;
   bool sawResult_ = false;
+  bool sawNumberReturned_ = false;
+  bool sawTotalMatches_ = false;
   bool resourceProtocolSeen_ = false;
   bool resourceHttpGet_ = false;
   uint8_t bestResourceScore_ = 0;
@@ -188,15 +200,23 @@ bool validObjectId(const char* value);
 
 #ifdef ARDUINO
 enum class StartResult : uint8_t { Started, Busy, Offline, NoMemory };
-enum class SelectResult : uint8_t { Selected, Invalid, NotFound, NoMemory };
+enum class SelectResult : uint8_t { Selected, Invalid, NotFound, NoMemory, StorageError };
 bool init();
 StartResult startServerDiscovery(uint32_t& job);
 bool pollServerDiscovery(uint32_t job, int& status, String& body, bool& ready);
 SelectResult selectServer(int index, const char* ip, String& body);
-StartResult startBrowse(const char* parent, uint32_t& job);
+StartResult startBrowse(const char* parent, uint32_t& job,
+                        uint32_t startingIndex = 0,
+                        uint32_t requestedCount = kMaxBrowseItems,
+                        bool internal = false);
 bool pollBrowse(uint32_t job, int& status, String& body, bool& ready);
 bool pollBrowseItems(uint32_t job, int& status, bool& ready, size_t& count);
+bool browseItemsComplete(uint32_t job);
+bool browsePageInfo(uint32_t job, uint32_t& startingIndex,
+                    uint32_t& numberReturned, uint32_t& totalMatches);
 bool copyBrowseItem(uint32_t job, size_t index, BrowseItem& item);
+bool findBrowseItemByUrl(const char* url, uint32_t& job, size_t& index,
+                         BrowseItem& item);
 #endif
 
 }  // namespace dlna

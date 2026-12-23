@@ -7,7 +7,9 @@
 #include "sd_menu_controller.h"
 #include "network.h"
 #include "player.h"
+#include "power_manager.h"
 #include "source_manager.h"
+#include "station_selection_view.h"
 #include "source_menu_controller.h"
 #include "ui_menu.h"
 #include "ui_state.h"
@@ -19,7 +21,8 @@ namespace {
 
 constexpr char kUiInputTag[] = "UiInput";
 
-bool dispatchMenuInput(UiInputEvent event, int8_t steps) {
+bool dispatchMenuInput(UiInputEvent event, int8_t steps,
+                       UiInputControl control) {
   if (!uiMenu.visible()) return false;
 
   using voxone::ui_menu::MenuAction;
@@ -42,16 +45,23 @@ bool dispatchMenuInput(UiInputEvent event, int8_t steps) {
     if (voxone::dlna_menu::back()) return true;
     if (voxone::sd_menu::back()) return true;
     const auto menuId = uiMenu.menuId();
-    if (menuId == voxone::ui_menu::MenuId::SOURCE ||
+    if (menuId == voxone::ui_menu::MenuId::SAVE_CONFIRM)
+      action = uiMenu.handle(MenuCommand::BACK);
+    else if (menuId == voxone::ui_menu::MenuId::SOURCE ||
         menuId == voxone::ui_menu::MenuId::DLNA ||
         menuId == voxone::ui_menu::MenuId::SD ||
         menuId == voxone::ui_menu::MenuId::MAIN)
       action = uiMenu.handle(MenuCommand::CLOSE);
     else
       action = uiMenu.handle(MenuCommand::BACK);
-  } else if (event == UiInputEvent::Long ||
-             event == UiInputEvent::VeryLong) {
-    action = uiMenu.handle(MenuCommand::CLOSE);
+  } else if ((event == UiInputEvent::Long ||
+              event == UiInputEvent::VeryLong)) {
+    const auto menuId = uiMenu.menuId();
+    if (menuLongCloses(
+            control, menuId == voxone::ui_menu::MenuId::SOURCE ||
+                         menuId == voxone::ui_menu::MenuId::DLNA ||
+                         menuId == voxone::ui_menu::MenuId::SD))
+      action = uiMenu.handle(MenuCommand::CLOSE);
   }
 
   if (action == MenuAction::SELECTED) {
@@ -109,10 +119,10 @@ UiInputContext currentUiInputContext() {
 #endif
   const auto runtime = config.runtimeSnapshot();
   return {uiState.mode(), network.status == CONNECTED,
-          capabilities.hasLocalDisplay(), capabilities.supportsVoxOneBt,
+          capabilities.hasLocalDisplay() && display.active(),
+          capabilities.supportsVoxOneBt,
           bluetoothSelected, bluetoothConnected,
-          capabilities.supportsBtTransportUi &&
-              display.supportsBluetoothTransportView(),
+          display.supportsBluetoothTransportView(),
           sourceManagerActiveSource(),
           runtime.encoderUiReversed, runtime.lineOutEnabled};
 }
@@ -168,25 +178,13 @@ void navigateCurrentSource(SourceId source, bool next) {
     return;
   }
   if (source == SourceId::Dlna) {
-    if (uiMenu.open(voxone::ui_menu::MenuId::DLNA)) {
-      config.beginMenuTransaction();
-      voxone::dlna_menu::entered();
-      if (!transitionUiMode(MENU)) {
-        config.discardMenuTransaction();
-        uiMenu.close();
-      }
-    }
+    if (next) player.next();
+    else player.prev();
     return;
   }
   if (source == SourceId::Local) {
-    if (uiMenu.open(voxone::ui_menu::MenuId::SD)) {
-      config.beginMenuTransaction();
-      voxone::sd_menu::entered();
-      if (!transitionUiMode(MENU)) {
-        config.discardMenuTransaction();
-        uiMenu.close();
-      }
-    }
+    if (next) player.next();
+    else player.prev();
     return;
   }
   if (source != SourceId::Web) return;
@@ -196,12 +194,44 @@ void navigateCurrentSource(SourceId source, bool next) {
 
 }  // namespace
 
+void dispatchPowerInput(UiInputEvent event) {
+  const PowerInputAction action = resolvePowerInput(
+      event, uiState.mode(), powerManager.standby(), uiMenu.visible(),
+      voxone::hardware::hardwareCapabilities().hasLocalDisplay() &&
+          display.active());
+  switch (action) {
+    case PowerInputAction::Wake:
+      powerManager.wakeup();
+      break;
+    case PowerInputAction::Home:
+      if (uiMenu.visible() && uiMenu.settingsDirty())
+        dispatchUiInput(UiInputEvent::Long, 1, UiInputControl::PowerButton);
+      else
+        returnUiHome();
+      break;
+    case PowerInputAction::ToggleMute:
+      player.toggleMute();
+      break;
+    case PowerInputAction::OpenMenu:
+      dispatchUiInput(UiInputEvent::Double, 1, UiInputControl::PowerButton);
+      break;
+    case PowerInputAction::Shutdown:
+      powerManager.beginShutdown();
+      break;
+    case PowerInputAction::ContextLong:
+      dispatchUiInput(UiInputEvent::Long, 1, UiInputControl::PowerButton);
+      break;
+    case PowerInputAction::None:
+      break;
+  }
+}
+
 void dispatchUiInput(UiInputEvent event, int8_t steps,
                      UiInputControl control) {
   // Any physical interaction extends the lifetime of the currently visible
   // menu/carousel. Modes without an armed return timer ignore this call.
   resetUiReturnTimeout();
-  if (dispatchMenuInput(event, steps)) return;
+  if (dispatchMenuInput(event, steps, control)) return;
   const UiInputDecision decision =
       resolveUiInput(currentUiInputContext(), event, control);
   if (decision.cancelNumberEntry) {
@@ -225,8 +255,25 @@ void dispatchUiInput(UiInputEvent event, int8_t steps,
       // a fresh length snapshot before committing the selected station.
       normalizeUiStationSelection();
       const uint16_t selected = uiState.selectedStation();
+      const uint16_t current = config.lastStation();
+      const StationCommitAction commit = stationCommitAction(
+          selected, current, sourceManagerActiveSource() == SourceId::Web,
+          sourceManagerRadioPlayIntent());
+      if (commit == StationCommitAction::SelectOnly) {
+        config.setStation(config.stationByNum(selected));
+        config.setLastStation(selected);
+        config.setTitle("");
+      }
       transitionUiMode(PLAYER);
-      if (selected != 0) player.sendCommand({PR_PLAY, selected});
+      switch (commit) {
+        case StationCommitAction::Play:
+          player.sendCommand({PR_PLAY, selected});
+          break;
+        case StationCommitAction::SelectOnly:
+          break;
+        case StationCommitAction::CloseOnly:
+          break;
+      }
       break;
     }
     case UiInputAction::TogglePlayback:

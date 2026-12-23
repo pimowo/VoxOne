@@ -29,7 +29,13 @@ class Widget{
     void setAlign(WidgetAlign align){
       _config.align = align;
     }
-    void setActive(bool act, bool clr=false) { _active = act && _available; if(_active && !_locked) _draw(); if(clr && !_locked && _available) _clear(); }
+    void setActive(bool act, bool clr=false) {
+      const bool wasActive = _active;
+      _active = act && _available;
+      if (wasActive && !_active) onDeactivated();
+      if(_active && !_locked) _draw();
+      if(clr && !_locked && _available) _clear();
+    }
     void lock(bool lck=true) { _locked = lck; if(_locked) _reset(); if(_locked && _active) _clear();  }
     void unlock() { _locked = false; }
     bool locked() { return _locked; }
@@ -62,6 +68,7 @@ class Widget{
     virtual void _draw() {}
     virtual void _clear() {}
     virtual void _reset() {}
+    virtual void onDeactivated() {}
     void markUnavailable() { _available = false; _active = false; }
     bool available() const { return _available; }
 };
@@ -125,10 +132,6 @@ class ScrollWidget: public TextWidget {
       _changeRow = row;
       _changeObserver = observer;
     }
-#if VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7789_284X76
-    void setSt7789ScrollSlot(uint8_t slot);
-    static void nextSt7789ScrollFrame();
-#endif
   private:
     char *_sep = nullptr;
     char *_window = nullptr;
@@ -151,10 +154,6 @@ class ScrollWidget: public TextWidget {
     void* _changeContext = nullptr;
     uint8_t _changeRow = 0;
     void (*_changeObserver)(void*, uint8_t) = nullptr;
-#if VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7789_284X76
-    bool _st7789IndependentScroll = false;
-    uint8_t _st7789ScrollSlot = 0;
-#endif
   private:
     void _setTextParams();
     void _calcX(uint8_t pixels);

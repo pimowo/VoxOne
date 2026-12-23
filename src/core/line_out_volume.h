@@ -10,17 +10,21 @@ namespace line_out {
 
 inline uint8_t effectiveRawVolume(
     const config_runtime::Snapshot& runtime) {
+  if (!startupVolumeValuesValid(runtime.startupMode,
+                                runtime.lastUserVolume,
+                                runtime.startupFixedVolume)) return 0;
   return runtime.lineOutEnabled
-             ? volumeUserToRaw(clampToMaximum(runtime.lineOutVolume,
-                                              runtime.maximumVolume),
-                               runtime.maximumVolume)
+             ? volumeUserToRaw(runtime.maximumVolume)
              : runtime.volume;
 }
 
 inline uint8_t effectiveUserVolume(
     const config_runtime::Snapshot& runtime) {
+  if (!startupVolumeValuesValid(runtime.startupMode,
+                                runtime.lastUserVolume,
+                                runtime.startupFixedVolume)) return 0;
   return runtime.lineOutEnabled
-             ? clampToMaximum(runtime.lineOutVolume, runtime.maximumVolume)
+             ? runtime.maximumVolume
              : runtime.userVolume;
 }
 

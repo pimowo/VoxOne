@@ -78,10 +78,12 @@ int main() {
   assert(sources.active() == ActiveSource::Bluetooth);
   sources.select(ActiveSource::Radio, bt);
 
-  // A phone connection selects BT; transport long press is available.
+  // A phone connection leaves RADIO selected; manual BT enables transport.
   bt.connected = true;
   bt.playback = BtPlayback::Playing;
   sources.observe(bt);
+  assert(sources.active() == ActiveSource::Radio);
+  sources.select(ActiveSource::Bluetooth, bt);
   assert(sources.active() == ActiveSource::Bluetooth);
   assert(longPress(PLAYER, sources) == BT_TRANSPORT);
   assert(!opensSourceSelector(BT_TRANSPORT, sources));
@@ -157,20 +159,20 @@ int main() {
 
   bt.connected = false;
   const SourceUpdate disconnected = sources.observe(bt);
-  assert(disconnected.reason == SourceChangeReason::BtDisconnect);
-  assert(sources.active() == ActiveSource::Radio);
+  assert(disconnected.btDisconnected && !disconnected.activeChanged);
+  assert(sources.active() == ActiveSource::Bluetooth);
   assert(resolveUiInput(context(BT_TRANSPORT, sources), UiInputEvent::Left,
                         UiInputControl::EncoderGesture).action ==
          UiInputAction::None);
   assert(resolveUiInput(context(BT_TRANSPORT, sources), UiInputEvent::Long).action ==
          UiInputAction::ShowPlayer);
-  sources.cycle(bt);  // Manually select BT while the phone is disconnected.
+  sources.select(ActiveSource::Bluetooth, bt);  // Already selected.
   assert(sources.active() == ActiveSource::Bluetooth);
   click(PLAYER, sources, calls);
   assert(calls.radioToggle == 1 && calls.btPause == 1 && calls.btPlay == 3);
 
   bt.runtimeAvailable = false;
   const SourceUpdate offline = sources.observe(bt);
-  assert(offline.reason == SourceChangeReason::BtOffline);
-  assert(sources.active() == ActiveSource::Radio);
+  assert(!offline.activeChanged);
+  assert(sources.active() == ActiveSource::Bluetooth);
 }

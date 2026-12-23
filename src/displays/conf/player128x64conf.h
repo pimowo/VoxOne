@@ -57,7 +57,7 @@ constexpr WidgetConfig counter = {0, 56, 1, WA_CENTER};
 namespace btTransport128x64 {
 constexpr WidgetConfig header = {0, 0, 1, WA_CENTER};
 constexpr ScrollConfig artist = {{0, 10, 1, WA_LEFT}, 140, 128, 1200, 2, 35};
-constexpr ScrollConfig title = {{0, 20, 1, WA_LEFT}, 140, 128, 1200, 2, 35};
+constexpr ScrollConfig title = {{0, 20, 2, WA_CENTER}, 140, 128, 1200, 2, 35};
 constexpr WidgetConfig previous = {2, 36, 2, WA_LEFT};
 constexpr WidgetConfig playback = {0, 40, 1, WA_CENTER};
 constexpr WidgetConfig next = {2, 36, 2, WA_RIGHT};

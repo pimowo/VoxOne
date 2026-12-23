@@ -2,6 +2,13 @@
 
 #include <SPIFFS.h>
 #include <nvs.h>
+#include <Arduino.h>
+#include <HardwareSerial.h>
+#include <esp_system.h>
+
+#include "options.h"
+#include "bt_bond_clear_protocol.h"
+#include "../hardware/hardware_descriptor.h"
 
 namespace voxone { namespace factory_reset { namespace {
 
@@ -96,6 +103,35 @@ DeviceBackend backend;
 Result performDeviceFactoryReset() {
   if (!SPIFFS.begin(false)) return Result::FileEraseFailed;
   return perform(backend);
+}
+
+bool clearDeviceBluetoothBonds() {
+#if VOXONE_HAS_BT && VOXONE_PIN_MAP_COMPLETE
+  const auto& pins = hardware::currentHardware().btUart;
+  if (!hardware::hasPin(pins.rx) || !hardware::hasPin(pins.tx)) return false;
+  class SerialTransport : public bt_bond_clear::Transport {
+   public:
+    explicit SerialTransport(HardwareSerial& serial) : serial_(serial) {}
+    void send(const char* line) override { serial_.println(line); }
+    int read() override { return serial_.available() > 0 ? serial_.read() : -1; }
+    uint32_t nowMs() override { return millis(); }
+    void idle() override { delay(1); }
+   private:
+    HardwareSerial& serial_;
+  };
+  HardwareSerial serial(1);
+  serial.setRxBufferSize(512);
+  serial.begin(921600, SERIAL_8N1, pins.rx, pins.tx);
+  if (!serial) return false;
+  SerialTransport transport(serial);
+  const auto result = bt_bond_clear::run(transport, esp_random() | 1U, 5000U);
+  serial.end();
+  Serial.printf("##[RESET]# VoxOneBT bond clear result=%u\n",
+                static_cast<unsigned>(result));
+  return result == bt_bond_clear::Result::Confirmed;
+#else
+  return true;
+#endif
 }
 
 bool consumeDeviceFactoryFirstBootBypass() { return consumeFirstBootBypass(backend); }

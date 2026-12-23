@@ -1,5 +1,9 @@
 # VoxOne — Wizja produktu
 
+Wizja opisuje cele, a nie aktualne capability ani wyniki HIL. Obecna
+architektura: [ARCHITECTURE.md](ARCHITECTURE.md); otwarte prace są tylko w
+[TODO.md](TODO.md).
+
 VoxOne ma być modułowym centrum audio łączącym radio internetowe, źródła
 lokalne i automatykę domową w jednym spójnym urządzeniu. Ten dokument opisuje
 kierunek produktu i docelowe doświadczenie użytkownika. Kanoniczna lista
@@ -42,9 +46,6 @@ ustawienia audio VoxOne.
 
 ### Rozszerzenia sprzętowe
 
-- **PCM1808 / AUX:** posiadany moduł wejścia analogowego pozwalający używać
-  VoxOne z gramofonem wyposażonym w przedwzmacniacz, odtwarzaczem CD lub innym
-  źródłem liniowym.
 - **W5500 / Ethernet:** dedykowany kontroler sieci przewodowej na magistrali
   SPI3 profilu L0, szczególnie przydatny przy odtwarzaniu bezstratnym i pracy
   multiroom.
@@ -85,7 +86,6 @@ stanu odtwarzania i powrotu do poprzedniego źródła.
 | Bluetooth | Odtwarzanie bezpośrednio z telefonu lub komputera. |
 | Home Assistant | `SOURCE_HA`: media i komunikaty z metadanymi title/artist oraz sterowanie z automatyzacji domu. |
 | DLNA | Przeglądanie i odtwarzanie biblioteki z NAS lub serwera `minidlna`. |
-| AUX | Sygnał analogowy doprowadzony przez PCM1808. |
 | Local Files | Biblioteka plików na lokalnej karcie microSD. |
 
 Klient DLNA ma docelowo obsługiwać do trzech serwerów równocześnie. Serwery są

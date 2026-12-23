@@ -16,7 +16,8 @@ class BtAudioInput {
  public:
   void begin();
   void loop(const BtLinkState& link, bool bluetoothSelected,
-            uint32_t radioRate, uint32_t nowMs);
+            uint32_t radioRate, uint32_t nowMs,
+            bool localMediaActive = false);
   bool radioOutputReady() const { return radioReady_.load(); }
   bool bluetoothOutputActive() const { return routeEnabled_.load(); }
   bool blockForUpdate();
@@ -40,10 +41,11 @@ class BtAudioInput {
 
   static void readTask(void* context);
   void readContinuously();
+  bool installRx();
   bool start(uint32_t rate, uint32_t nowMs);
   bool stop();
   void route(bool bluetoothSelected, bool physicalStreamStarted,
-             uint32_t radioRate);
+             uint32_t radioRate, bool localMediaActive);
   bool physicalStreamStarted(uint32_t nowMs) const;
   void clearPhysicalStream();
   void recordRetryFailure(uint32_t nowMs);
@@ -53,7 +55,7 @@ class BtAudioInput {
   bool routeErrorReported_ = false;
   bool retryLimitReported_ = false;
   bool taskExitPending_ = false;
-  uint32_t sampleRate_ = 0;
+  std::atomic<uint32_t> sampleRate_{0};
   uint32_t lastReportMs_ = 0;
   uint64_t lastReportBytes_ = 0;
   uint64_t lastReportTxBytes_ = 0;
@@ -63,6 +65,7 @@ class BtAudioInput {
   std::atomic<bool> radioReady_{true};
   std::atomic<bool> stopRequested_{false};
   std::atomic<bool> taskRunning_{false};
+  std::atomic<bool> driverInstalled_{false};
   std::atomic<int> readError_{0};
   std::atomic<bool> pcmSeen_{false};
   std::atomic<uint32_t> lastPcmMs_{0};

@@ -4,12 +4,14 @@
 #include "options.h"
 #include "commandhandler.h"
 #include "player.h"
+#include "folder_playback_runtime.h"
 #include "display.h"
 #include "netserver.h"
 #include "config.h"
 #include "serialcli.h"
 #include "ui_timeout_config.h"
 #include "source_manager.h"
+#include "power_manager.h"
 #include "web_transport.h"
 #include "update_progress.h"
 #include "ui_state.h"
@@ -42,11 +44,26 @@ bool CommandHandler::exec(const char *command, const char *value, uint32_t cid,
       !strEquals(command, "getwebstatus") &&
       !strEquals(command, "getrssi") &&
       !strEquals(command, "getscreen")) return false;
+  if (cid != 0 && strEquals(command, "wake")) {
+    return powerManager.requestWake();
+  }
+  if (!powerManager.controlCommandsAllowed() &&
+      !strEquals(command, "getsystem") &&
+      !strEquals(command, "getwebstatus") &&
+      !strEquals(command, "getrssi") &&
+      !strEquals(command, "getscreen")) return false;
   if (cid != 0 && strEquals(command, "source")) {
     SourceId target;
     if (!parseSourceId(value, target) ||
         !sourceManagerSourceAvailable(target)) return false;
     return sourceManagerRequestSource(target);
+  }
+  if (cid != 0 && strEquals(command, "startupsource")) {
+    SourceId target;
+    if (!parseSourceId(value, target) ||
+        !sourceManagerSourceAvailable(target) ||
+        !powerManager.controlCommandsAllowed()) return false;
+    return config.setStartupSource(target);
   }
   if (strEquals(command, "webtransport")) {
     bool bluetoothSelected = false;
@@ -59,16 +76,23 @@ bool CommandHandler::exec(const char *command, const char *value, uint32_t cid,
       case WebTransportAction::RadioNext: return player.next();
 #if VOXONE_HAS_BT && VOXONE_PIN_MAP_COMPLETE
       case WebTransportAction::BluetoothPrevious:
-        sourceManagerTransport(BtTransportInput::Previous); return true;
+        return sourceManagerTransport(BtTransportInput::Previous);
       case WebTransportAction::BluetoothToggle:
-        sourceManagerTransport(BtTransportInput::Toggle); return true;
+        return sourceManagerTransport(BtTransportInput::Toggle);
       case WebTransportAction::BluetoothNext:
-        sourceManagerTransport(BtTransportInput::Next); return true;
+        return sourceManagerTransport(BtTransportInput::Next);
 #endif
       default: return false;
     }
   }
-  if (strEquals(command, "start"))    { return player.sendCommand({PR_PLAY, config.lastStation()}); }
+  if (strEquals(command, "start")) {
+    const SourceId active = sourceManagerActiveSource();
+    if (active == SourceId::Dlna || active == SourceId::Local)
+      return voxone::folder_playback::command(
+          active, voxone::folder_playback::Command::Play);
+    return player.sendCommand({PR_PLAY, config.lastStation()});
+  }
+  if (strEquals(command, "pause")) return player.pauseSourceMedia();
   if (strEquals(command, "stop"))     { return player.sendCommand({PR_STOP, 0}); }
   if (strEquals(command, "playurl") || strEquals(command, "ha_play")) {
     const size_t length = value ? strlen(value) : 0;
@@ -158,13 +182,17 @@ bool CommandHandler::exec(const char *command, const char *value, uint32_t cid,
       return false;
     return config.setEncoderUiReversed(value[0] == '1');
   }
-  if (strEquals(command, "stationlisttimeout") || strEquals(command, "bttransporttimeout")) {
+  if (strEquals(command, "stationlisttimeout") || strEquals(command, "bttransporttimeout") ||
+      strEquals(command, "menutimeout")) {
     uint8_t seconds;
     if (!parseUiTimeout(value, seconds)) return false;
     UiTimeoutSettings settings = uiTimeoutConfig();
     if (strEquals(command, "stationlisttimeout")) settings.stationListSeconds = seconds;
-    else settings.btTransportSeconds = seconds;
+    else if (strEquals(command, "bttransporttimeout")) settings.btTransportSeconds = seconds;
+    else settings.menuSeconds = seconds;
     if (!uiTimeoutSave(settings)) return false;
+    if (strEquals(command, "menutimeout") && uiState.mode() == MENU)
+      armUiReturnTimeout(seconds);
     display.putRequest(RESETIDLE);
     netserver.requestOnChange(GETSCREEN, 0);
     return true;

@@ -15,6 +15,11 @@
 
 class BtLink : private BtFirmwareTransport {
  public:
+  enum class NameChangePhase : uint8_t { Idle, Pending, Applied, Failed };
+  struct NameChange {
+    NameChangePhase phase = NameChangePhase::Idle;
+    char requested[33]{};
+  };
   BtLink();
 
   void begin();
@@ -24,12 +29,19 @@ class BtLink : private BtFirmwareTransport {
   void ping();
   bool play();
   bool pause();
+  bool stop();
+  bool standby();
+  bool wake();
+  bool clearBonds();
+  bool cancelControl();
   bool next();
   bool prev();
   bool setVolume(uint8_t absoluteVolume);
   bool setSessionVolume(const BtVolumeSessionCommand& command);
   bool takeVolumeSessionEvent(BtVolumeSessionEvent& event);
   bool volumeSessionCapable() const;
+  bool changeBroadcastName(const char* name, bool reset);
+  NameChange nameChange() const;
   bool startFirmwareUpdate(BtFirmwareImage& image);
   void abortFirmwareUpdate();
   bool firmwareUpdateInProgress() const { return sender_.exclusive(); }
@@ -67,6 +79,9 @@ class BtLink : private BtFirmwareTransport {
   BtLinkState publishedState_{};
   BtLinkDiagnostics publishedDiagnostics_{};
   bool publishedIncompleteSnapshot_ = false;
+  NameChange nameChange_{};
+  uint32_t nameChangeStartedMs_ = 0;
+  bool nameChangeSawOffline_ = false;
   std::atomic<bool> commandsAccepted_{false};
 };
 

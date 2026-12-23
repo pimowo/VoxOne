@@ -1,3 +1,4 @@
+#include "m0_storage_diagnostics.h"
 #include "security_settings.h"
 #include "security_runtime.h"
 #include "security_api.h"
@@ -25,13 +26,13 @@ class NvsSecurityStorage : public SecurityStorage {
                                  size_t& size) override {
     size = 0;
     nvs_handle_t handle;
-    const esp_err_t opened = nvs_open(kNamespace, NVS_READONLY, &handle);
+    const esp_err_t opened = M0_NVS("nvs_open", nvs_open(kNamespace, NVS_READONLY, &handle));
     if (opened == ESP_ERR_NVS_NOT_FOUND)
       return SecurityStorageReadStatus::Missing;
     if (opened != ESP_OK) return SecurityStorageReadStatus::Error;
 
     size_t storedSize = 0;
-    esp_err_t result = nvs_get_blob(handle, kRecordKey, nullptr, &storedSize);
+    esp_err_t result = M0_NVS("nvs_get_blob", nvs_get_blob(handle, kRecordKey, nullptr, &storedSize));
     if (result == ESP_ERR_NVS_NOT_FOUND) {
       nvs_close(handle);
       return SecurityStorageReadStatus::Missing;
@@ -45,7 +46,7 @@ class NvsSecurityStorage : public SecurityStorage {
       nvs_close(handle);
       return SecurityStorageReadStatus::Found;
     }
-    result = nvs_get_blob(handle, kRecordKey, output, &storedSize);
+    result = M0_NVS("nvs_get_blob", nvs_get_blob(handle, kRecordKey, output, &storedSize));
     nvs_close(handle);
     size = storedSize;
     return result == ESP_OK ? SecurityStorageReadStatus::Found
@@ -54,14 +55,15 @@ class NvsSecurityStorage : public SecurityStorage {
 
   bool write(const uint8_t* input, size_t size) override {
     nvs_handle_t handle;
-    if (nvs_open(kNamespace, NVS_READWRITE, &handle) != ESP_OK) return false;
-    bool saved = nvs_set_blob(handle, kRecordKey, input, size) == ESP_OK &&
-                 nvs_commit(handle) == ESP_OK;
+    if (M0_NVS("nvs_open", nvs_open(kNamespace, NVS_READWRITE, &handle)) != ESP_OK) return false;
+    bool saved = M0_NVS("nvs_set_blob", nvs_set_blob(handle, kRecordKey, input, size)) == ESP_OK &&
+                 M0_NVS("nvs_commit", nvs_commit(handle)) == ESP_OK;
     uint8_t verified[kSecurityRecordSize];
     size_t verifiedSize = sizeof(verified);
     saved = saved && size == sizeof(verified) &&
-            nvs_get_blob(handle, kRecordKey, verified, &verifiedSize) == ESP_OK &&
-            verifiedSize == size && std::memcmp(input, verified, size) == 0;
+            M0_NVS("nvs_get_blob", nvs_get_blob(handle, kRecordKey, verified, &verifiedSize)) == ESP_OK &&
+            M0_CHECK("nvs-verify-size", verifiedSize == size) &&
+            M0_CHECK("nvs-verify-bytes", std::memcmp(input, verified, size) == 0);
     secureZero(verified, sizeof(verified));
     nvs_close(handle);
     return saved;
@@ -69,12 +71,12 @@ class NvsSecurityStorage : public SecurityStorage {
 
   bool erase() override {
     nvs_handle_t handle;
-    const esp_err_t opened = nvs_open(kNamespace, NVS_READWRITE, &handle);
+    const esp_err_t opened = M0_NVS("nvs_open", nvs_open(kNamespace, NVS_READWRITE, &handle));
     if (opened == ESP_ERR_NVS_NOT_FOUND) return true;
     if (opened != ESP_OK) return false;
-    const esp_err_t erased = nvs_erase_key(handle, kRecordKey);
+    const esp_err_t erased = M0_NVS("nvs_erase_key", nvs_erase_key(handle, kRecordKey));
     const bool result = (erased == ESP_OK || erased == ESP_ERR_NVS_NOT_FOUND) &&
-                        nvs_commit(handle) == ESP_OK;
+                        M0_NVS("nvs_commit", nvs_commit(handle)) == ESP_OK;
     nvs_close(handle);
     return result;
   }

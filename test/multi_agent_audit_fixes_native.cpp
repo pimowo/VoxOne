@@ -75,8 +75,7 @@ int main() {
   const std::string power = readFile("src/core/power_manager.cpp");
   const std::string longPress = functionBody(
       power, "ButtonEvent::BUTTON_LONG_PRESS", "if (shutdownNotice_");
-  assert(longPress.find("uiState.mode() == PLAYER") != std::string::npos);
-  assert(longPress.find("dispatchUiInput(UiInputEvent::Long)") !=
+  assert(longPress.find("dispatchPowerInput(UiInputEvent::Long)") !=
          std::string::npos);
 
   const std::string manager = readFile("src/core/source_manager.cpp");

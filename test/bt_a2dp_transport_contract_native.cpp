@@ -44,12 +44,12 @@ void provideConnectedSnapshot(LinkHarness& harness, BtPlayback playback,
   harness.line("OTA_STATE NOT_PENDING", nowMs++);
   harness.line("CONNECTED", nowMs++);
   harness.line("DEVICE Contract phone", nowMs++);
-  harness.line("SAMPLE_RATE 48000", nowMs++);
   switch (playback) {
     case BtPlayback::Playing: harness.line("PLAYING", nowMs++); break;
     case BtPlayback::Paused: harness.line("PAUSED", nowMs++); break;
     case BtPlayback::Stopped: harness.line("STOPPED", nowMs++); break;
   }
+  harness.line("SAMPLE_RATE 48000", nowMs++);
   harness.line("STATUS_END", nowMs);
 }
 
@@ -67,11 +67,12 @@ int main() {
   assert(harness.link.state().connected);
   assert(harness.link.state().playback == BtPlayback::Playing);
 
-  // A real connection edge may select BT. A2DP PLAYING, not selection or
+  // A real connection edge leaves RADIO selected. A2DP PLAYING, not selection or
   // AVRCP metadata, owns the I2S route. Consuming the snapshot emits no
   // transport command back to VoxOneBT.
   SourceUpdate update = source.observe(harness.link.state());
-  assert(update.reason == SourceChangeReason::BtConnect);
+  assert(update.btConnected && !update.activeChanged);
+  assert(source.select(ActiveSource::Bluetooth, harness.link.state()).activeChanged);
   assert(source.active() == ActiveSource::Bluetooth);
   BtAudioRouteTarget target = route(source, harness.link.state());
   assert(target.btOutput && !target.radioOutput && target.outputRate == 48000);
@@ -85,6 +86,9 @@ int main() {
   // synthesizing PAUSE/PLAY; returning to PLAYING reopens it in the same way.
   harness.line("PAUSED", 30);
   source.observe(harness.link.state());
+  DisplaySourceView pausedView{};
+  source.displayView(pausedView);
+  assert(pausedView.sampleRate == 0);
   target = route(source, harness.link.state());
   assert(!target.btOutput && !target.radioOutput && target.outputRate == 0);
   harness.line("STOPPED", 31);
@@ -93,6 +97,13 @@ int main() {
   harness.line("PLAYING", 32);
   source.observe(harness.link.state());
   assert(route(source, harness.link.state()).btOutput);
+  DisplaySourceView resumedView{};
+  source.displayView(resumedView);
+  assert(resumedView.sampleRate == 0);
+  harness.line("SAMPLE_RATE 48000", 33);
+  source.observe(harness.link.state());
+  source.displayView(resumedView);
+  assert(resumedView.sampleRate == 48000);
   assert(harness.sent.size() == passiveCommandCount);
 
   // Manual source selection changes only the local route. Re-entering BT
@@ -106,25 +117,25 @@ int main() {
   assert(route(source, harness.link.state()).btOutput);
   assert(harness.sent.size() == passiveCommandCount);
 
-  // Disconnect and runtime loss fall back to RADIO without remote transport.
+  // Disconnect and runtime loss keep BT selected without remote transport.
   harness.line("DISCONNECTED", 40);
   update = source.observe(harness.link.state());
-  assert(update.reason == SourceChangeReason::BtDisconnect);
-  assert(source.active() == ActiveSource::Radio);
-  assert(route(source, harness.link.state()).radioOutput);
+  assert(update.btDisconnected && !update.activeChanged);
+  assert(source.active() == ActiveSource::Bluetooth);
+  assert(!route(source, harness.link.state()).btOutput);
   assert(harness.sent.size() == passiveCommandCount);
 
   harness.line("CONNECTED", 41);
   harness.line("SAMPLE_RATE 48000", 42);
   harness.line("PLAYING", 43);
   update = source.observe(harness.link.state());
-  assert(update.reason == SourceChangeReason::BtConnect);
+  assert(update.btConnected && !update.activeChanged);
   assert(route(source, harness.link.state()).btOutput);
   harness.link.suspend();
   update = source.observe(harness.link.state());
-  assert(update.reason == SourceChangeReason::BtOffline);
-  assert(source.active() == ActiveSource::Radio);
-  assert(route(source, harness.link.state()).radioOutput);
+  assert(!update.activeChanged);
+  assert(source.active() == ActiveSource::Bluetooth);
+  assert(!route(source, harness.link.state()).btOutput);
   assert(harness.sent.size() == passiveCommandCount);
 
   // Only an explicit transport input may reach the protocol writer.

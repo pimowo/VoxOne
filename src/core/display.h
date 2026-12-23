@@ -8,6 +8,7 @@
 #include "update_display_view.h"
 #include "player_scroll_runtime.h"
 #include "display_scroll.h"
+#include "source_catalog.h"
 #include "shutdown_sequence.h"
 #include "../displays/display_profile.h"
 #if VOXONE_DISPLAY_COMPILES_ST7796
@@ -15,7 +16,7 @@
 #endif
 
 enum class DisplaySourceKind : uint8_t {
-    Radio, Bluetooth, HomeAssistant, Dlna, Aux, Spdif, Local
+    Radio, Bluetooth, HomeAssistant, Dlna, Local
 };
 inline const char* displaySourceLabel(DisplaySourceKind kind) {
     switch (kind) {
@@ -23,22 +24,12 @@ inline const char* displaySourceLabel(DisplaySourceKind kind) {
         case DisplaySourceKind::Bluetooth: return "BT";
         case DisplaySourceKind::HomeAssistant: return "HA";
         case DisplaySourceKind::Dlna: return "DLNA";
-        case DisplaySourceKind::Aux: return "AUX";
-        case DisplaySourceKind::Spdif: return "SPDIF";
         case DisplaySourceKind::Local: return "SD";
     }
     return "";
 }
 inline bool displayVolumeMuted(uint8_t /*userVolume*/, bool muted = false) {
     return muted;
-}
-inline const char* displaySt7789VolumeText(uint8_t userVolume, bool muted,
-                                         char* buffer, size_t bufferSize,
-                                         bool lineOutEnabled = false) {
-    if (displayVolumeMuted(userVolume, muted)) return "MUTE";
-    if (lineOutEnabled) return "LINE";
-    snprintf(buffer, bufferSize, "\023 %u", static_cast<unsigned>(userVolume));
-    return buffer;
 }
 inline const char* displayLoudLabel(bool active) {
     return active ? "LOUD" : "";
@@ -61,9 +52,10 @@ inline bool displayBluetoothTransportViewAvailable(
     return runtimeEnabled &&
            (profile == voxone::display_profile::ProfileId::Oled128x32 ||
             profile == voxone::display_profile::ProfileId::Oled128x64 ||
-            profile == voxone::display_profile::ProfileId::St7796_480x320);
+            profile == voxone::display_profile::ProfileId::St7796_480x320 ||
+            profile == voxone::display_profile::ProfileId::Oled256x64);
 }
-enum class DisplayPlaybackState : uint8_t { None, Stopped, Playing, Paused };
+enum class DisplayPlaybackState : uint8_t { None, Stopped, Playing, Paused, Error };
 inline bool displayVolumeFrameRed(uint8_t userVolume, bool muted,
                                  bool logicalDacMuted) {
     return displayVolumeMuted(userVolume, muted) || logicalDacMuted;
@@ -74,6 +66,7 @@ inline const char* displayPlaybackLabel(DisplayPlaybackState state) {
         case DisplayPlaybackState::Playing: return "PLAY";
         case DisplayPlaybackState::Paused: return "PAUZA";
         case DisplayPlaybackState::Stopped: return "STOP";
+        case DisplayPlaybackState::Error: return "Błąd";
     }
     return "STOP";
 }
@@ -85,19 +78,56 @@ struct DisplaySourceView {
     const char* artist;
     const char* title;
     uint32_t sampleRate = 0;
+    // VoxOneBT's own advertised name from BT_NAME, distinct from peerName.
+    const char* btName = nullptr;
 };
+inline SourceId displaySourceId(DisplaySourceKind kind) {
+    switch (kind) {
+        case DisplaySourceKind::Bluetooth: return SourceId::Bluetooth;
+        case DisplaySourceKind::HomeAssistant: return SourceId::HomeAssistant;
+        case DisplaySourceKind::Dlna: return SourceId::Dlna;
+        case DisplaySourceKind::Local: return SourceId::Local;
+        case DisplaySourceKind::Radio: return SourceId::Web;
+    }
+    return SourceId::Web;
+}
+inline bool displayMediaContentActive(DisplayPlaybackState playback) {
+    return playback == DisplayPlaybackState::Playing ||
+           playback == DisplayPlaybackState::Paused;
+}
 inline const char* displayPlayerStationText(const DisplaySourceView& source,
                                             const char* radioStationName) {
-    if (source.kind == DisplaySourceKind::Bluetooth)
-        return source.connected && source.peerName && source.peerName[0]
-                   ? source.peerName : "Bluetooth";
+    if (source.playback == DisplayPlaybackState::Error &&
+        (source.kind == DisplaySourceKind::Dlna ||
+         source.kind == DisplaySourceKind::Local))
+        return source.peerName && source.peerName[0]
+            ? source.peerName : "Błąd źródła";
+    if (source.kind == DisplaySourceKind::Bluetooth && source.connected)
+        return source.peerName && source.peerName[0] ? source.peerName : "Bluetooth";
+    const char* fallback = sourcePlayerIdleLabel(displaySourceId(source.kind));
+    if (!displayMediaContentActive(source.playback)) return fallback;
     if (source.kind == DisplaySourceKind::Radio)
-        return source.playback == DisplayPlaybackState::Playing &&
-                       radioStationName && radioStationName[0]
-                   ? radioStationName : "WEB Radio";
-    if (source.kind == DisplaySourceKind::HomeAssistant)
-        return source.title && source.title[0] ? source.title : "Home Assistant";
-    return displaySourceLabel(source.kind);
+        return radioStationName && radioStationName[0] ? radioStationName : fallback;
+    if (source.kind == DisplaySourceKind::HomeAssistant ||
+        source.kind == DisplaySourceKind::Dlna ||
+        source.kind == DisplaySourceKind::Local)
+        return source.title && source.title[0] ? source.title : fallback;
+    return fallback;
+}
+inline const char* displayPlayerArtistText(const DisplaySourceView& source) {
+    const char* btName = source.btName ? source.btName : "";
+    if (source.kind == DisplaySourceKind::Bluetooth)
+        return source.connected ? (source.artist ? source.artist : "") : btName;
+    if (!displayMediaContentActive(source.playback))
+        return "";
+    if (source.artist && source.artist[0]) return source.artist;
+    return "";
+}
+inline const char* displayPlayerTitleText(const DisplaySourceView& source) {
+    if (source.kind == DisplaySourceKind::Bluetooth)
+        return source.connected && source.title ? source.title : "";
+    return displayMediaContentActive(source.playback) && source.title
+               ? source.title : "";
 }
 inline bool displaySourceVuVisible(const DisplaySourceView& source) {
     return source.playback == DisplayPlaybackState::Playing ||
@@ -106,7 +136,8 @@ inline bool displaySourceVuVisible(const DisplaySourceView& source) {
 }
 inline bool displayVuUnlocked(bool enabled, bool sourceVisible,
                               uint8_t userVolume) {
-    return enabled && sourceVisible && userVolume > 0;
+    (void)userVolume;
+    return enabled && sourceVisible;
 }
 // Optional Source Manager view. Strings must stay valid until this call returns.
 extern bool getDisplaySourceView(DisplaySourceView& view) __attribute__((weak));
@@ -141,10 +172,6 @@ class St7796PlaybackIconWidget;
 class Oled128x64UpdateProgressWidget;
 class Oled128x32BtTransportWidget;
 #endif
-#if VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7789_284X76
-class St7789PlayerStatusWidget;
-class St7789UpdateProgressWidget;
-#endif
     
 class Display {
   public:
@@ -158,6 +185,7 @@ class Display {
     void _start();
     void configureRuntime(bool enabled) { _runtimeEnabled = enabled; }
     bool active() const { return _runtimeEnabled; }
+    bool playerPageVisible() const;
     bool supportsBluetoothTransportView() const;
     bool ready() { return !_runtimeEnabled || _bootStep==2; }
     void resetQueue();
@@ -180,6 +208,19 @@ class Display {
     ScrollWidget *_title1 = nullptr;
     ScrollWidget *_title2 = nullptr;
     UnifiedCarouselWidget *_stationCarousel = nullptr;
+    UnifiedCarouselWidget *_volumeCarousel = nullptr;
+    Page *_volumePage = nullptr;
+    Page *_ssd1322BtTransportPage = nullptr;
+    UnifiedCarouselWidget *_ssd1322BtTransportCarousel = nullptr;
+    char _btShownStation[170]{};
+    char _btShownArtist[170]{};
+    char _btShownTitle[170]{};
+    DisplayPlaybackState _btShownPlayback = DisplayPlaybackState::None;
+    bool _btViewDirty = true;
+    char _volumeShownIp[48]{};
+    uint8_t _volumeShownPercent = 255;
+    bool _volumeShownMuted = false;
+    bool _volumeShownLine = false;
     BitrateWidget *_fullbitrate = nullptr;
     FillWidget *_metabackground = nullptr;
     SliderWidget *_volbar = nullptr;
@@ -221,14 +262,6 @@ class Display {
     TextWidget *_oled128x64UpdateActivity = nullptr;
     Oled128x64UpdateProgressWidget *_oled128x64UpdateBar = nullptr;
 #endif
-#if VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7789_284X76
-    ScrollWidget *_st7789Station = nullptr;
-    St7789PlayerStatusWidget *_st7789PlayerStatus = nullptr;
-    Page *_st7789UpdatePage = nullptr;
-    TextWidget *_st7789UpdateTarget = nullptr, *_st7789UpdatePercent = nullptr;
-    TextWidget *_st7789UpdateActivity = nullptr;
-    St7789UpdateProgressWidget *_st7789UpdateBar = nullptr;
-#endif
     bool _locked = false;
     bool _runtimeEnabled = true;
     bool _securityRecoveryOnly = false;
@@ -257,6 +290,8 @@ class Display {
     void _renderMode(displayMode_e newmode);
     void _drawPlaylist();
     void _volume();
+    void _drawVolume(bool force = false);
+    void _drawSsd1322BtTransport();
     void _title();
     void _station();
     void _drawNextStationNum(uint16_t num);

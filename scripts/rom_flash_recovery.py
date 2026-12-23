@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail-closed full-flash backup and restore tooling for VoxOne S0 and L0.
+"""Fail-closed full-flash backup and restore tooling for VoxOne MAIN and BT.
 
 The tool never toggles reset/boot lines and never uploads a flasher stub.
 Every device operation requires an operator to confirm that the correct MCU
@@ -33,10 +33,12 @@ import stat
 import subprocess
 import sys
 from typing import Any, Iterable, Mapping, Sequence
+import zlib
 
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_USB_REGISTRY = ROOT / "docs" / "DEV_USB_PORTS.json"
+DEFAULT_USB_REGISTRY = Path(os.environ.get(
+    "VOXONE_USB_REGISTRY", str(ROOT / "docs" / "DEV_USB_PORTS.local.json")))
 DEFAULT_TOOLCHAIN_MANIFEST = ROOT / "docs" / "ROM_FLASH_TOOLCHAIN.json"
 PARTITION_TABLE_OFFSET = 0x8000
 PARTITION_TABLE_READ_SIZE = 0x1000
@@ -58,6 +60,13 @@ BOOT_ID_RE = re.compile(r"[0-9A-Fa-f]{8}")
 PROFILE_NAMES = ("M0", "L0", "S0", "DIN0")
 REQUIRED_LOGICAL_FINGERPRINTS = {"vxcf", "hardware", "stations"}
 ESP32_S3_IMAGE_CHIP_ID = 9
+ESP32_IMAGE_CHIP_ID = 0
+VOXONEBT_MANIFEST_MAGIC = bytes.fromhex("cf38292cc1a1484cb9b3f557fdea560a")
+VOXONEBT_MANIFEST_SIZE = 60
+VOXONEBT_PRODUCT = 0x56425401
+# Exact Arduino-ESP32 2.0.17 tools/partitions/boot_app0.bin (8192 bytes).
+# seq=1/app0 and seq=0/empty app1, both UNDEFINED. Not a rollback promise.
+BT_INITIAL_OTADATA_SHA256 = "f94c5d786a7a8fab06ac5d10e33bf37711a6697636dc037559ea19cc410a17f0"
 RESTORE_PLAN_MAX_AGE = timedelta(hours=2)
 TRUSTED_FINDMNT = Path("/usr/bin/findmnt")
 TRUSTED_LSBLK = Path("/usr/bin/lsblk")
@@ -80,6 +89,9 @@ flash_tools = _load_local_module(
 spiffs_tools = _load_local_module(
     "voxone_spiffs_usb_recovery", ROOT / "scripts" / "spiffs_usb_recovery.py"
 )
+ssh_tools = _load_local_module("voxone_recovery_ssh", ROOT / "scripts" / "recovery_ssh.py")
+usb_registry_tools = _load_local_module(
+    "voxone_usb_registry_config", ROOT / "scripts" / "usb_registry_config.py")
 
 
 class RecoveryError(RuntimeError):
@@ -110,11 +122,27 @@ class ProfileSpec:
     chip: str
     flash_size: int
     allowed_roles: tuple[str, ...]
+    image_family: str = "main"
+    bootloader_offset: int = 0
+    image_chip_id: int = ESP32_S3_IMAGE_CHIP_ID
+    required_fingerprints: tuple[str, ...] = ("vxcf", "hardware", "stations")
 
 
 PROFILE_SPECS = {
+    "M0": ProfileSpec("M0", "esp32s3", 16 * 1024 * 1024, ("M0_NATIVE",)),
     "S0": ProfileSpec("S0", "esp32s3", 4 * 1024 * 1024, ("S0_NATIVE",)),
+    "DIN0": ProfileSpec("DIN0", "esp32s3", 4 * 1024 * 1024, ("DIN0_NATIVE",)),
     "L0": ProfileSpec("L0", "esp32s3", 16 * 1024 * 1024, ("L0_NATIVE",)),
+    "M0_BT": ProfileSpec(
+        "M0_BT", "esp32", 4 * 1024 * 1024, ("M0_BT",),
+        image_family="voxonebt", bootloader_offset=0x1000,
+        image_chip_id=ESP32_IMAGE_CHIP_ID, required_fingerprints=(),
+    ),
+    "DIN0_BT": ProfileSpec(
+        "DIN0_BT", "esp32", 4 * 1024 * 1024, ("DIN0_BT",),
+        image_family="voxonebt", bootloader_offset=0x1000,
+        image_chip_id=ESP32_IMAGE_CHIP_ID, required_fingerprints=(),
+    ),
 }
 
 
@@ -125,7 +153,9 @@ def now_iso() -> str:
 def canonical_profile(value: str) -> str:
     profile = value.strip().upper()
     if profile not in PROFILE_SPECS:
-        raise RecoveryError("profile must be S0 or L0")
+        raise RecoveryError(
+            "unsupported profile; expected one of " + ", ".join(PROFILE_SPECS)
+        )
     return profile
 
 
@@ -651,9 +681,15 @@ def parse_fingerprints(items: Iterable[str]) -> dict[str, dict[str, Any]]:
 
 
 def load_usb_role(registry_path: Path, role_name: str, profile: str) -> dict[str, Any]:
-    reject_final_symlink(registry_path)
-    registry_path = registry_path.resolve(strict=True)
-    registry = load_json(registry_path)
+    try:
+        registry_path = usb_registry_tools.select_path(registry_path)
+        reject_final_symlink(registry_path)
+        registry = usb_registry_tools.read_registry(
+            registry_path,
+            explicit=(registry_path != ROOT / "docs" / "DEV_USB_PORTS.local.json"),
+        )
+    except (OSError, usb_registry_tools.RegistryError) as error:
+        raise RecoveryError(f"USB registry blocked: {error}") from error
     roles = registry.get("roles")
     if not isinstance(roles, list):
         raise RecoveryError("USB registry has no roles array")
@@ -661,6 +697,13 @@ def load_usb_role(registry_path: Path, role_name: str, profile: str) -> dict[str
     if len(matches) != 1:
         raise RecoveryError(f"USB role {role_name} is missing or ambiguous")
     role = dict(matches[0])
+    if registry.get("schemaVersion") == 2:
+        try:
+            usb_registry_tools.role_for(registry, role_name, profile)
+            if not usb_registry_tools.alias_matches(role):
+                raise usb_registry_tools.RegistryError("alias/by-id mismatch")
+        except usb_registry_tools.RegistryError as error:
+            raise RecoveryError(f"USB registry blocked: {error}") from error
     spec = PROFILE_SPECS[canonical_profile(profile)]
     if role_name not in spec.allowed_roles:
         raise RecoveryError(f"USB role {role_name} is not allowed for {spec.name}")
@@ -718,7 +761,9 @@ def verify_usb_role(role: Mapping[str, Any]) -> Path:
         raise RecoveryError(
             f"serial port has holders: {[int(item['pid']) for item in holders]}"
         )
-    return device
+    # Resolve only for udev/holder checks. Keep the stable selector for every
+    # esptool process; a recycled tty number must never become a new target.
+    return path
 
 
 def resolve_esptool_runtime(
@@ -839,6 +884,7 @@ def resolve_esptool_runtime(
 
 
 def esptool_base(profile: str, port: Path) -> list[str]:
+    require_live_profile(profile)
     spec = PROFILE_SPECS[canonical_profile(profile)]
     python_path, esptool_path, retry_guard_path = resolve_esptool_runtime()
     return [
@@ -925,9 +971,43 @@ def run_esptool(
 
 
 def parse_chip(output: str) -> str:
-    if re.search(r"ESP32[- ]S3", output, re.IGNORECASE):
+    # Match the identified chip, not hints/errors mentioning other families.
+    descriptions = re.findall(r"^Chip is ([^\r\n]+)$", output, re.MULTILINE)
+    if len(descriptions) != 1:
+        raise RecoveryError("esptool has no unique chip identification line")
+    description = descriptions[0]
+    if re.match(r"ESP32-S3(?:\s|$)", description):
         return "esp32s3"
-    raise RecoveryError("esptool did not identify an ESP32-S3")
+    if re.match(r"ESP32(?:\s|$|-(?:D0WD(?:Q[56])?(?:-V3)?|D0WDR2-V3|D2WD|U4WDH|PICO-(?:D4|V3|V3-02))(?:\s|$))", description):
+        return "esp32"
+    raise RecoveryError("esptool did not identify an approved ESP32 family")
+
+
+def require_live_profile(profile: str) -> None:
+    canonical_profile(profile)
+
+
+def classic_security_identity(outputs: Mapping[int, str]) -> str:
+    """Only public BLOCK0 control words; never read encryption/key blocks.
+
+    Masks are from pinned esptool 4.11 ESP32ROM and ESP32 eFuse definitions.
+    Reject even previously-used encryption counters and protected blocks;
+    encrypted/secure-boot recovery needs a separate qualified workflow.
+    """
+    words = {}
+    for address in (0x3FF5A000, 0x3FF5A018):
+        matches = re.findall(r"^0x([0-9a-fA-F]{8}) = 0x([0-9a-fA-F]{8})$",
+                             outputs.get(address, ""), re.MULTILINE)
+        if len(matches) != 1 or int(matches[0][0], 16) != address:
+            raise RecoveryError("classic ESP32 security register missing/ambiguous")
+        words[address] = int(matches[0][1], 16)
+    if words[0x3FF5A000] & ((0x7F << 20) | (0xF << 16) | (1 << 27)):
+        raise RecoveryError("classic ESP32 encryption/read protection/download restriction")
+    if words[0x3FF5A018] & ((3 << 4) | (7 << 7)):
+        raise RecoveryError("classic ESP32 secure boot/download restriction")
+    # Stable hash input: connection timing/baud output must not bind identity.
+    return canonical_json({"policy": "esp32-plaintext-block0-v1",
+                           "words": {hex(k): v for k, v in words.items()}}).decode()
 
 
 def parse_mac(output: str) -> str:
@@ -957,19 +1037,13 @@ def live_identity(
     profile = canonical_profile(profile)
     expected_mac = canonical_mac(expected_mac)
     spec = PROFILE_SPECS[profile]
+    require_live_profile(profile)
     port = verify_usb_role(role)
     chip_output = run_esptool(
         profile, port, ["chip_id"], log_directory, f"{phase_prefix}-chip-id"
     )
     flash_output = run_esptool(
         profile, port, ["flash_id"], log_directory, f"{phase_prefix}-flash-id"
-    )
-    security_output = run_esptool(
-        profile,
-        port,
-        ["get_security_info"],
-        log_directory,
-        f"{phase_prefix}-security-info",
     )
     chip = parse_chip(chip_output)
     mac = parse_mac(chip_output)
@@ -982,6 +1056,15 @@ def live_identity(
         )
     if mac != expected_mac:
         raise RecoveryError(f"MAC mismatch: expected {expected_mac}, got {mac}")
+    if spec.image_family == "voxonebt":
+        security_output = classic_security_identity({
+            address: run_esptool(profile, port, ["read_mem", hex(address)],
+                                 log_directory, f"{phase_prefix}-security-{index}")
+            for index, address in enumerate((0x3FF5A000, 0x3FF5A018))
+        })
+    else:
+        security_output = run_esptool(profile, port, ["get_security_info"],
+                                      log_directory, f"{phase_prefix}-security-info")
     return port, {
         "profile": profile,
         "chip": chip,
@@ -1004,11 +1087,85 @@ def live_identity(
 
 
 def expected_partitions(profile: str) -> list[dict[str, Any]]:
+    spec = PROFILE_SPECS[canonical_profile(profile)]
+    if spec.image_family == "voxonebt":
+        return [
+            {"label": "nvs", "type": 1, "subtype": 2, "offset": 0x9000,
+             "size": 0x5000, "flags": 0},
+            {"label": "otadata", "type": 1, "subtype": 0, "offset": 0xE000,
+             "size": 0x2000, "flags": 0},
+            {"label": "app0", "type": 0, "subtype": 0x10, "offset": 0x10000,
+             "size": 0x140000, "flags": 0},
+            {"label": "app1", "type": 0, "subtype": 0x11, "offset": 0x150000,
+             "size": 0x140000, "flags": 0},
+            {"label": "spiffs", "type": 1, "subtype": 0x82, "offset": 0x290000,
+             "size": 0x160000, "flags": 0},
+            {"label": "coredump", "type": 1, "subtype": 3, "offset": 0x3F0000,
+             "size": 0x10000, "flags": 0},
+        ]
     return [dict(item) for item in spiffs_tools.expected_partitions(profile)]
 
 
 def normalized_partitions(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [dict(item) for item in spiffs_tools.normalized_partitions(items)]
+
+
+def inspect_voxonebt_manifest(payload: bytes) -> dict[str, Any]:
+    matches: list[dict[str, Any]] = []
+    start = 0
+    while True:
+        offset = payload.find(VOXONEBT_MANIFEST_MAGIC, start)
+        if offset < 0:
+            break
+        start = offset + 1
+        candidate = payload[offset:offset + VOXONEBT_MANIFEST_SIZE]
+        if len(candidate) != VOXONEBT_MANIFEST_SIZE:
+            continue
+        format_version = int.from_bytes(candidate[16:18], "little")
+        size = int.from_bytes(candidate[18:20], "little")
+        product = int.from_bytes(candidate[20:24], "little")
+        family, revision = candidate[24], candidate[25]
+        chip = int.from_bytes(candidate[26:28], "little")
+        protocol = candidate[28]
+        raw_version = candidate[32:56]
+        version, separator, padding = raw_version.partition(b"\0")
+        crc = int.from_bytes(candidate[56:60], "little")
+        try:
+            version_text = version.decode("ascii")
+        except UnicodeDecodeError:
+            continue
+        if (
+            format_version == 1
+            and size == VOXONEBT_MANIFEST_SIZE
+            and product == VOXONEBT_PRODUCT
+            and family == ord("V")
+            and revision == 0
+            and chip == 1
+            and protocol > 0
+            and candidate[29:32] == b"\0" * 3
+            and separator
+            and not any(padding)
+            and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+\-]{0,23}", version_text)
+            and crc == zlib.crc32(candidate[:56])
+        ):
+            matches.append(
+                {"offset": offset, "firmwareVersion": version_text,
+                 "uartProtocolVersion": protocol, "hardwareFamily": "V0"}
+            )
+    if len(matches) != 1:
+        raise RecoveryError(
+            f"expected exactly one valid VoxOneBT manifest, found {len(matches)}"
+        )
+    return matches[0]
+
+
+def require_main_profile_identity(payload: bytes, profile: str) -> None:
+    # Only the current, NUL-terminated, versioned identity is accepted.
+    family = b"VOXONE_PROFILE_IDENTITY:"
+    marker = family + b"v1:" + profile.encode("ascii") + b"\0"
+    if (profile not in PROFILE_NAMES or payload.count(family) != 1
+            or payload.count(marker) != 1):
+        raise RecoveryError("application profile identity mismatch")
 
 
 def inspect_backup_image(profile: str, image: Path) -> dict[str, Any]:
@@ -1022,7 +1179,7 @@ def inspect_backup_image(profile: str, image: Path) -> dict[str, Any]:
             f"{profile} backup size mismatch: expected {spec.flash_size}, got {size}"
         )
     raw = image.read_bytes()
-    boot_region = raw[:PARTITION_TABLE_OFFSET]
+    boot_region = raw[spec.bootloader_offset:PARTITION_TABLE_OFFSET]
     if not boot_region or boot_region == b"\xff" * len(boot_region):
         raise RecoveryError("bootloader region is empty")
     try:
@@ -1030,12 +1187,12 @@ def inspect_backup_image(profile: str, image: Path) -> dict[str, Any]:
     except flash_tools.HilError as error:
         raise RecoveryError(f"bootloader validation failed: {error}") from error
     chip_id = int.from_bytes(boot_region[12:14], "little")
-    if chip_id != ESP32_S3_IMAGE_CHIP_ID:
+    if chip_id != spec.image_chip_id:
         raise RecoveryError(
-            f"bootloader chip id mismatch: expected {ESP32_S3_IMAGE_CHIP_ID}, got {chip_id}"
+            f"bootloader chip id mismatch: expected {spec.image_chip_id}, got {chip_id}"
         )
     boot_logical_size = int(boot_validation["logicalSize"])
-    if boot_logical_size <= 0 or boot_logical_size > PARTITION_TABLE_OFFSET:
+    if boot_logical_size <= 0 or boot_logical_size > len(boot_region):
         raise RecoveryError("bootloader logical size is outside the boot region")
     if any(value != 0xFF for value in boot_region[boot_logical_size:]):
         raise RecoveryError("bootloader has programmed bytes beyond its validated image")
@@ -1046,8 +1203,16 @@ def inspect_backup_image(profile: str, image: Path) -> dict[str, Any]:
     expected = normalized_partitions(expected_partitions(profile))
     if actual != expected:
         raise RecoveryError("backup partition table does not match the profile")
+    required_layout = {
+        str(item["label"]): (int(item["offset"]), int(item["size"]))
+        for item in expected
+        if str(item["label"]) in {"nvs", "otadata", "app0", "app1", "spiffs"}
+    }
     try:
-        report = flash_tools.inspect_image(image)
+        report = flash_tools.inspect_image(
+            image, required_layout=required_layout,
+            allow_erased_spiffs=spec.image_family == "voxonebt",
+        )
     except (flash_tools.HilError, OSError, ValueError) as error:
         raise RecoveryError(str(error)) from error
     if report.get("nvsIntegrity", {}).get("valid") is not True:
@@ -1056,6 +1221,7 @@ def inspect_backup_image(profile: str, image: Path) -> dict[str, Any]:
         raise RecoveryError("backup SPIFFS integrity validation failed")
     by_label = {str(item["label"]): item for item in actual}
     app_profiles: dict[str, str] = {}
+    bt_manifests: dict[str, dict[str, Any]] = {}
     for app in report["apps"]:
         if not app.get("bootable"):
             continue
@@ -1065,15 +1231,13 @@ def inspect_backup_image(profile: str, image: Path) -> dict[str, Any]:
         offset = int(app["offset"])
         logical_size = int(validation["logicalSize"])
         payload = raw[offset:offset + logical_size]
-        present = [
-            name for name in PROFILE_NAMES
-            if b"\0" + name.encode("ascii") + b"\0" in payload
-        ]
-        if present != [profile]:
-            raise RecoveryError(
-                f"application {app['label']} profile identity mismatch: {present}"
-            )
-        app_profiles[str(app["label"])] = profile
+        if spec.image_family == "main":
+            require_main_profile_identity(payload, profile)
+            app_profiles[str(app["label"])] = profile
+        else:
+            if int.from_bytes(payload[12:14], "little") != spec.image_chip_id:
+                raise RecoveryError(f"application {app['label']} chip id mismatch")
+            bt_manifests[str(app["label"])] = inspect_voxonebt_manifest(payload)
     partition_hashes = {}
     for label, item in by_label.items():
         offset, length = int(item["offset"]), int(item["size"])
@@ -1082,13 +1246,13 @@ def inspect_backup_image(profile: str, image: Path) -> dict[str, Any]:
             "size": length,
             "sha256": sha256_bytes(raw[offset:offset + length]),
         }
-    return {
+    inspection = {
         "profile": profile,
         "size": size,
         "sha256": sha256_bytes(raw),
         "bootloader": {
-            "offset": 0,
-            "regionSize": PARTITION_TABLE_OFFSET,
+            "offset": spec.bootloader_offset,
+            "regionSize": PARTITION_TABLE_OFFSET - spec.bootloader_offset,
             "logicalSize": boot_logical_size,
             "sha256": sha256_bytes(boot_region[:boot_logical_size]),
             "regionSha256": sha256_bytes(boot_region),
@@ -1106,6 +1270,46 @@ def inspect_backup_image(profile: str, image: Path) -> dict[str, Any]:
         "nvsIntegrity": report["nvsIntegrity"],
         "spiffsIntegrity": report["spiffsIntegrity"],
     }
+    # Existing v2 MAIN bundles bind exact inspection JSON; keep it unchanged.
+    if spec.image_family == "voxonebt":
+        inspection["voxoneBtManifests"] = bt_manifests
+        inspection["otaRecords"] = report["otadata"]
+        inspection["otadataFullyErased"] = raw[0xE000:0x10000] == b"\xff" * 0x2000
+        if report["otadataSummary"]["bothSectorsErased"]:
+            inspection["selectedBootSlot"] = report["otadataSummary"]["initialBootSlot"]
+    return inspection
+
+
+def require_restorable_inspection(profile: str, inspection: Mapping[str, Any]) -> None:
+    ota = inspection.get("otadata", {})
+    bt = PROFILE_SPECS[canonical_profile(profile)].image_family == "voxonebt"
+    allowed = {"VALID", "UNDEFINED"} if bt else {"VALID"}
+    normal = (ota.get("activeState") in allowed
+              and ota.get("selectionConsistent") is True and not ota.get("issues"))
+    erased = (bt and ota.get("bothSectorsErased") is True
+              and inspection.get("otadataFullyErased") is True
+              and ota.get("issues") == ["OTADATA_INITIAL_CONTENTS"]
+              and inspection.get("selectedBootSlot") == "app0")
+    initial_template = (
+        bt and inspection.get("partitionHashes", {}).get("otadata", {}).get("sha256") == BT_INITIAL_OTADATA_SHA256
+        and ota.get("activeState") == "UNDEFINED" and ota.get("selectionConsistent") is True
+        and inspection.get("selectedBootSlot") == "app0"
+        and ota.get("issues") == ["ROLLBACK_RECORD_WITHOUT_BOOTABLE_IMAGE"]
+        and {app.get("label"): app.get("status") for app in inspection.get("apps", [])}
+            == {"app0": "VALID", "app1": "EMPTY"}
+    )
+    if not (normal or erased or initial_template):
+        raise RecoveryError("backup otadata is not clean terminal VALID/approved BT initial state")
+    for app in inspection.get("apps", []):
+        if app.get("status") not in {"VALID", "EMPTY"}:
+            raise RecoveryError(f"application slot {app.get('label')} is corrupt/partial")
+    if bt:
+        for record in inspection.get("otaRecords", []):
+            if record.get("present") and record.get("state") not in allowed:
+                raise RecoveryError("BT backup contains a non-terminal OTA record")
+        selected = inspection.get("voxoneBtManifests", {}).get(inspection.get("selectedBootSlot"))
+        if not selected or selected.get("uartProtocolVersion") != 2:
+            raise RecoveryError("BT restore requires selected PROTO 2 image")
 
 
 def validate_device_identity(device: Mapping[str, Any]) -> tuple[str, str, str]:
@@ -1264,6 +1468,8 @@ def validate_verified_backup(
         "verificationRead": None,
         "offsiteAttestation": OFFSITE_ATTESTATION_SCHEMA,
     }
+    if manifest.get("offsiteCopy", {}).get("transport") == "ssh-v1":
+        required_records["sshConfig"] = "voxone-recovery-ssh-v1"
     local_files: dict[str, Path] = {}
     for key, schema in required_records.items():
         record = manifest.get(key)
@@ -1306,17 +1512,7 @@ def validate_verified_backup(
         raise RecoveryError("backup-state inspection differs from fresh byte inspection")
     if canonical_json(inspection) != canonical_json(manifest.get("inspection", {})):
         raise RecoveryError("manifest inspection differs from fresh byte inspection")
-    ota = inspection.get("otadata")
-    if (
-        not isinstance(ota, dict)
-        or ota.get("activeState") != "VALID"
-        or ota.get("selectionConsistent") is not True
-        or ota.get("issues")
-    ):
-        raise RecoveryError("actual backup otadata is not clean terminal VALID")
-    for app in inspection.get("apps", []):
-        if app.get("status") not in {"VALID", "EMPTY"}:
-            raise RecoveryError(f"application slot {app.get('label')} is corrupt/partial")
+    require_restorable_inspection(profile, inspection)
 
     storage = manifest.get("storage")
     offsite_copy = manifest.get("offsiteCopy")
@@ -1326,6 +1522,25 @@ def validate_verified_backup(
     recorded_offsite = storage.get("offsite")
     if not isinstance(recorded_bench, dict) or not isinstance(recorded_offsite, dict):
         raise RecoveryError("storage identity evidence is incomplete")
+    if offsite_copy.get("transport") == "ssh-v1":
+        if offsite_copy.get("receiverSha256") != sha256_file(ssh_tools.REMOTE):
+            raise RecoveryError("SSH receiver implementation changed since VERIFY")
+        transport = ssh_tools.Transport(sys.modules[__name__], local_files["sshConfig"])
+        if offsite_copy.get("directory") != transport.config["root"] + "/" + transport.config["bundle"]:
+            raise RecoveryError("SSH offsite directory/config mismatch")
+        inventory = {key: manifest[key] for key in required_records}
+        if offsite_copy.get("files") != inventory:
+            raise RecoveryError("SSH offsite inventory differs from bench")
+        actual_offsite = transport.check({**inventory, "verifiedManifest": file_record(manifest_path)})
+        actual_bench = storage_identity(manifest_path.parent)
+        if not storage_identities_match(recorded_bench, actual_bench) or actual_offsite != recorded_offsite:
+            raise RecoveryError("SSH backup storage changed")
+        validate_offsite_attestation(local_files["offsiteAttestation"], actual_bench, actual_offsite)
+        if actual_bench.get("mediaId") == actual_offsite.get("mediaId"):
+            raise RecoveryError("SSH offsite is the same physical medium")
+        return manifest, image, inspection
+    if offsite_copy.get("transport") is not None:
+        raise RecoveryError("unknown offsite transport")
     offsite_directory = Path(str(offsite_copy.get("directory", "")))
     reject_final_symlink(offsite_directory)
     offsite_directory = offsite_directory.resolve(strict=True)
@@ -1628,6 +1843,7 @@ def command_identify(args: argparse.Namespace) -> int:
     output: Path | None = None
     try:
         profile = canonical_profile(args.profile)
+        require_live_profile(profile)
         role = load_usb_role(args.usb_registry, args.port_role, profile)
         output = require_new_private_dir(args.output)
         append_event(output, "IDENTIFY", "START", profile=profile, usbRole=args.port_role)
@@ -1693,7 +1909,8 @@ def command_backup(args: argparse.Namespace) -> int:
         )
         inspection = inspect_backup_image(profile, target)
         fingerprints = parse_fingerprints(args.fingerprint)
-        missing_fingerprints = REQUIRED_LOGICAL_FINGERPRINTS - fingerprints.keys()
+        required_fingerprints = set(PROFILE_SPECS[profile].required_fingerprints)
+        missing_fingerprints = required_fingerprints - fingerprints.keys()
         if missing_fingerprints:
             raise RecoveryError(
                 "backup requires logical fingerprints: "
@@ -1778,6 +1995,10 @@ def command_verify(args: argparse.Namespace) -> int:
         mac = canonical_mac(str(device.get("mac", "")))
         role_name = str(device.get("usbRole", ""))
         role = load_usb_role(args.usb_registry, role_name, profile)
+        transport = None
+        if getattr(args, "offsite_ssh_config", None):
+            transport = ssh_tools.Transport(sys.modules[__name__], args.offsite_ssh_config)
+            transport.probe()
         append_event(directory, "VERIFY", "START", profile=profile)
         port, live = live_identity(profile, role, mac, directory, "verify-live")
         if not identity_matches(device, live):
@@ -1797,16 +2018,12 @@ def command_verify(args: argparse.Namespace) -> int:
         if not files_equal(first, second):
             raise RecoveryError("two independent full-flash reads disagree")
         inspection = inspect_backup_image(profile, first)
-        ota = inspection.get("otadata", {})
-        if (
-            ota.get("activeState") != "VALID"
-            or ota.get("selectionConsistent") is not True
-            or ota.get("issues")
-        ):
-            raise RecoveryError("backup otadata is not clean terminal VALID")
+        require_restorable_inspection(profile, inspection)
         bench_storage = storage_identity(directory)
-        offsite_parent = args.offsite_output.parent.resolve(strict=True)
-        offsite_storage = storage_identity(offsite_parent)
+        offsite_storage = (transport.probe() if transport else
+                           storage_identity(args.offsite_output.parent.resolve(strict=True)))
+        if transport and bench_storage.get("mediaId") == offsite_storage.get("mediaId"):
+            raise RecoveryError("SSH offsite is the same physical medium")
         attestation = validate_offsite_attestation(
             args.offsite_attestation, bench_storage, offsite_storage
         )
@@ -1819,12 +2036,14 @@ def command_verify(args: argparse.Namespace) -> int:
             "verificationRead": second,
             "offsiteAttestation": attestation_copy,
         }
-        offsite = copy_verified_offsite(
-            sources,
-            args.offsite_output,
-            bench_storage,
-            offsite_storage,
-        )
+        if transport:
+            config_copy = directory / "ssh-config.json"
+            copy_private_file(args.offsite_ssh_config, config_copy)
+            sources["sshConfig"] = config_copy
+            offsite = transport.create(sources)
+        else:
+            offsite = copy_verified_offsite(sources, args.offsite_output,
+                                            bench_storage, offsite_storage)
         core = {
             "schema": VERIFIED_BACKUP_SCHEMA,
             "createdAt": now_iso(),
@@ -1855,12 +2074,15 @@ def command_verify(args: argparse.Namespace) -> int:
             "restoreAuthorized": False,
             "restorePhysicallyQualified": False,
         }
+        if transport:
+            core["sshConfig"] = file_record(sources["sshConfig"])
         manifest = finalize_verified_manifest(core)
         verified_path = directory / "verified-backup.json"
         write_private_json(verified_path, manifest)
-        write_private_json(
-            Path(offsite["directory"]) / "verified-backup.json", manifest
-        )
+        if transport:
+            transport.put(verified_path)
+        else:
+            write_private_json(Path(offsite["directory"]) / "verified-backup.json", manifest)
         validate_verified_backup(verified_path)
         append_event(directory, "VERIFY", "PASS", sha256=manifest["image"]["sha256"])
     except (OperationInterrupted, KeyboardInterrupt) as error:
@@ -1894,9 +2116,7 @@ def command_restore_preflight(args: argparse.Namespace) -> int:
         device = manifest.get("device")
         if not isinstance(device, dict):
             raise RecoveryError("verified manifest has no device identity")
-        ota = inspection.get("otadata")
-        if not isinstance(ota, dict) or ota.get("activeState") != "VALID" or ota.get("selectionConsistent") is not True:
-            raise RecoveryError("restore source does not have a consistent active VALID image")
+        require_restorable_inspection(profile, inspection)
         role = load_usb_role(args.usb_registry, str(device["usbRole"]), profile)
         output = require_new_private_dir(args.output)
         append_event(output, "RESTORE-PREFLIGHT", "START", profile=profile)
@@ -2055,6 +2275,141 @@ def command_restore(args: argparse.Namespace) -> int:
     return 0
 
 
+def validate_bt_uart_evidence(path: Path, result: Mapping[str, Any],
+                              inspection: Mapping[str, Any]) -> dict[str, Any]:
+    """Offline validation of operator-bound UART2 capture; never opens a port.
+
+    PROTO 2 has neither MAC nor running-slot telemetry. These are NOT inferred
+    from READY or BT_NAME. Physical association must be attested separately.
+    """
+    require_private_dir(path.parent)
+    require_private_file(path)
+    value = load_json(path, "voxone-bt-uart-capture-v1")
+    if not identity_matches(value.get("device", {}), result["device"]):
+        raise RecoveryError("UART capture device/profile/MAC mismatch")
+    if (value.get("source") != "VoxOneBT UART2 TX17"
+            or value.get("physicalAssociationConfirmed") is not True
+            or not value.get("operator") or not value.get("approvalId")):
+        raise RecoveryError("UART2 capture requires physical association attestation")
+    start = parse_utc(value.get("startedAt"), "UART start")
+    end = parse_utc(value.get("endedAt"), "UART end")
+    if (start < parse_utc(result.get("createdAt"), "restore time") or end < start
+            or end > datetime.now(timezone.utc) + timedelta(minutes=5)):
+        raise RecoveryError("UART capture timestamps do not follow restore")
+    raw = resolve_recorded_file(path.parent, value.get("uart", {}), "UART capture")
+    if raw.stat().st_size > 1024 * 1024:
+        raise RecoveryError("UART evidence exceeds 1 MiB")
+    try:
+        lines = raw.read_text(encoding="ascii").splitlines()
+    except UnicodeError as error:
+        raise RecoveryError("UART capture is not ASCII protocol output") from error
+    if lines.count("READY") != 1:
+        raise RecoveryError("UART capture must contain exactly one READY boot")
+    if any(re.search(r"PANIC|WATCHDOG|BROWNOUT|Guru Meditation|FW_BEGIN|FW_DATA|FW_OK|ERROR", line)
+           for line in lines):
+        raise RecoveryError("UART capture contains fault/update evidence")
+    selected = inspection["voxoneBtManifests"][inspection["selectedBootSlot"]]
+    statuses, diagnostics = [], []
+    block, values = None, {}
+    for line in lines[lines.index("READY") + 1:]:
+        if line in {"STATUS_BEGIN", "DIAG_BEGIN"}:
+            if block is not None:
+                raise RecoveryError("nested UART frame")
+            block, values = line.split("_")[0], {}
+        elif line in {"STATUS_END", "DIAG_END"}:
+            if block != line.split("_")[0]:
+                raise RecoveryError("unmatched UART frame")
+            (statuses if block == "STATUS" else diagnostics).append(values)
+            block, values = None, {}
+        elif block is not None:
+            key, _, val = line.partition(" ")
+            if key in values:
+                raise RecoveryError("duplicate UART field")
+            values[key] = val
+    if block is not None or len(statuses) < 2 or len(diagnostics) < 2:
+        raise RecoveryError("incomplete UART status/diagnostic observation")
+    expected_ota = "VALID" if inspection["otadata"]["activeState"] == "VALID" else "NOT_PENDING"
+    for status in statuses:
+        if (status.get("PROTO") != "2"
+                or status.get("FW_VERSION") != selected["firmwareVersion"]
+                or status.get("OTA_STATE") != expected_ota
+                or not {"A2DP", "I2S_TX", "DIAG", "FW_UPDATE"}.issubset(status.get("CAPS", "").split())):
+            raise RecoveryError("UART firmware/protocol/capabilities/OTA mismatch")
+    uptimes = []
+    for diag in diagnostics:
+        if diag.get("RESET_REASON") not in {"POWERON", "EXTERNAL", "SOFTWARE"}:
+            raise RecoveryError("UART reset reason is not clean")
+        for key in ("UPTIME", "HEAP", "MIN_HEAP"):
+            if not re.fullmatch(r"[0-9]{1,10}", diag.get(key, "")) or not 0 < int(diag[key]) <= 0xFFFFFFFF:
+                raise RecoveryError("invalid UART diagnostic counter")
+        uptimes.append(int(diag["UPTIME"]))
+    if any(b <= a for a, b in zip(uptimes, uptimes[1:])) or uptimes[-1] - uptimes[0] < 60000:
+        raise RecoveryError("UART uptime resets or observation shorter than 60 seconds")
+    if (end - start).total_seconds() * 1000 < uptimes[-1] - uptimes[0]:
+        raise RecoveryError("UART observation exceeds capture duration")
+    return {"captureSha256": sha256_file(path), "uartSha256": sha256_file(raw),
+            "firmwareVersion": selected["firmwareVersion"], "protocol": 2,
+            "otaState": expected_ota, "readyObserved": True,
+            "uptimeObservationMs": uptimes[-1] - uptimes[0],
+            "runningSlotIndependentlyConfirmed": False, "audioQualified": False}
+
+
+def command_postcheck_bt(args: argparse.Namespace) -> int:
+    if not args.confirm_manual_app_boot:
+        print("RESULT BLOCKED: postcheck-bt requires --confirm-manual-app-boot")
+        return 2
+    try:
+        require_private_dir(args.restore_result.parent)
+        require_private_file(args.restore_result)
+        result = load_json(args.restore_result, RESTORE_RESULT_SCHEMA)
+        profile = canonical_profile(str(result.get("profile", "")))
+        if PROFILE_SPECS[profile].image_family != "voxonebt":
+            raise RecoveryError("postcheck-bt requires a VoxOneBT role")
+        manifest, source, inspection = validate_verified_backup(args.verified_manifest)
+        if (manifest["profile"] != profile
+                or not identity_matches(manifest["device"], result.get("device", {}))
+                or result.get("sourceSha256") != sha256_file(source)
+                or result.get("verifyFlashPassed") is not True):
+            raise RecoveryError("BT POSTCHECK backup/restore lineage mismatch")
+        readback = resolve_recorded_file(args.restore_result.parent,
+                                         result.get("readback", {}), "restore readback")
+        if result["readback"].get("matchesSource") is not True or not files_equal(source, readback):
+            raise RecoveryError("BT POSTCHECK readback differs from backup")
+        evidence = validate_bt_uart_evidence(args.uart_evidence, result, inspection)
+        require_outside_repo(args.output)
+        require_private_dir(args.output.parent)
+        write_private_json(args.output, {
+            "schema": POSTCHECK_SCHEMA, "createdAt": now_iso(), "profile": profile,
+            "device": result["device"], "sourceSha256": result["sourceSha256"],
+            "readbackSha256": sha256_file(readback), "uart": evidence,
+            "configPartitionsMatchRawBackup": True,
+            "physicalRestoreQualified": False, "status": "PARTIAL",
+            "limitation": "PROTO 2 has no MAC/running-slot telemetry; UART association is attested; audio HIL pending",
+        })
+    except (RecoveryError, OSError, subprocess.SubprocessError) as error:
+        print(f"RESULT BLOCKED: {error}")
+        return 1
+    print("RESULT PARTIAL: BT readback/READY/protocol/OTA checked; independent slot/audio HIL pending")
+    return 0
+
+
+def command_offsite_probe(args: argparse.Namespace) -> int:
+    """Read-only remote storage discovery. Does not accept an attestation."""
+    try:
+        transport = ssh_tools.Transport(sys.modules[__name__], args.config)
+        observed = transport.request("probe")
+        require_outside_repo(args.output)
+        require_private_dir(args.output.parent)
+        write_private_json(args.output, {"schema": "voxone-ssh-storage-observation-v1",
+                                         "createdAt": now_iso(), "storage": observed["storage"],
+                                         "physicalIndependenceConfirmed": False})
+    except (RecoveryError, OSError, KeyError) as error:
+        print(f"RESULT BLOCKED: {error}")
+        return 1
+    print("RESULT PASS: storage observed; operator media attestation still required")
+    return 0
+
+
 def command_postcheck(args: argparse.Namespace) -> int:
     if not args.confirm_manual_app_boot:
         print("RESULT BLOCKED: postcheck requires --confirm-manual-app-boot")
@@ -2065,6 +2420,8 @@ def command_postcheck(args: argparse.Namespace) -> int:
         require_private_file(restore_result_path)
         result = load_json(restore_result_path, RESTORE_RESULT_SCHEMA)
         profile = canonical_profile(str(result.get("profile", "")))
+        if PROFILE_SPECS[profile].image_family != "main":
+            raise RecoveryError("VoxOneBT requires postcheck-bt with UART evidence")
         readback_info = result.get("readback")
         if not isinstance(readback_info, dict) or readback_info.get("matchesSource") is not True:
             raise RecoveryError("restore result has no matching full readback")
@@ -2151,7 +2508,7 @@ def parser() -> argparse.ArgumentParser:
 
     identify = subparsers.add_parser("identify", help="identify a MCU already in ROM loader")
     add_runtime_arguments(identify)
-    identify.add_argument("--profile", required=True, choices=("S0", "L0"))
+    identify.add_argument("--profile", required=True, choices=tuple(PROFILE_SPECS))
     identify.add_argument("--port-role", required=True)
     identify.add_argument("--expected-mac", required=True)
     identify.add_argument("--usb-registry", type=Path, default=DEFAULT_USB_REGISTRY)
@@ -2172,7 +2529,9 @@ def parser() -> argparse.ArgumentParser:
     add_runtime_arguments(verify)
     verify.add_argument("--backup-dir", type=Path, required=True)
     verify.add_argument("--usb-registry", type=Path, default=DEFAULT_USB_REGISTRY)
-    verify.add_argument("--offsite-output", type=Path, required=True)
+    offsite = verify.add_mutually_exclusive_group(required=True)
+    offsite.add_argument("--offsite-output", type=Path)
+    offsite.add_argument("--offsite-ssh-config", type=Path)
     verify.add_argument("--offsite-attestation", type=Path, required=True)
     verify.add_argument("--confirm-rom-loader", action="store_true")
     verify.set_defaults(function=command_verify)
@@ -2207,6 +2566,17 @@ def parser() -> argparse.ArgumentParser:
     postcheck.add_argument("--output", type=Path, required=True)
     postcheck.add_argument("--confirm-manual-app-boot", action="store_true")
     postcheck.set_defaults(function=command_postcheck)
+    bt_postcheck = subparsers.add_parser("postcheck-bt", help="offline BT UART2 evidence validation")
+    bt_postcheck.add_argument("--restore-result", type=Path, required=True)
+    bt_postcheck.add_argument("--verified-manifest", type=Path, required=True)
+    bt_postcheck.add_argument("--uart-evidence", type=Path, required=True)
+    bt_postcheck.add_argument("--output", type=Path, required=True)
+    bt_postcheck.add_argument("--confirm-manual-app-boot", action="store_true")
+    bt_postcheck.set_defaults(function=command_postcheck_bt)
+    probe = subparsers.add_parser("offsite-probe", help="read-only SSH storage discovery; no serial")
+    probe.add_argument("--config", type=Path, required=True)
+    probe.add_argument("--output", type=Path, required=True)
+    probe.set_defaults(function=command_offsite_probe)
     return result
 
 

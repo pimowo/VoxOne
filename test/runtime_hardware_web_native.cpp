@@ -106,10 +106,16 @@ int main() {
 
   RuntimeHardwareWebOption inputs[3]{};
   const size_t inputCount = supportedRuntimeInputOptions(capabilities, inputs, 3);
-  assert(inputCount == 3);
+  assert(inputCount ==
+#if defined(VOXONE_PROFILE_DIN0)
+         2);
+#else
+         3);
+#endif
   assert(std::strcmp(inputs[0].value, "none") == 0);
   assert(std::strcmp(inputs[0].label, "Brak") == 0);
-  assert(hasOption(inputs, inputCount, "ec11"));
+  assert(hasOption(inputs, inputCount, "ec11") ==
+         capabilities.supportsInput(LocalInputKind::Ec11));
   assert(hasOption(inputs, inputCount, "buttons3"));
 
   RuntimeHardwareWebOption audioOutputs[5]{};
@@ -199,6 +205,23 @@ int main() {
 #else
   assert(!plannedDisplay);
 #endif
+  // DOSTĘPNE only for panels physically confirmed on this board.
+  for (size_t index = 0; index < displayRoadmapCount; ++index) {
+    const HardwareRoadmapItem& item = displayRoadmap[index];
+    if (std::strcmp(item.value, "none") == 0) continue;
+    const bool confirmed =
+#if defined(VOXONE_PROFILE_S0)
+        std::strcmp(item.value, "ssd1306_128x64") == 0;
+#elif defined(VOXONE_PROFILE_DIN0)
+        std::strcmp(item.value, "ssd1306_128x32") == 0;
+#else
+        false;
+#endif
+    assert((item.status == HardwareRoadmapStatus::Supported) == confirmed);
+    if (!confirmed)
+      assert(item.status == (item.selectable ? HardwareRoadmapStatus::Untested
+                                             : HardwareRoadmapStatus::Planned));
+  }
   const HardwareRoadmapItem* currentDisplay = findRoadmapItem(
       displayRoadmap, displayRoadmapCount,
       runtimeDisplayWebValue(current.display));
@@ -317,7 +340,7 @@ int main() {
   assert(makeRuntimeHardwareWebCandidate(
              current, capabilities, "sh1106_128x64", "ec11",
              runtimeAudioOutputWebValue(current.audio), candidate) ==
-#if defined(VOXONE_PROFILE_S0) || defined(VOXONE_PROFILE_DIN0)
+#if defined(VOXONE_PROFILE_S0)
          RuntimeHardwareValidation::Valid);
 #else
          RuntimeHardwareValidation::Unsupported);
@@ -379,7 +402,7 @@ int main() {
              current, capabilities,
              "ch1116_128x64",
              "ec11", candidate) ==
-#if defined(VOXONE_PROFILE_S0) || defined(VOXONE_PROFILE_DIN0)
+#if defined(VOXONE_PROFILE_S0)
          RuntimeHardwareValidation::Valid);
 #else
          RuntimeHardwareValidation::Unsupported);
@@ -402,8 +425,7 @@ int main() {
   const char* unsupportedDisplay = nullptr;
   for (const char* value : {"ssd1306_128x32", "ssd1306_128x64",
                             "ssd1309_128x64", "ch1116_128x64",
-                            "sh1106_128x64",
-                            "st7789_284x76", "st7796s_480x320"}) {
+                            "sh1106_128x64", "st7796s_480x320"}) {
     RuntimeDisplay parsed = RuntimeDisplay::None;
     assert(parseRuntimeDisplayWebValue(value, parsed));
     DisplayKind kind = DisplayKind::None;
@@ -529,6 +551,12 @@ int main() {
   for (unsigned value = 0; value <= 10; ++value) {
     RuntimeDisplay display = static_cast<RuntimeDisplay>(value);
     DisplayKind kind;
+    if (value == 3) {
+      // Retired identity: unknown, unnamed in WWW and never selectable.
+      assert(!runtimeDisplayKind(display, kind));
+      assert(runtimeDisplayWebValue(display) == nullptr);
+      continue;
+    }
     assert(runtimeDisplayKind(display, kind));
     const bool allowed = (display == RuntimeDisplay::None || capabilities.supportsDisplay(kind)) &&
         voxone::display_backend::implemented(display, hardware, compiled);

@@ -31,13 +31,16 @@ int main() {
   runtime.lineOutEnabled = true;
   runtime.lineOutVolume = 100;
   assert(voxone::line_out::effectiveRawVolume(runtime) ==
-         volumeUserToRaw(80, 80));
+         volumeUserToRaw(80));
   assert(voxone::line_out::effectiveUserVolume(runtime) == 80);
   runtime.maximumVolume = 1;
   runtime.lineOutVolume = 75;
   assert(voxone::line_out::effectiveRawVolume(runtime) ==
-         volumeUserToRaw(1, 1));
+         volumeUserToRaw(1));
   assert(voxone::line_out::effectiveUserVolume(runtime) == 1);
+  runtime.startupFixedVolume = 255;
+  assert(voxone::line_out::effectiveRawVolume(runtime) == 0);
+  assert(voxone::line_out::effectiveUserVolume(runtime) == 0);
 
   const UiInputContext normal{PLAYER, true, true, false, false, false,
                               false, SourceId::Web, false, false};

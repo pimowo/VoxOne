@@ -21,8 +21,8 @@ enum class DisplayKind {
   None,
   Ssd1306_128x64,
   Ssd1309_128x64,
-  St7789_284x76,
-  St7796_480x320,
+  // Value 3 is retired and must not be reused.
+  St7796_480x320 = 4,
   // Appended to preserve the persisted numeric values of existing variants.
   Ssd1306_128x32,
   Sh1106_128x64,
@@ -93,6 +93,9 @@ struct DisplayPins {
   DisplayKind backlightDisplay;
 };
 struct PowerPins { Pin button, relay; };
+// MAIN has no IR receiver backend. The planned next-generation receiver
+// (Tak/Brak, default Brak) must flip this together with its driver and tests.
+constexpr bool kIrReceiverImplemented = false;
 struct HardwareCapabilities {
   DisplaySupportMask supportedDisplays;
   AudioOutputSupportMask supportedAudioOutputs;
@@ -110,11 +113,9 @@ struct HardwareCapabilities {
   bool supportsHa;
   bool supportsDlna;
   bool supportsSdCard;
-  bool supportsIr;
+  // GPIO reservation only; it is not evidence of a working IR receiver.
+  bool irSignalReserved;
   bool supportsW5500;
-  bool supportsAux;
-  bool supportsSpdif;
-  bool supportsTda7719;
   bool needsVoxOneBtIntroductionMigration;
   bool supportsDspMini;
 
@@ -130,6 +131,10 @@ struct HardwareCapabilities {
         (supportedInputs & inputSupport(kind)) != 0;
   }
   constexpr bool hasLocalInput() const { return supportedInputs != 0; }
+  // Effective capability reported by API/WWW: a reserved pin is not enough.
+  constexpr bool supportsIrReceiver() const {
+    return irSignalReserved && kIrReceiverImplemented;
+  }
 };
 struct HardwareDescriptor {
   BoardIdentity board;
@@ -158,6 +163,10 @@ const HardwareDescriptor& currentHardware();
 const HardwareCapabilities& hardwareCapabilities();
 bool hasPinConflicts(const HardwareDescriptor& descriptor);
 bool validateDescriptor(const HardwareDescriptor& descriptor);
+// HARD_POWER is available only with an assigned external power-module output.
+inline bool powerOutputAssigned(const HardwareDescriptor& descriptor) {
+  return hasPin(descriptor.power.relay);
+}
 
 }  // namespace hardware
 }  // namespace voxone

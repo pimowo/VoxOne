@@ -72,10 +72,18 @@ CLASS = r'''
   std::recursive_mutex mutex;
   SemaphoreHandle_t m_audioTaskMutex=&mutex;
   bool m_f_running=true,m_audioDecodeReady=true;
+  std::atomic<bool> stopRequested{false};
+  bool connectionStopRequested() const {
+    return stopRequested.load(std::memory_order_acquire);
+  }
   std::atomic<uint32_t> m_decodedSampleRate{44100};
   std::atomic<uint32_t> m_decodedBitRate{0};
   std::atomic<uint32_t> m_pcmFramesWritten{0};
   std::atomic<uint32_t> m_pcmBytesWritten{0};
+  std::atomic<uint32_t> m_pcmSamplesWritten{0};
+  std::atomic<uint32_t> m_pcmResumeBaseSamples{0};
+  std::atomic<uint32_t> m_pcmResumeRemaining{0};
+  uint32_t m_pcmResumeRate=0;
   std::atomic<uint8_t> m_decodedCodec{static_cast<uint8_t>(DecodedAudioCodec::None)};
   bool m_f_internalDAC=false,m_f_forceMono=false;
   uint8_t m_i2s_num=0,m_bitsPerSample=16,m_channels=2;

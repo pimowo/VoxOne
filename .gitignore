@@ -14,3 +14,5 @@ data/data/*
 __pycache__/
 *.py[cod]
 .voxone-recovery-ap-password
+/docs/DEV_USB_PORTS.local.json
+/docs/DEV_ENVIRONMENT.local.md

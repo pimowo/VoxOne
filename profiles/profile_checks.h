@@ -8,15 +8,14 @@ constexpr bool displayMatchesLegacy(Display display, int dspModel) {
   return (display == Display::None && dspModel == DSP_DUMMY) ||
          (display == Display::Ssd1306_128x32 && dspModel == DSP_SSD1306) ||
          (display == Display::Ssd1306_128x64 && dspModel == DSP_SSD1306) ||
-         (display == Display::Ssd1309_128x64 && dspModel == DSP_SSD1305I2C) ||
-         (display == Display::St7789_284x76 && dspModel == DSP_ST7789_76) ||
          (display == Display::St7796_480x320 && dspModel == DSP_ST7796) ||
          (display == Display::Ssd1322_256x64 && dspModel == DSP_SSD1322) ||
          (display == Display::Gc9a01_240x240 && dspModel == DSP_GC9A01A);
 }
 
 constexpr bool displaySupportsVu(Display display) {
-  return display == Display::St7796_480x320;
+  return display == Display::St7796_480x320 ||
+         display == Display::Ssd1306_128x64;
 }
 
 static_assert(display_profile::activeProfile() ==
@@ -38,8 +37,7 @@ static_assert(displayMatchesLegacy(VOXONE_PROFILE_DISPLAY, DSP_MODEL),
               "Selected display backend does not match legacy DSP_MODEL");
 
 static_assert(!VOXONE_PIN_MAP_COMPLETE ||
-              (VOXONE_PROFILE_DISPLAY != Display::St7789_284x76 &&
-               VOXONE_PROFILE_DISPLAY != Display::St7796_480x320 &&
+              (VOXONE_PROFILE_DISPLAY != Display::St7796_480x320 &&
                VOXONE_PROFILE_DISPLAY != Display::Ssd1322_256x64 &&
                VOXONE_PROFILE_DISPLAY != Display::Gc9a01_240x240) ||
               (TFT_CS != 255 && TFT_DC != 255),
@@ -53,13 +51,15 @@ static_assert(!VOXONE_PIN_MAP_COMPLETE ||
                I2C_SCL != 255 && I2C_SCL != -1),
               "Complete I2C OLED profile requires I2C_SDA and I2C_SCL pins");
 
-static_assert(!VOXONE_PIN_MAP_COMPLETE || !VOXONE_HAS_ENCODER ||
+static_assert(!VOXONE_PIN_MAP_COMPLETE ||
+              (!VOXONE_HAS_ENCODER && !VOXONE_HAS_BUTTONS3) ||
               (ENC_BTNL != 255 && ENC_BTNR != 255 && ENC_BTNB != 255),
-              "EC11 compile gate requires local input A, B and KEY pins");
+              "Local input compile gate requires A, B and KEY pins");
 
 static_assert(!VOXONE_HAS_LOCAL_UI ||
-              (VOXONE_HAS_DISPLAY && VOXONE_HAS_ENCODER),
-              "Local UI compile gate requires display and encoder");
+              (VOXONE_HAS_DISPLAY &&
+               (VOXONE_HAS_ENCODER || VOXONE_HAS_BUTTONS3)),
+              "Local UI compile gate requires display and input");
 
 static_assert(!VOXONE_BT_FW_UPDATE_ENABLED || VOXONE_HAS_BT,
               "VoxOneBT firmware update requires the BT capability");
@@ -74,15 +74,11 @@ static_assert(!VOXONE_BT_FW_UPDATE_ENABLED || VOXONE_HAS_BT,
 #endif
 #endif
 
-static_assert(bool(VOXONE_HAS_VU) == displaySupportsVu(VOXONE_PROFILE_DISPLAY),
-              "VU compile gate does not match the selected display configuration");
-
-static_assert(!VOXONE_HAS_TDA7719,
-              "TDA7719 is unavailable on current hardware profiles");
-
-static_assert(!VOXONE_HAS_TDA7719 ||
-              VOXONE_PROFILE_AUDIO == AudioOutput::Pcm5102a,
-              "TDA7719 profile requires the PCM5102A audio path");
+static_assert(!VOXONE_HAS_VU || displaySupportsVu(VOXONE_PROFILE_DISPLAY),
+              "VU requires a display with a supported meter");
+static_assert(VOXONE_PROFILE_DISPLAY != Display::St7796_480x320 ||
+                  VOXONE_HAS_VU,
+              "ST7796 requires its VU capability");
 
 static_assert(!VOXONE_PIN_MAP_COMPLETE ||
               (VOXONE_PROFILE_AUDIO != AudioOutput::Pcm5102a &&

@@ -13,8 +13,13 @@ void sourceManagerRadioStopConsumed();
 void sourceManagerPlaylistSelectionCleared();
 bool sourceManagerRadioResumeAllowed();
 bool sourceManagerRadioPlayIntent();
+void sourceManagerResetForStartup();
+void sourceManagerDiscardPendingRequests();
 void sourceManagerBeginMedia(SourceId source, const char* title,
                              const char* artist);
+void sourceManagerPauseMedia();
+void sourceManagerRestorePausedMedia(SourceId source);
+void sourceManagerClearPausedMedia();
 void sourceManagerEndMedia();
 void sourceManagerReturnAfterUserMediaStop(SourceId previous);
 enum class ActiveSource : uint8_t;
@@ -44,6 +49,7 @@ struct SourceWebSnapshot {
   bool connected = false;
   DisplayPlaybackState playback = DisplayPlaybackState::Stopped;
   uint32_t sampleRate = 0;
+  char btName[97]{};
   char peerName[97]{};
   char artist[193]{};
   char title[193]{};
@@ -61,6 +67,7 @@ void sourceManagerLoop();
 void sourceManagerStopForUpdate();
 bool bluetoothSourceSelected();
 bool bluetoothAudioOutputAllowed();
+bool bluetoothSessionAuthorized();
 bool bluetoothPhysicallyConnected();
 SourceVuView sourceManagerDisplayVu(uint16_t dimension = 100);
 bool radioI2SOutputEnabled();
@@ -71,7 +78,7 @@ bool bluetoothTransportAvailable();
 bool sourceManagerStepBluetoothVolume(int8_t delta);
 bool sourceManagerSetBluetoothVolume(uint8_t user);
 void sourceManagerApplyConfiguredBluetoothVolume();
-void sourceManagerTransport(BtTransportInput input);
+bool sourceManagerTransport(BtTransportInput input);
 #endif
 
 #endif

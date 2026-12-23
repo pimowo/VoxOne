@@ -25,6 +25,7 @@ class RuntimeOled128x64Display : public Adafruit_GFX {
   void sleep();
   void wake();
   bool ready() const { return ready_; }
+  bool framebufferDirty() const { return dirty_; }
   voxone::display_profile::ControllerId activeController() const {
     return activeController_;
   }

@@ -11,10 +11,13 @@
  */
 #include "AudioEx.h"
 #include "mp3_decoder/mp3_decoder.h"
+#include "../core/pcm_resume.h"
 #include "aac_decoder/aac_decoder.h"
 #include "flac_decoder/flac_decoder.h"
 #include "../core/config.h"
 #include "../core/audio_balance.h"
+#include "../core/local_pcm_vu_policy.h"
+#include "../core/audio_visual_core.h"
 #include "../core/radio_format_detection.h"
 #include "../core/radio_http_request.h"
 #include "../core/radio_reconnect_policy.h"
@@ -443,13 +446,23 @@ void Audio::audioTaskEntry(void* context) {
 void Audio::audioTaskLoop() {
     while(m_audioTaskRunning) {
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1));
-        if(m_audioTaskRunning && m_audioDecodeReady) performAudioTask();
+        if(m_audioTaskRunning && m_audioDecodeReady &&
+           !m_transportPaused.load(std::memory_order_acquire)) {
+            performAudioTask();
+            const uint32_t current = uxTaskGetStackHighWaterMark(nullptr);
+            uint32_t observed = m_audioTaskStackHwm.load(std::memory_order_relaxed);
+            while((observed == 0 || current < observed) &&
+                  !m_audioTaskStackHwm.compare_exchange_weak(
+                      observed, current, std::memory_order_release,
+                      std::memory_order_relaxed)) {}
+        }
     }
     m_audioTaskHandle = nullptr;
     vTaskDelete(nullptr);
 }
 
 void Audio::requestAudioDecode() {
+    if(connectionStopRequested()) return;
     m_audioDecodeReady = true;
     if(m_audioTaskRunning && m_audioTaskHandle) {
         xTaskNotifyGive(m_audioTaskHandle);
@@ -460,7 +473,7 @@ void Audio::requestAudioDecode() {
 
 void Audio::performAudioTask() {
     if(m_audioTaskMutex) xSemaphoreTakeRecursive(m_audioTaskMutex, portMAX_DELAY);
-    playAudioData();
+    if(!connectionStopRequested()) playAudioData();
     if(m_audioTaskMutex) xSemaphoreGiveRecursive(m_audioTaskMutex);
 }
 
@@ -505,6 +518,7 @@ Audio::~Audio() {
 //---------------------------------------------------------------------------------------------------------------------
 void Audio::setDefaults() {
     if(m_audioTaskMutex) xSemaphoreTakeRecursive(m_audioTaskMutex, portMAX_DELAY);
+    m_pcmResumeFailure.store(0, std::memory_order_release);
     resetAudioBufferStats();
     m_audioDecodeReady = false;
     stopSong();
@@ -660,6 +674,8 @@ void Audio::connectTask(void* pvParams) {
       });
   if (completion == voxone::radio::ConnectCompletion::Invalid)
     AUDIO_ERROR("Connect worker completed in an invalid state");
+  self->m_connectTaskStackHwm.store(
+      uxTaskGetStackHighWaterMark(nullptr), std::memory_order_release);
   vTaskDelete(nullptr);
 }
 
@@ -991,7 +1007,11 @@ bool Audio::followResolutionUrl(const char* host, const char* source) {
         return resolutionError("playlist/redirect hop limit exceeded");
     AUDIO_INFO("Follow %s URL (%u/%u): %s", source, m_urlHopBudget.hops(),
                voxone::radio::kMaxResolutionHops, host);
-    return connectToHost(host, "", "", false);
+    const uint32_t resumeSamples = m_pcmResumeBaseSamples.load(std::memory_order_acquire);
+    const uint32_t resumeRate = m_pcmResumeRate;
+    const bool connected = connectToHost(host, "", "", false);
+    if(connected && resumeSamples) setPcmResumeTarget(resumeSamples, resumeRate);
+    return connected;
 }
 //---------------------------------------------------------------------------------------------------------------------
 bool Audio::httpPrint(const char* host) {
@@ -1110,7 +1130,7 @@ void Audio::showID3Tag(const char* tag, const char* value){
     if(!strcmp(tag, "IPL")) sprintf(chbuf, "Involved people list: %s", value);
     if(!strcmp(tag, "PIC")) sprintf(chbuf, "Attached picture: %s", value);
     if(!strcmp(tag, "SLT")) sprintf(chbuf, "Synchronized lyric/text: %s", value);
-    // if(!strcmp(tag, "TAL")) sprintf(chbuf, "Album/Movie/Show title: %s", value);
+    if(!strcmp(tag, "TAL")) { sprintf(chbuf, "Album/Movie/Show title: %s", value); if(audio_id3album) audio_id3album(value); }
     if(!strcmp(tag, "TBP")) sprintf(chbuf, "BPM (Beats Per Minute): %s", value);
     if(!strcmp(tag, "TCM")) sprintf(chbuf, "Composer: %s", value);
     if(!strcmp(tag, "TCO")) sprintf(chbuf, "Content type: %s", value);
@@ -1129,7 +1149,7 @@ void Audio::showID3Tag(const char* tag, const char* value){
     if(!strcmp(tag, "TOL")) sprintf(chbuf, "Original Lyricist(s)/text writer(s): %s", value);
     if(!strcmp(tag, "TOR")) sprintf(chbuf, "Original release year: %s", value);
     if(!strcmp(tag, "TOT")) sprintf(chbuf, "Original album/Movie/Show title: %s", value);
-    if(!strcmp(tag, "TP1")) sprintf(chbuf, "Lead artist(s)/Lead performer(s)/Soloist(s)/Performing group: %s", value);
+    if(!strcmp(tag, "TP1")) { sprintf(chbuf, "Lead artist(s)/Lead performer(s)/Soloist(s)/Performing group: %s", value); if(audio_id3artist) audio_id3artist(value); }
     if(!strcmp(tag, "TP2")) sprintf(chbuf, "Band/Orchestra/Accompaniment: %s", value);
     if(!strcmp(tag, "TP3")) sprintf(chbuf, "Conductor/Performer refinement: %s", value);
     if(!strcmp(tag, "TP4")) sprintf(chbuf, "Interpreted, remixed, or otherwise modified by: %s", value);
@@ -1141,7 +1161,7 @@ void Audio::showID3Tag(const char* tag, const char* value){
     if(!strcmp(tag, "TSI")) sprintf(chbuf, "Size: %s", value);
     if(!strcmp(tag, "TSS")) sprintf(chbuf, "Software/hardware and settings used for encoding: %s", value);
     if(!strcmp(tag, "TT1")) sprintf(chbuf, "Content group description: %s", value);
-    if(!strcmp(tag, "TT2")) sprintf(chbuf, "Title/Songname/Content description: %s", value);
+    if(!strcmp(tag, "TT2")) { sprintf(chbuf, "Title/Songname/Content description: %s", value); if(audio_id3title) audio_id3title(value); }
     if(!strcmp(tag, "TT3")) sprintf(chbuf, "Subtitle/Description refinement: %s", value);
     if(!strcmp(tag, "TXT")) sprintf(chbuf, "Lyricist/text writer: %s", value);
     if(!strcmp(tag, "TXX")) sprintf(chbuf, "User defined text information frame: %s", value);
@@ -1171,7 +1191,7 @@ void Audio::showID3Tag(const char* tag, const char* value){
     if(!strcmp(tag, "TEXT")) sprintf(chbuf, "Lyricist: %s", value);
     if(!strcmp(tag, "TIME")) sprintf(chbuf, "Time: %s", value);
     if(!strcmp(tag, "TIT1")) sprintf(chbuf, "Grouping: %s", value);
-    if(!strcmp(tag, "TIT2")) { sprintf(chbuf, "Title: %s", value); if(audio_id3album) audio_id3album(value); }
+    if(!strcmp(tag, "TIT2")) { sprintf(chbuf, "Title: %s", value); if(audio_id3title) audio_id3title(value); }
     if(!strcmp(tag, "TIT3")) sprintf(chbuf, "Subtitle: %s", value);
     if(!strcmp(tag, "TLAN")) sprintf(chbuf, "Language: %s", value);
     if(!strcmp(tag, "TLEN")) sprintf(chbuf, "Length (ms): %s", value);
@@ -1199,10 +1219,16 @@ void Audio::showID3Tag(const char* tag, const char* value){
     if(chbuf[0] != 0) if(audio_id3data) audio_id3data(chbuf);
 }
 //---------------------------------------------------------------------------------------------------------------------
-void Audio::unicode2utf8(char* buff, uint32_t len){
+static void unicode2utf8_bounded(char* buff, uint32_t len, size_t cap){
     // converts unicode in UTF-8, buff contains the string to be converted up to len
     // range U+1 ... U+FFFF
-    uint8_t* tmpbuff = (uint8_t*)malloc(len * 2);
+    // Bounded (H2): buff provides cap bytes; the input is buff[0..len-1] plus the byte buff[len]
+    // (terminator written by the caller), so len < cap is required. The result is written in place,
+    // at most cap - 1 bytes of UTF-8 plus NUL; a character that does not fit completely is dropped
+    // together with everything after it (no partial UTF-8 sequence).
+    if(cap == 0) return;
+    if(len >= cap) {buff[0] = 0; return;}          // contract violation: input must lie inside the buffer
+    uint8_t* tmpbuff = (uint8_t*)malloc(cap);      // result never exceeds cap - 1 bytes
     if(!tmpbuff) {log_e("out of memory"); return;}
     bool bitorder = false;
     uint16_t j = 0;
@@ -1211,7 +1237,7 @@ void Audio::unicode2utf8(char* buff, uint32_t len){
     uint8_t uni_h = 0;
     uint8_t uni_l = 0;
 
-    while(m < len - 1) {
+    while(m + 1 < len) {
         if((buff[m] == 0xFE) && (buff[m + 1] == 0xFF)) {
             bitorder = true;
             j = m + 2;
@@ -1235,6 +1261,8 @@ void Audio::unicode2utf8(char* buff, uint32_t len){
             }
 
             uint16_t uni_hl = ((uni_h << 8) | uni_l);
+            size_t need = (uni_hl < 0X80) ? 1 : (uni_hl < 0X800) ? 2 : 3;
+            if(m + need > cap - 1) break;              // next character does not fit completely: stop before it
 
             if (uni_hl < 0X80){
                 tmpbuff[m] = uni_l;
@@ -1259,6 +1287,10 @@ void Audio::unicode2utf8(char* buff, uint32_t len){
     buff[m] = 0;
     memcpy(buff, tmpbuff, m);
     if(tmpbuff){free(tmpbuff); tmpbuff = NULL;}
+}
+void Audio::unicode2utf8(char* buff, uint32_t len){
+    // only len input bytes plus the terminator are known to exist here; the ID3 parser uses the bounded form
+    unicode2utf8_bounded(buff, len, (size_t)len + 1);
 }
 //---------------------------------------------------------------------------------------------------------------------
 bool Audio::latinToUTF8(char* buff, size_t bufflen){
@@ -1598,12 +1630,18 @@ int Audio::read_ID3_Header(uint8_t *data, size_t len) {
     static char frameid[5];
     static size_t framesize = 0;
     static bool compressed = false;
+    static size_t v22FrameRemaining = 0;
+    static char v22Preview[256];
+    static size_t v22PreviewUsed = 0;
     // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
     if(m_controlCounter == 0){      /* read ID3 tag and ID3 header size */
+        if(len < 10) return 0;      // wait: ID3 header incomplete
         m_controlCounter ++;
         ID3version = 0;
         headerSize = 0;
         ehsz = 0;
+        v22FrameRemaining = 0;
+        v22PreviewUsed = 0;
         if(specialIndexOf(data, "ID3", 4) != 0) { // ID3 not found
             AUDIO_INFO("file has no mp3 tag, skip metadata");
             m_audioDataSize = m_contentlength;
@@ -1639,6 +1677,7 @@ int Audio::read_ID3_Header(uint8_t *data, size_t len) {
     }
     // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
     if(m_controlCounter == 1){      // compute extended header size if exists
+        if(m_f_exthdr && len < 4) return 0; // wait: extended header size incomplete
         m_controlCounter ++;
         if(m_f_exthdr) {
             AUDIO_INFO("ID3 extended header");
@@ -1654,6 +1693,7 @@ int Audio::read_ID3_Header(uint8_t *data, size_t len) {
     }
     // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
     if(m_controlCounter == 2){      // skip extended header if exists
+        if(ehsz > 0 && len < static_cast<size_t>(ehsz > 256 ? 256 : ehsz)) return 0; // wait: never return more than len
         if(ehsz > 256) {
             ehsz -=256;
             headerSize -= 256;
@@ -1669,6 +1709,7 @@ int Audio::read_ID3_Header(uint8_t *data, size_t len) {
             m_controlCounter = 99;
             return 0;
         }
+        if(len < 4) return 0;       // wait: frame id incomplete
         m_controlCounter ++;
         frameid[0] = *(data + 0);
         frameid[1] = *(data + 1);
@@ -1686,6 +1727,7 @@ int Audio::read_ID3_Header(uint8_t *data, size_t len) {
     }
     // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
     if(m_controlCounter == 4){  // get the frame size
+        if(len < 6 || ((*(data + 5) & 0x80) && len < 10)) return 0; // wait: size/flags(/decompsize) incomplete
         m_controlCounter = 6;
 
         if(ID3version == 4){
@@ -1714,6 +1756,7 @@ int Audio::read_ID3_Header(uint8_t *data, size_t len) {
     }
     // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
     if(m_controlCounter == 5){      // If the frame is larger than 256 bytes, skip the rest
+        if(len < (framesize > 256 ? 256 : framesize)) return 0; // wait: never return more than len
         if(framesize > 256){
             framesize -= 256;
             headerSize -= 256;
@@ -1727,9 +1770,10 @@ int Audio::read_ID3_Header(uint8_t *data, size_t len) {
     }
     // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
     if(m_controlCounter == 6){      // Read the value
+        if(!startsWith(tag, "APIC") && len < (framesize > 255 ? 255 : framesize)) return 0; // wait: value incomplete
         m_controlCounter = 5;       // only read 256 bytes
         char value[256];
-        char ch = *(data + 0);
+        char ch = len ? *(data + 0) : 0; // no read beyond len; unused when len == 0 (APIC or empty frame)
         // $00 – ISO-8859-1 (LATIN-1, Identical to ASCII for values smaller than 0x80).
         // $01 – UCS-2 encoded Unicode with BOM, in ID3v2.2 and ID3v2.3.
         // $02 – UTF-16BE encoded Unicode without BOM, in ID3v2.4.
@@ -1750,7 +1794,7 @@ int Audio::read_ID3_Header(uint8_t *data, size_t len) {
         headerSize -= fs;
         value[fs] = 0;
         if(isUnicode && fs > 1) {
-            unicode2utf8(value, fs);   // convert unicode to utf-8 U+0020...U+07FF
+            unicode2utf8_bounded(value, fs, sizeof(value));   // convert unicode to utf-8, result fits in value
         }
         if(!isUnicode){
             uint16_t j = 0, k = 0;
@@ -1773,31 +1817,51 @@ int Audio::read_ID3_Header(uint8_t *data, size_t len) {
 
     // -- section V2.2 only , greater Vers above ----
     if(m_controlCounter == 10){ // frames in V2.2, 3bytes identifier, 3bytes size descriptor
+        if(headerSize == 0) {
+            m_controlCounter = 99;
+            return 0;
+        }
+        if(headerSize < 6) {
+            m_controlCounter = 98;
+            return 0;
+        }
+        if(len < 6) return 0;
         frameid[0] = *(data + 0);
         frameid[1] = *(data + 1);
         frameid[2] = *(data + 2);
         frameid[3] = 0;
         for(uint8_t i = 0; i < 4; i++) tag[i] = frameid[i]; // tag = frameid
-        headerSize -= 3;
-        size_t len = bigEndian(data + 3, 3);
-        headerSize -= 3;
-        headerSize -= len;
-        char value[256];
-        size_t tmp = len;
-        if(tmp > 254) tmp = 254;
-        memcpy(value, (data + 7), tmp);
-        value[tmp+1] = 0;
-        chbuf[0] = 0;
-
-        showID3Tag(tag, value);
-        if(len == 0) m_controlCounter = 98;
-
-        return 3 + 3 + len;
+        v22FrameRemaining = bigEndian(data + 3, 3);
+        if(v22FrameRemaining > headerSize - 6) {
+            m_controlCounter = 98; // malformed frame: skip only the remaining tag bytes
+            return 0;
+        }
+        headerSize -= 6;
+        v22PreviewUsed = 0;
+        m_controlCounter = v22FrameRemaining == 0 ? 98 : 11;
+        return 6;
+    }
+    if(m_controlCounter == 11){ // consume a V2.2 frame over successive buffer fills
+        const size_t consumed = std::min(v22FrameRemaining, len);
+        if(consumed == 0) return 0;
+        const size_t previewBytes = std::min(consumed, sizeof(v22Preview) - 1 - v22PreviewUsed);
+        memcpy(v22Preview + v22PreviewUsed, data, previewBytes);
+        v22PreviewUsed += previewBytes;
+        v22FrameRemaining -= consumed;
+        headerSize -= consumed;
+        if(v22FrameRemaining == 0) {
+            v22Preview[v22PreviewUsed] = 0;
+            chbuf[0] = 0;
+            showID3Tag(tag, v22PreviewUsed > 0 ? v22Preview + 1 : v22Preview);
+            m_controlCounter = 10;
+        }
+        return consumed;
     }
     // -- end section V2.2 -----------
 
     // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
     if(m_controlCounter == 98){ // skip all ID3 metadata (mostly spaces)
+        if(len < (headerSize > 256 ? 256 : headerSize)) return 0; // wait: never return more than len
         if(headerSize > 256) {
             headerSize -=256;
             return 256;
@@ -1809,6 +1873,7 @@ int Audio::read_ID3_Header(uint8_t *data, size_t len) {
     }
     // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
     if(m_controlCounter == 99){ //  exist another ID3tag?
+        if(len < 3) return 0;       // wait: next-tag signature incomplete (side effects below run once)
         m_audioDataStart += id3Size;
         vTaskDelay(30);
         if((*(data + 0) == 'I') && (*(data + 1) == 'D') && (*(data + 2) == '3')) {
@@ -2126,6 +2191,10 @@ uint32_t Audio::stopSong() {
                          std::memory_order_release);
     m_pcmFramesWritten.store(0, std::memory_order_release);
     m_pcmBytesWritten.store(0, std::memory_order_release);
+    m_pcmSamplesWritten.store(0, std::memory_order_release);
+    m_pcmResumeBaseSamples.store(0, std::memory_order_release);
+    m_pcmResumeRemaining.store(0, std::memory_order_release);
+    m_pcmResumeRate = 0;
     m_audioDecodeReady = false;
     cancelPcmOutput();
     memset(m_outBuff, 0, sizeof(m_outBuff));     //Clear OutputBuffer
@@ -2158,13 +2227,13 @@ void Audio::playI2Sremains() { // returns true if all dma_buffs flushed
 //---------------------------------------------------------------------------------------------------------------------
 bool Audio::playChunk() {
     // If we've got data, try and pump it out..
-    if(!radioCanUseI2S()) {
+    if(connectionStopRequested() || !radioCanUseI2S()) {
         m_validSamples = 0;
         m_curSample = 0;
         return false;
     }
     voxone::i2s_output::Guard outputGuard(kI2SOutputLockWait);
-    if(!outputGuard || !radioCanUseI2S()) {
+    if(!outputGuard || connectionStopRequested() || !radioCanUseI2S()) {
         m_validSamples = 0;
         m_curSample = 0;
         return false;
@@ -2227,7 +2296,6 @@ bool Audio::playChunk() {
             }
         }
         if(getChannels() == 2) {
-            m_curSample = 0;
             while(m_validSamples) {
                 if(!m_f_forceMono) { // stereo mode
                     sample[LEFTCHANNEL]  = m_outBuff[m_curSample * 2];
@@ -2238,7 +2306,10 @@ bool Audio::playChunk() {
                     sample[LEFTCHANNEL] = xy;
                     sample[RIGHTCHANNEL] = xy;
                 }
-                playSample(sample);
+                if(!playSample(sample)) {
+                    log_e("can't send");
+                    return false;
+                }
                 m_validSamples--;
                 m_curSample++;
             }
@@ -2252,80 +2323,43 @@ bool Audio::playChunk() {
     return false;
 }
 
-/*
- * Shamelessly borrowed from @schreibfaul1 https://github.com/schreibfaul1/ESP32-audioI2S/blob/1296374fc513a6d6bfaa3b1ca08f6ba938b18d99/src/Audio.cpp#L5030
- */
+// Shared PCM metering: the legacy cnt0 cascade missed its sample counter.
 void Audio::_computeVUlevel(int16_t sample[2]) {
-  if(!config.audioVuMeterEnabled()) return;
-  static uint8_t sampleArray[2][4][8] = {0};
-  static uint8_t cnt0 = 0, cnt1 = 0, cnt2 = 0, cnt3 = 0, cnt4 = 0;
-  static bool    f_vu = false;
-
-  auto avg = [&](uint8_t* sampArr) { // lambda, inner function, compute the average of 8 samples
-    uint16_t av = 0;
-    for(int i = 0; i < 8; i++) { av += sampArr[i]; }
-    return av >> 3;
-  };
-
-  auto largest = [&](uint8_t* sampArr) { // lambda, inner function, compute the largest of 8 samples
-    uint16_t maxValue = 0;
-    for(int i = 0; i < 8; i++) {
-      if(maxValue < sampArr[i]) maxValue = sampArr[i];
-    }
-    return maxValue;
-  };
-
-  if(cnt0 == 64) {
-    cnt0 = 0;
-    cnt1++;
-  }
-  if(cnt1 == 8) {
-    cnt1 = 0;
-    cnt2++;
-  }
-  if(cnt2 == 8) {
-    cnt2 = 0;
-    cnt3++;
-  }
-  if(cnt3 == 8) {
-    cnt3 = 0;
-    cnt4++;
-    f_vu = true;
-  }
-  if(cnt4 == 8) { cnt4 = 0; }
-
-  if(!cnt0) { // store every 64th sample in the array[0]
-    sampleArray[LEFTCHANNEL][0][cnt1] = abs(sample[LEFTCHANNEL] >> 7);
-    sampleArray[RIGHTCHANNEL][0][cnt1] = abs(sample[RIGHTCHANNEL] >> 7);
-  }
-  if(!cnt1) { // store argest from 64 * 8 samples in the array[1]
-    sampleArray[LEFTCHANNEL][1][cnt2] = largest(sampleArray[LEFTCHANNEL][0]);
-    sampleArray[RIGHTCHANNEL][1][cnt2] = largest(sampleArray[RIGHTCHANNEL][0]);
-  }
-  if(!cnt2) { // store avg from 64 * 8 * 8 samples in the array[2]
-    sampleArray[LEFTCHANNEL][2][cnt3] = largest(sampleArray[LEFTCHANNEL][1]);
-    sampleArray[RIGHTCHANNEL][2][cnt3] = largest(sampleArray[RIGHTCHANNEL][1]);
-  }
-  if(!cnt3) { // store avg from 64 * 8 * 8 * 8 samples in the array[3]
-    sampleArray[LEFTCHANNEL][3][cnt4] = avg(sampleArray[LEFTCHANNEL][2]);
-    sampleArray[RIGHTCHANNEL][3][cnt4] = avg(sampleArray[RIGHTCHANNEL][2]);
-  }
-  if(f_vu) {
-    f_vu = false;
-    vuLeft = avg(sampleArray[LEFTCHANNEL][3]);
-    config.observeVuLevel(vuLeft);
-    vuRight = avg(sampleArray[RIGHTCHANNEL][3]);
-    config.observeVuLevel(vuRight);
-  }
-  cnt1++;
+  const bool configured = voxone::vu::localPcmVuActive(
+      config.audioVuMeterEnabled(), voxone::vu::fixedM0Ssd1322Vu());
+#if defined(VOXONE_PROFILE_L0) && VOXONE_PROFILE_L0
+  // Spectrum can be selected while the optional legacy VU widget is off.
+  (void)configured;
+#else
+  if (!configured) return;
+#endif
+  // Replaces the broken cnt0 cascade with a rate-aware 30 ms PCM window.
+  static uint16_t sampleInWindow = 0;
+  static uint16_t window = 0;
+  if (!window) window = voxone::audio_visual::windowFramesForRate(getSampleRate());
+  const bool boundary = ++sampleInWindow >= window;
+  const uint32_t now = boundary ? millis() : 0;
+  if (boundary) sampleInWindow = 0;
+  voxone::audio_visual::tap(voxone::audio_visual::Stream::Local).push(
+      sample[LEFTCHANNEL], sample[RIGHTCHANNEL], now, window);
+  if (boundary)
+    window = voxone::audio_visual::windowFramesForRate(getSampleRate());
 }
 
 uint16_t Audio::get_VUlevel(uint16_t dimension){
-  const uint16_t threshold = config.vuThresholdSnapshot();
-  if(!config.audioVuMeterEnabled() || threshold==0) return 0;
-  uint8_t L = map(vuLeft, threshold, 0, 0, dimension);
-  uint8_t R = map(vuRight, threshold, 0, 0, dimension);
-  return (L << 8) | R;
+  if (dimension > 100) dimension = 100;
+  uint16_t left = 0, right = 0;
+  if (!voxone::audio_visual::tap(voxone::audio_visual::Stream::Local)
+           .peak(millis(), left, right))
+    return static_cast<uint16_t>((dimension << 8) | dimension);
+  const uint8_t scaledLeft = static_cast<uint8_t>(
+      voxone::audio_visual::normalizePeak(
+          left, voxone::audio_visual::kLocalPcmFullScale) * dimension / 100);
+  const uint8_t scaledRight = static_cast<uint8_t>(
+      voxone::audio_visual::normalizePeak(
+          right, voxone::audio_visual::kLocalPcmFullScale) * dimension / 100);
+  return static_cast<uint16_t>(((dimension - scaledLeft) << 8) |
+                               (dimension - scaledRight));
 }
 //---------------------------------------------------------------------------------------------------------------------
 
@@ -2907,10 +2941,17 @@ void Audio::processWebFile() {
     if(!m_contentlength) {log_e("webfile without contentlength!"); stopSong(); return;} // guard
 
     uint32_t availableBytes = 0;
+    bool localFileAtEnd = false;
+    uint64_t localFilePosition = 0;
     if(m_localFileActive) {
         SdFileIoGuard fileIo(m_localFileUsesSd);
-        if(fileIo)
+        if(fileIo) {
             availableBytes = static_cast<uint32_t>(m_localFile.available());
+            localFilePosition = m_localFile.position();
+            localFileAtEnd = voxone::audio::localFileAtEnd(
+                m_contentlength, m_localFile.size(), localFilePosition,
+                availableBytes);
+        }
     } else {
         availableBytes = static_cast<uint32_t>(_client->available());
     }
@@ -2936,12 +2977,23 @@ void Audio::processWebFile() {
         // AudioTask must remain able to consume/decode already buffered data
         // while the TFT finishes its current transaction and SD reads a burst.
         InBuff.lock();
+        const uint32_t totalFreeSpace = static_cast<uint32_t>(InBuff.freeSpace());
+        const uint32_t contiguousWriteSpace = static_cast<uint32_t>(InBuff.writeSpace());
         availableBytes = voxone::audio::localFileReadRequest(
-            availableBytes, static_cast<uint32_t>(InBuff.writeSpace()),
-            permittedBytes);
+            availableBytes, contiguousWriteSpace, totalFreeSpace, permittedBytes);
+        const bool ringTailRead = availableBytes > 0 &&
+            contiguousWriteSpace < voxone::audio::kLocalFileMinimumReadBytes &&
+            totalFreeSpace > contiguousWriteSpace;
         uint8_t* writePointer = InBuff.getWritePtr();
         InBuff.unlock();
         bytesAddedToBuffer = readClient(writePointer, availableBytes);
+        if(ringTailRead)
+            Serial.printf("##[SD-WRAP]# fatPos=%llu request=%lu read=%d free=%lu tail=%lu\n",
+                          static_cast<unsigned long long>(localFilePosition),
+                          static_cast<unsigned long>(availableBytes),
+                          static_cast<int>(bytesAddedToBuffer),
+                          static_cast<unsigned long>(totalFreeSpace),
+                          static_cast<unsigned long>(contiguousWriteSpace));
         InBuff.lock();
     } else {
         InBuff.lock();
@@ -2958,8 +3010,14 @@ void Audio::processWebFile() {
     }
     InBuff.unlock();
 
-    if(voxone::audio::webFileDataComplete(
-           m_contentlength, byteCounter, m_audioDataStart, m_audioDataSize)) {
+    const bool countedBodyComplete = voxone::audio::webFileDataComplete(
+        m_contentlength, byteCounter, m_audioDataStart, m_audioDataSize);
+    if(localFileAtEnd && !countedBodyComplete && !m_webFileDataComplete)
+        Serial.printf("##[SD]# verified file EOF size=%lu counted=%lu buffered=%u\n",
+                      static_cast<unsigned long>(m_contentlength),
+                      static_cast<unsigned long>(byteCounter),
+                      static_cast<unsigned>(InBuff.bufferFilled()));
+    if(countedBodyComplete || localFileAtEnd) {
         m_webFileDataComplete = true;
     }
 
@@ -2975,7 +3033,11 @@ void Audio::processWebFile() {
     // we have a webfile, read the file header first - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
     if(m_controlCounter != 100){
         const uint32_t headerBytes = m_codec == CODEC_WAV
-            ? static_cast<uint32_t>(InBuff.bufferFilled()) : availableBytes;
+            ? static_cast<uint32_t>(InBuff.bufferFilled())
+            : m_codec == CODEC_MP3
+                ? static_cast<uint32_t>(std::min(InBuff.bufferFilled(),
+                                                 static_cast<size_t>(maxFrameSize)))
+                : availableBytes;
         InBuff.bytesWasRead(readAudioHeader(headerBytes));
         return;
     }
@@ -2987,6 +3049,17 @@ void Audio::processWebFile() {
                 requestAudioDecode();
                 return;
             }
+        }
+        if(m_audioTaskMutex)
+            xSemaphoreTakeRecursive(m_audioTaskMutex, portMAX_DELAY);
+        const bool resumeIncomplete =
+            m_pcmResumeRemaining.load(std::memory_order_acquire) != 0;
+        if(m_audioTaskMutex) xSemaphoreGiveRecursive(m_audioTaskMutex);
+        if(resumeIncomplete) {
+            AUDIO_ERROR("Resume position is beyond available audio");
+            m_pcmResumeFailure.store(2, std::memory_order_release);
+            stopSong();
+            return;
         }
         playI2Sremains();
         stopSong(); // Correct close when play known length sound #74 and before callback #11
@@ -3332,7 +3405,9 @@ bool Audio::parseHttpResponseHeader() { // this is the response to a GET / reque
     if(getDatamode() != HTTP_RESPONSE_HEADER) return false;
     if(_client->available() == 0) {
       if (notavailablefor == 0) notavailablefor = millis();
-      if (millis() - notavailablefor > HEADER_TIMEOUT) {
+      // No buffered header bytes remain after FIN/RST. End this attempt so
+      // Player can apply its existing reconnect/STOP policy immediately.
+      if (!_client->connected() || millis() - notavailablefor > HEADER_TIMEOUT) {
         notavailablefor = 0;
         if(audio_showstation) audio_showstation("");
         if(audio_icydescription) audio_icydescription("");
@@ -3341,6 +3416,11 @@ bool Audio::parseHttpResponseHeader() { // this is the response to a GET / reque
         m_lastHost[0] = '\0';
         setDatamode(AUDIO_NONE);
         stopSong();
+      } else {
+        // A running Player has no idle queue wait. On dual-core Arduino,
+        // returning here without blocking starves IDLE0 until its WDT fires.
+        // Keep the header deadline, but give idle one scheduler tick.
+        vTaskDelay(1);
       }
       return false;
     }
@@ -3881,6 +3961,9 @@ int Audio::findNextSync(uint8_t* data, size_t len){
 }
 //---------------------------------------------------------------------------------------------------------------------
 int Audio::sendBytes(uint8_t* data, size_t len) {
+    // STOP/source change is published by another task. A decoded frame may be
+    // in progress, but the skip path must not deliver it to I2S afterward.
+    if(connectionStopRequested()) return 0;
     int bytesLeft;
     static bool f_setDecodeParamsOnce = true;
     int nextSync = 0;
@@ -3891,6 +3974,7 @@ int Audio::sendBytes(uint8_t* data, size_t len) {
         return nextSync;
     }
     // m_f_playing is true at this pos
+    m_curSample = 0;
     bytesLeft = len;
     int ret = 0;
     int bytesDecoded = 0;
@@ -3908,6 +3992,7 @@ int Audio::sendBytes(uint8_t* data, size_t len) {
     }
 
     bytesDecoded = len - bytesLeft;
+    if(connectionStopRequested()) return bytesDecoded;
     if(bytesDecoded == 0 && ret == 0){ // unlikely framesize
             if(audio_info) audio_info("framesize is 0, start decoding again");
             m_f_playing = false; // seek for new syncword
@@ -4003,6 +4088,36 @@ int Audio::sendBytes(uint8_t* data, size_t len) {
                              std::memory_order_release);
     }
 
+    if(m_pcmResumeRemaining.load(std::memory_order_acquire) && m_validSamples > 0) {
+        // Decode normally so VBR MP3 and FLAC frames retain their real sample
+        // timeline. Prefetched transport bytes are never treated as playhead.
+        uint32_t remaining = m_pcmResumeRemaining.load(std::memory_order_relaxed);
+        const auto seek = voxone::pcm_resume::consume(
+            remaining, m_pcmResumeRate, decodedSampleRate,
+            getBitsPerSample(), m_curSample, m_validSamples);
+        if(seek == voxone::pcm_resume::Result::Unsupported ||
+           m_streamType != ST_WEBFILE) {
+            m_pcmResumeFailure.store(1, std::memory_order_release);
+            stopSong();
+            return bytesDecoded;
+        }
+        m_pcmResumeRemaining.store(remaining, std::memory_order_release);
+        if(seek == voxone::pcm_resume::Result::Skipping) return bytesDecoded;
+    }
+    if(m_pcmResumeBaseSamples.load(std::memory_order_acquire) &&
+       !m_pcmResumeRemaining.load(std::memory_order_acquire) &&
+       !m_pcmSamplesWritten.load(std::memory_order_acquire) &&
+       m_validSamples > 0) {
+        const int16_t firstLeft = m_outBuff[m_curSample * getChannels()];
+        const int16_t firstRight = getChannels() == 2
+            ? m_outBuff[m_curSample * 2 + 1] : firstLeft;
+        Serial.printf("##[RESUME]# reached sample=%lu rate=%lu codec=%u firstL=%d firstR=%d\n",
+                      static_cast<unsigned long>(m_pcmResumeBaseSamples.load()),
+                      static_cast<unsigned long>(decodedSampleRate),
+                      static_cast<unsigned>(m_codec),
+                      static_cast<int>(firstLeft), static_cast<int>(firstRight));
+    }
+
     if(audio_process_extern){
         bool continueI2S = false;
         audio_process_extern(m_outBuff, m_validSamples, &continueI2S);
@@ -4020,10 +4135,12 @@ int Audio::sendBytes(uint8_t* data, size_t len) {
             break;
         }
     }
+    if(connectionStopRequested()) pcmFrameWritten = false;
     if(pcmFrameWritten) {
         m_pcmFramesWritten.fetch_add(1, std::memory_order_release);
         m_pcmBytesWritten.fetch_add(pcmSamples * sizeof(uint32_t),
                                     std::memory_order_release);
+        m_pcmSamplesWritten.fetch_add(pcmSamples, std::memory_order_release);
     }
     if(pcmFrameWritten && m_pcmOutputArmed.exchange(
                               false, std::memory_order_acq_rel))
@@ -4221,6 +4338,9 @@ uint32_t Audio::getBitRate(bool avg){
 }
 //---------------------------------------------------------------------------------------------------------------------
 bool Audio::playSample(int16_t sample[2]) {
+    // The producer can publish STOP while this frame is being written.
+    // Drain the remainder without touching I2S; loopTask owns cleanup.
+    if (connectionStopRequested()) return true;
     if (!radioCanUseI2S()) return true;
 
     if (getBitsPerSample() == 8) { // Upsample from unsigned 8 bits to signed 16 bits

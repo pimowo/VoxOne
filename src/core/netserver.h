@@ -283,6 +283,7 @@ class NetServer {
 bool restoreWebUpdateData();
 bool systemRestartPending();
 void requestSystemRestart();
+void serviceSystemRestart();
 bool securityWebSocketText(uint32_t clientId, const char* message);
 void securityWebSocketTextAll(const char* message);
 extern NetServer netserver;

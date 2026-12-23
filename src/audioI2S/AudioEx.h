@@ -174,6 +174,29 @@ public:
       return m_pcmOutputReady.exchange(false, std::memory_order_acq_rel);
     }
     uint64_t transportProgressBytes() const { return m_transportProgressBytes; }
+    // Position is accepted PCM sample frames, not bytes prefetched into InBuff.
+    uint64_t pcmPositionSamples() const {
+      return static_cast<uint64_t>(m_pcmResumeBaseSamples.load(
+                 std::memory_order_acquire)) +
+             m_pcmSamplesWritten.load(std::memory_order_acquire);
+    }
+    uint32_t pcmResumeTargetSamples() const {
+      return m_pcmResumeBaseSamples.load(std::memory_order_acquire);
+    }
+    uint32_t pcmResumeSkippedSamples() const {
+      const uint32_t target = pcmResumeTargetSamples();
+      const uint32_t remaining = m_pcmResumeRemaining.load(
+          std::memory_order_acquire);
+      return remaining <= target ? target - remaining : 0;
+    }
+    void setPcmResumeTarget(uint32_t samples, uint32_t sampleRate) {
+      m_pcmResumeBaseSamples.store(samples, std::memory_order_release);
+      m_pcmResumeRemaining.store(samples, std::memory_order_release);
+      m_pcmResumeRate = sampleRate;
+    }
+    uint8_t takePcmResumeFailure() {
+      return m_pcmResumeFailure.exchange(0, std::memory_order_acq_rel);
+    }
     bool transportConnected() const {
       return m_localFileActive ? !m_webFileDataComplete
                                : (_client && _client->connected());
@@ -188,6 +211,9 @@ public:
     bool startAudioTask();
     void stopAudioTask();
     bool audioTaskRunning() const { return m_audioTaskRunning; }
+    void setTransportPaused(bool paused) {
+      m_transportPaused.store(paused, std::memory_order_release);
+    }
     void loop();
     void serviceDeferredCleanup();
     uint32_t stopSong();
@@ -206,6 +232,12 @@ public:
           m_decodedSampleRate.load(std::memory_order_acquire),
           m_pcmFramesWritten.load(std::memory_order_acquire),
           m_pcmBytesWritten.load(std::memory_order_acquire)};
+    }
+    uint32_t audioTaskStackHighWaterMark() const {
+      return m_audioTaskStackHwm.load(std::memory_order_acquire);
+    }
+    uint32_t connectTaskStackHighWaterMark() const {
+      return m_connectTaskStackHwm.load(std::memory_order_acquire);
     }
     uint8_t  getBitsPerSample();
     uint8_t  getChannels();
@@ -523,7 +555,15 @@ private:
     std::atomic<uint32_t> m_decodedBitRate{0};      // same decoded PCM boundary
     std::atomic<uint32_t> m_pcmFramesWritten{0};    // complete decoder frames sent to I2S
     std::atomic<uint32_t> m_pcmBytesWritten{0};     // accepted I2S DMA bytes, wraps after ~6 h
-    std::atomic<uint8_t> m_decodedCodec{static_cast<uint8_t>(DecodedAudioCodec::None)};
+    std::atomic<uint32_t> m_pcmResumeBaseSamples{0};
+    std::atomic<uint32_t> m_pcmSamplesWritten{0};
+    std::atomic<uint32_t> m_pcmResumeRemaining{0};  // decoded samples to discard
+    uint32_t m_pcmResumeRate = 0;
+    std::atomic<uint8_t> m_pcmResumeFailure{0};
+    std::atomic<uint32_t> m_audioTaskStackHwm{0};
+    std::atomic<uint32_t> m_connectTaskStackHwm{0};
+    std::atomic<uint8_t> m_decodedCodec{
+        static_cast<uint8_t>(DecodedAudioCodec::None)};
     uint32_t        m_bitRate=0;                    // current bitrate given fom decoder
     uint32_t        m_avr_bitrate = 0;              // average bitrate, median computed by VBR
     voxone::audio::FlacBitrateMeter m_flacBitrateMeter;
@@ -578,6 +618,7 @@ private:
     bool            m_f_playing = false;            // valid mp3 stream recognized
     std::atomic<bool> m_pcmOutputArmed{false};       // wait for the first decoded PCM frame
     std::atomic<bool> m_pcmOutputReady{false};       // first frame reached I2S while DAC was muted
+    std::atomic<bool> m_transportPaused{false};
     bool            m_f_forceMono = false;          // if true stereo -> mono
     bool            m_f_internalDAC = false;        // false: output vis I2S, true output via internal DAC
     bool            m_f_i2sInstalled = false;

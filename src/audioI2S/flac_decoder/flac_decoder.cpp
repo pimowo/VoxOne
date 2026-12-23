@@ -11,6 +11,7 @@
  *
  */
 #include "flac_decoder.h"
+#include "flac_bitrate_math.h"
 #include "../../hardware/hardware_descriptor.h"
 #include <esp_heap_caps.h>
 #include "vector"
@@ -410,11 +411,9 @@ uint32_t FLACGetSampRate(){
 }
 //----------------------------------------------------------------------------------------------------------------------
 uint32_t FLACGetBitRate(){
-    if(FLACMetadataBlock->totalSamples){
-        float BitsPerSamp = (float)FLACMetadataBlock->audioDataLength / (float)FLACMetadataBlock->totalSamples * 8;
-        return ((uint32_t)BitsPerSamp * FLACMetadataBlock->sampleRate);
-    }
-    return 0;
+    return flacAverageBitrate(FLACMetadataBlock->audioDataLength,
+                             FLACMetadataBlock->totalSamples,
+                             FLACMetadataBlock->sampleRate);
 }
 //----------------------------------------------------------------------------------------------------------------------
 uint32_t FLACGetAudioFileDuration() {

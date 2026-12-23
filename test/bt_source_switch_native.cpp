@@ -23,15 +23,17 @@ int main() {
   bt.playback = BtPlayback::Playing;
   unsigned transportCommands = 0;
 
-  // A connection edge may select BT, but selection never issues transport.
-  assert(sources.observe(bt).reason == SourceChangeReason::BtConnect);
+  // A connection edge changes only physical state, never source selection.
+  assert(!sources.observe(bt).activeChanged);
   assert(transportCommands == 0);
+  assert(sources.active() == ActiveSource::Radio);
+  assert(sources.select(ActiveSource::Bluetooth, bt).activeChanged);
   assert(route(sources, bt).btOutput);
   DisplaySourceView view{};
   sources.displayView(view);
   assert(view.playback == DisplayPlaybackState::Playing);
 
-  // E: leaving and re-entering BT changes only the local audio route.
+  // Leaving and re-entering BT changes only the local audio route.
   assert(sources.cycle(bt).reason == SourceChangeReason::Manual);
   assert(sources.bluetoothPhysicallyConnected());
   assert(bt.playback == BtPlayback::Playing);

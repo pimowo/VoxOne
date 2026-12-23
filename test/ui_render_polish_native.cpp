@@ -3,6 +3,7 @@
 #include <fstream>
 #include <iterator>
 #include <string>
+#include "../src/core/system_screen_model.h"
 
 namespace {
 std::string readFile(const char* path) {
@@ -29,15 +30,34 @@ int main() {
          std::string::npos);
   assert(carousel.find("const uint16_t itemForeground") != std::string::npos);
   assert(carousel.find("const uint16_t itemBackground") != std::string::npos);
+  assert(carousel.find("renderSourceScreen(theme, model") != std::string::npos);
+  assert(carousel.find("dsp.fillRect(0, position.top") != std::string::npos);
+  assert(std::string(voxone::system_screen::kSourceTitle) == "Źródło");
+  assert(std::string(voxone::system_screen::kGoodbye) == "Do widzenia!");
+  assert(std::string(voxone::system_screen::bootSsid(nullptr)).empty());
+  assert(std::string(voxone::system_screen::bootSsid("Dom")).compare("Dom") == 0);
+  assert(std::string(voxone::system_screen::currentIp(false, "192.0.2.1", 64)).empty());
+  assert(std::string(voxone::system_screen::currentIp(true, "192.0.2.1", 32)).empty());
+  assert(std::string(voxone::system_screen::currentIp(true, "192.0.2.1", 64)) == "192.0.2.1");
+  assert(std::string(voxone::system_screen::volumeScreenIp(true, "192.0.2.1")) ==
+         "192.0.2.1");
+  assert(std::string(voxone::system_screen::volumeScreenIp(false, "192.0.2.1")).empty());
+  char volume[8]{};
+  voxone::system_screen::volumeScreenPercent(volume, sizeof(volume), 47);
+  assert(std::string(volume) == "47%");
+  voxone::system_screen::volumeScreenPercent(volume, sizeof(volume), 100);
+  assert(std::string(volume) == "100%");
+  voxone::system_screen::volumePercent(volume, sizeof(volume), 47, false);
+  assert(std::string(volume) == "47%");
+  voxone::system_screen::volumePercent(volume, sizeof(volume), 47, true);
+  assert(std::string(volume) == "MUTE");
+  voxone::system_screen::volumePercent(volume, sizeof(volume), 47, false, true);
+  assert(std::string(volume) == "LINE");
 
-  assert(displayHeader.find("_yamahaTopSignature") != std::string::npos);
-  assert(displayHeader.find("_yamahaMetadataSignature") != std::string::npos);
-  assert(display.find("yamahaViewSignature") == std::string::npos);
-  assert(display.find("if (!_yamahaDrawn) dsp.fillScreen(kBackground);") !=
+  assert(displayHeader.find("_yamahaDrawn") != std::string::npos);
+  assert(display.find("voxone::spectrum_preview::render(") !=
          std::string::npos);
-  assert(display.find("metadataSignature != _yamahaMetadataSignature") !=
-         std::string::npos);
-  assert(display.find("volumeSignature != _yamahaVolumeSignature") !=
+  assert(display.find("bootHandoff || !_yamahaDrawn") !=
          std::string::npos);
 
   assert(oled.find("if (!ready_ || (!dirty_ && !force)) return;") !=

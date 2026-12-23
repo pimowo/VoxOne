@@ -36,7 +36,7 @@ static const ScrollConfig& playlistConf = playlist;
 static const ScrollConfig& apTitleConf = apTitle;
 static const ScrollConfig& apSettConf = apSettings;
 
-/* BACKGROUNGC9106DS  */                       /* {{ left, top, fontsize, align }, width, height, outlined } */
+/* BACKGROUNDS  */                       /* {{ left, top, fontsize, align }, width, height, outlined } */
 static const FillConfig& metaBGConf = voxone::ssd1322_layout::metaBackground;
 static const FillConfig& metaBGConfInv =
     voxone::ssd1322_layout::metaBackgroundInverse;

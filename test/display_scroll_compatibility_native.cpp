@@ -176,7 +176,7 @@ struct DisplayPathHarness {
 const char* profileName(ScrollRendererProfile profile) {
   switch (profile) {
     case ScrollRendererProfile::Oled128x64: return "OLED_128X64";
-    case ScrollRendererProfile::St7789_284x76: return "ST7789_284X76";
+    case ScrollRendererProfile::Oled256x64: return "OLED_256X64";
     case ScrollRendererProfile::St7796_480x320: return "ST7796_480X320";
     default: return "NONE";
   }
@@ -259,13 +259,13 @@ void testCompleteRoundRobin(ScrollRendererProfile profile, uint8_t count,
 void testLayoutsAndQualification() {
   const ScrollRendererProfile profiles[3] = {
       ScrollRendererProfile::Oled128x64,
-      ScrollRendererProfile::St7789_284x76,
+      ScrollRendererProfile::Oled256x64,
       ScrollRendererProfile::St7796_480x320};
   for (ScrollRendererProfile profile : profiles)
     testCompleteRoundRobin(profile, 3,
-                           profile == ScrollRendererProfile::St7789_284x76);
+                           profile == ScrollRendererProfile::Oled256x64);
   testCompleteRoundRobin(ScrollRendererProfile::Oled128x64, 1, false);
-  testCompleteRoundRobin(ScrollRendererProfile::St7789_284x76, 2, false);
+  testCompleteRoundRobin(ScrollRendererProfile::Oled256x64, 2, false);
 
   DisplayPathHarness filtered;
   filtered.rows[0].updateGeometry(4, 1);
@@ -274,7 +274,7 @@ void testLayoutsAndQualification() {
   assert(filtered.rows[0].setText("STATION-LONG"));
   assert(filtered.rows[1].setText("short"));
   assert(!filtered.rows[2].setText(""));
-  filtered.configure(ScrollRendererProfile::St7789_284x76, 3,
+  filtered.configure(ScrollRendererProfile::Oled256x64, 3,
                      ScrollSettings{true, ScrollSpeed::Normal, 0});
   filtered.enter(0);
   drainInitialResets(filtered, 0);
@@ -301,7 +301,7 @@ void testLayoutsAndQualification() {
 void testSettingsMatrix() {
   const ScrollRendererProfile profiles[3] = {
       ScrollRendererProfile::Oled128x64,
-      ScrollRendererProfile::St7789_284x76,
+      ScrollRendererProfile::Oled256x64,
       ScrollRendererProfile::St7796_480x320};
   const ScrollSpeed speeds[3] = {
       ScrollSpeed::Slow, ScrollSpeed::Normal, ScrollSpeed::Fast};
@@ -347,14 +347,14 @@ void testSettingsMatrix() {
 
   assert(rendererScrollDefaults(ScrollRendererProfile::Oled128x64).pauseMs ==
          5000);
-  assert(rendererScrollDefaults(ScrollRendererProfile::St7789_284x76)
+  assert(rendererScrollDefaults(ScrollRendererProfile::Oled256x64)
              .pauseMs == 5000);
   assert(rendererScrollDefaults(ScrollRendererProfile::St7796_480x320)
              .pauseMs == 2500);
 
   DisplayPathHarness disabled;
   prepareLongRows(disabled, 1);
-  disabled.configure(ScrollRendererProfile::St7789_284x76, 1,
+  disabled.configure(ScrollRendererProfile::Oled256x64, 1,
                      ScrollSettings{false, ScrollSpeed::Fast, 0});
   disabled.enter(0);
   drainInitialResets(disabled, 0);
@@ -378,7 +378,7 @@ void advanceToNonZeroOffset(DisplayPathHarness& display, uint32_t& nowMs) {
 void testLifecycleAndChanges() {
   DisplayPathHarness display;
   prepareLongRows(display, 3);
-  display.configure(ScrollRendererProfile::St7789_284x76, 3,
+  display.configure(ScrollRendererProfile::Oled256x64, 3,
                     ScrollSettings{true, ScrollSpeed::Normal, 0});
   display.enter(0);
   drainInitialResets(display, 0);
@@ -480,7 +480,7 @@ void testClippingAndCycleHelpers() {
 void testPerformanceAndNoCatchUp() {
   DisplayPathHarness display;
   prepareLongRows(display, 3);
-  display.configure(ScrollRendererProfile::St7789_284x76, 3,
+  display.configure(ScrollRendererProfile::Oled256x64, 3,
                     ScrollSettings{true, ScrollSpeed::Fast, 0});
   display.enter(0);
   drainInitialResets(display, 0);
@@ -521,7 +521,7 @@ void testPerformanceAndNoCatchUp() {
   const long long elapsedNs =
       std::chrono::duration_cast<std::chrono::nanoseconds>(stopped - started)
           .count();
-  std::printf("PERF profile=ST7789_284X76 ticks=%u elapsed_ns=%lld "
+  std::printf("PERF profile=OLED_256X64 ticks=%u elapsed_ns=%lld "
               "ns_per_tick=%.2f metric_reads=%llu render_requests=%llu "
               "physical_draws=%llu allocations=0\n",
               kTicks, elapsedNs,
@@ -531,10 +531,10 @@ void testPerformanceAndNoCatchUp() {
               static_cast<unsigned long long>(physicalDraws));
 
   // Source-derived upper bounds per DisplayTask iteration. OLED legacy can
-  // independently advance three widgets; both TFT legacy paths and CORE are
+  // independently advance three widgets; the ST7796 legacy path and CORE are
   // bounded to one. These are draw-callback bounds, not bus-transfer counts.
-  constexpr uint8_t legacyMaximumRowsPerTick[3] = {3, 1, 1};
-  for (uint8_t profile = 0; profile < 3; ++profile) {
+  constexpr uint8_t legacyMaximumRowsPerTick[2] = {3, 1};
+  for (uint8_t profile = 0; profile < 2; ++profile) {
     assert(legacyMaximumRowsPerTick[profile] >= 1);
     constexpr uint8_t coreMaximumRowsPerTick = 1;
     assert(coreMaximumRowsPerTick <= legacyMaximumRowsPerTick[profile]);
@@ -569,8 +569,6 @@ void testProductionIntegrationGuards() {
   assert(display.find("if (_title2) rows[count++]") != std::string::npos);
   assert(countText(display, "_playerScrollRuntime.tick(nowMs)") == 1);
   assert(display.find("if (_playerScrollCoreEnabled())") != std::string::npos);
-  assert(display.find("ScrollWidget::nextSt7789ScrollFrame()") !=
-         std::string::npos);
   assert(display.find("_st7796ScrollTick()") != std::string::npos);
   assert(widgets.find("if (_coreControlled) return;") != std::string::npos);
   assert(widgets.find("scrollComposeWindow(") != std::string::npos);

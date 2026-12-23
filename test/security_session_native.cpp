@@ -377,6 +377,21 @@ void testRestResultOwnershipAndRetention() {
   assert(fixture.sessions.validateBinding(b, 106, false));
   assert(!fixture.sessions.validateBinding(b, 102 + kSecuritySessionIdleTimeoutMs, false));
 
+  // A normal client reads each terminal result before submitting the next
+  // setting. Those observed results must not exhaust the bounded store while
+  // their 60-second diagnostic retention window is still running.
+  Store<SecuritySessionBinding> sequential;
+  for (unsigned i = 0; i < kCapacity; ++i) {
+    char unique[33]; std::memcpy(unique, id, 33); unique[0] = '0' + i;
+    auto* completed = sequential.create(unique, Kind::Theme, "default", b, 200 + i);
+    assert(completed);
+    sequential.finish(*completed, Status::Saved, 210 + i);
+    assert(sequential.read(unique, b, 220 + i) == completed);
+  }
+  assert(sequential.create("f123456789abcdef0123456789abcdef",
+                           Kind::PowerMode, "soft_standby", b, 230));
+  assert(!sequential.read(id, b, 230));
+
   Store<SecuritySessionBinding> wrapping;
   const uint32_t nearWrap = 0xfffffff0U;
   auto* pending = wrapping.create(id, Kind::Theme, "default", b, nearWrap);

@@ -95,6 +95,7 @@ Data knownData() {
   data.hardware = defaultRuntimeHardwareConfig(currentHardware());
   data.ui.stationListSeconds = 12;
   data.ui.btTransportSeconds = 21;
+  data.ui.menuSeconds = 33;
   data.wifi = {wifi, sizeof(wifi) - 1};
   data.stations = {stations, sizeof(stations) - 1};
   return data;
@@ -109,10 +110,21 @@ std::vector<uint8_t> makeBackup(const Data& data) {
   return bytes;
 }
 
-std::vector<uint8_t> makeLegacyBackup(const Data& data) {
+std::vector<uint8_t> makeSchema2Backup(const Data& data) {
   std::vector<uint8_t> bytes = makeBackup(data);
-  bytes.erase(bytes.begin() + kScrollOffset,
-              bytes.begin() + kScrollOffset + kScrollWireSize);
+  bytes.erase(bytes.begin() + kUiOffset + kLegacyUiWireSize);
+  write16(bytes.data() + 4, kScrollBackupSchemaVersion);
+  write32(bytes.data() + 6, static_cast<uint32_t>(bytes.size()));
+  write32(bytes.data() + 22, kLegacyUiWireSize);
+  repairBackupCrc(bytes);
+  return bytes;
+}
+
+std::vector<uint8_t> makeLegacyBackup(const Data& data) {
+  std::vector<uint8_t> bytes = makeSchema2Backup(data);
+  const std::size_t oldScrollOffset = kUiOffset + kLegacyUiWireSize;
+  bytes.erase(bytes.begin() + oldScrollOffset,
+              bytes.begin() + oldScrollOffset + kScrollWireSize);
   write16(bytes.data() + 4, kLegacyBackupSchemaVersion);
   write32(bytes.data() + 6, static_cast<uint32_t>(bytes.size()));
   repairBackupCrc(bytes);
@@ -130,7 +142,7 @@ RuntimeHardwareConfig unsupportedHardware() {
   RuntimeHardwareConfig candidate = defaultRuntimeHardwareConfig(currentHardware());
   const RuntimeDisplay displays[] = {RuntimeDisplay::None,
       RuntimeDisplay::Ssd1306_128x64, RuntimeDisplay::Ssd1309_128x64,
-      RuntimeDisplay::St7789_284x76, RuntimeDisplay::St7796s_480x320,
+      RuntimeDisplay::St7796s_480x320,
       RuntimeDisplay::Ssd1306_128x32, RuntimeDisplay::Sh1106_128x64,
       RuntimeDisplay::Ch1116g_128x64, RuntimeDisplay::Ssd1322_256x64,
       RuntimeDisplay::Gc9a01_240x240};
@@ -267,6 +279,7 @@ void assertDataEqual(const Data& expected, const Data& actual) {
                      sizeof(expected.retiredIntegration)) == 0);
   assert(expected.ui.stationListSeconds == actual.ui.stationListSeconds);
   assert(expected.ui.btTransportSeconds == actual.ui.btTransportSeconds);
+  assert(expected.ui.menuSeconds == actual.ui.menuSeconds);
   assert(expected.scrollMode == actual.scrollMode);
   if (expected.scrollMode == ScrollBackupMode::UserSettings)
     assert(display_scroll::equalScrollSettings(expected.scrollSettings,
@@ -284,11 +297,11 @@ int main() {
   const Data source = knownData();
   std::vector<uint8_t> bytes = makeBackup(source);
 
-  static_assert(kBackupSchemaVersion == 2, "new backups must use schema 2");
+  static_assert(kBackupSchemaVersion == 3, "new backups must use schema 3");
   static_assert(kBackupFixedOverhead ==
-                    kLegacyBackupFixedOverhead + kScrollWireSize,
-                "schema 2 overhead must add only the scroll section");
-  assert(bytes[4] == 2 && bytes[5] == 0);
+                    kLegacyBackupFixedOverhead + kScrollWireSize + 1,
+                "schema 3 overhead adds scroll and menu timeout");
+  assert(bytes[4] == 3 && bytes[5] == 0);
   assert(bytes[kScrollOffset] == 0);
   for (std::size_t i = 1; i < kScrollWireSize; ++i)
     assert(bytes[kScrollOffset + i] == 0);
@@ -300,9 +313,16 @@ int main() {
   assert(parse(legacy.data(), legacy.size(), hardwareCapabilities(),
                legacyParsed) == Status::Ok);
   assert(legacyParsed.scrollMode == ScrollBackupMode::PreserveExisting);
-  assert(legacy.size() + kScrollWireSize == bytes.size());
+  assert(legacy.size() + kScrollWireSize + 1 == bytes.size());
+  assert(legacyParsed.ui.menuSeconds == 10);
+  const std::vector<uint8_t> schema2 = makeSchema2Backup(source);
+  Data schema2Parsed{};
+  assert(parse(schema2.data(), schema2.size(), hardwareCapabilities(),
+               schema2Parsed) == Status::Ok);
+  assert(schema2Parsed.ui.menuSeconds == 10);
+  assert(schema2.size() + 1 == bytes.size());
 
-  // Schema 2 round-trips every allowed user value without confusing an
+  // Schema 3 round-trips every allowed user value without confusing an
   // explicitly stored default with the absence of the NVS record.
   const display_scroll::ScrollSpeed speeds[] = {
       display_scroll::ScrollSpeed::Slow,
@@ -468,7 +488,7 @@ int main() {
          Status::WrongMagic);
 
   std::vector<uint8_t> wrongSchema = bytes;
-  wrongSchema[4] = 3;
+  wrongSchema[4] = 4;
   assert(parse(wrongSchema.data(), wrongSchema.size(), hardwareCapabilities(), unchanged) ==
          Status::WrongSchema);
 

@@ -1,3 +1,4 @@
+#include "../src/core/m0_storage_diagnostics.h"
 #include "../src/core/first_boot_transaction.h"
 #include "../src/core/first_boot_core.h"
 #include "../src/core/configuration_mutation.h"
@@ -296,6 +297,22 @@ void recoverAfterCut(DurableState& state, const Record& priorHardware) {
 }  // namespace
 
 int main() {
+#if defined(VOXONE_M0_STORAGE_DIAGNOSTICS) && VOXONE_M0_STORAGE_DIAGNOSTICS
+  {
+    DurableState state;
+    FakeBackend backend(state);
+    backend.failWifiWriteCall = 1;
+    Transaction transaction(backend);
+    storage_diag::begin();
+    assert(transaction.commit(candidate(), true) == Result::WifiWriteFailed);
+    const auto report = storage_diag::snapshot();
+    assert(std::string(report.transaction[0].stage) == "writeWifi");
+    assert(std::string(report.transaction[1].stage) == "readJournal");
+    assert(transaction.failureCause() == Result::WifiWriteFailed);
+    assertInitialState(state);
+    storage_diag::finish("wifi-write-failed");
+  }
+#endif
   // No SECURITY lock means no journal and no persistent mutation.
   {
     DurableState state;

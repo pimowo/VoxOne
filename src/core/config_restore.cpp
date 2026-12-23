@@ -80,7 +80,8 @@ bool validConfig(const config_format::config_v7_t& value) {
 }
 
 bool validUi(const UiTimeoutSettings& value) {
-  return value.stationListSeconds <= 120 && value.btTransportSeconds <= 120;
+  return value.stationListSeconds <= 120 && value.btTransportSeconds <= 120 &&
+         value.menuSeconds <= 120;
 }
 
 bool validScroll(const Data& data) {
@@ -367,6 +368,7 @@ Status encodePrefix(const Data& data,
   *cursor++ = 1;
   *cursor++ = data.ui.stationListSeconds;
   *cursor++ = data.ui.btTransportSeconds;
+  *cursor++ = data.ui.menuSeconds;
   std::memset(cursor, 0, kScrollWireSize);
   if (data.scrollMode == ScrollBackupMode::UserSettings) {
     *cursor = 1;
@@ -405,7 +407,8 @@ Status decodePrefix(const uint8_t* input, std::size_t size,
   if (total < artifactSize || configSize != config_format::kConfigV7SerializedSize ||
       hardwareSize != hardware::kRuntimeHardwareConfigSerializedSize ||
       retiredIntegrationSize != kRetiredIntegrationWireSize ||
-      uiSize != kUiWireSize) return Status::InvalidLength;
+      uiSize != (schema == kBackupSchemaVersion ? kUiWireSize :
+                 kLegacyUiWireSize)) return Status::InvalidLength;
   const uint64_t expected = static_cast<uint64_t>(fixedOverhead) +
                             wifiSize + stationsSize;
   if (expected != artifactSize)
@@ -426,7 +429,8 @@ Status decodePrefix(const uint8_t* input, std::size_t size,
   if (cursor[0] != 1) return Status::InvalidUi;
   candidate.ui.stationListSeconds = cursor[1];
   candidate.ui.btTransportSeconds = cursor[2];
-  cursor += kUiWireSize;
+  candidate.ui.menuSeconds = schema == kBackupSchemaVersion ? cursor[3] : 10;
+  cursor += uiSize;
   if (schema == kLegacyBackupSchemaVersion) {
     candidate.scrollMode = ScrollBackupMode::PreserveExisting;
   } else {
@@ -516,7 +520,8 @@ Status parse(const uint8_t* input, std::size_t size,
   if (total < size || configSize != config_format::kConfigV7SerializedSize ||
       hardwareSize != hardware::kRuntimeHardwareConfigSerializedSize ||
       retiredIntegrationSize != kRetiredIntegrationWireSize ||
-      uiSize != kUiWireSize) return Status::InvalidLength;
+      uiSize != (schema == kBackupSchemaVersion ? kUiWireSize :
+                 kLegacyUiWireSize)) return Status::InvalidLength;
   const uint64_t expected = static_cast<uint64_t>(fixedOverhead) +
                             wifiSize + stationsSize;
   if (expected != size) return expected > size ? Status::Truncated : Status::InvalidLength;

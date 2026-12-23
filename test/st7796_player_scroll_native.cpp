@@ -105,5 +105,5 @@ int main() {
   assert(titleOffset == 0);
   titleOffset = -9;
   assert(scrollTextChangedAndResetOffset("Old title", "New title", titleOffset, 2));
-  assert(titleOffset == 2);  // ST7789 284x76 starts at its row's left edge.
+  assert(titleOffset == 2);  // Resets to the row's non-zero left edge.
 }

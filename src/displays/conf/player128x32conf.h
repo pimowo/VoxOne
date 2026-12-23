@@ -44,10 +44,10 @@ constexpr WidgetConfig counter = {0, 24, 1, WA_CENTER};
 
 namespace btTransport128x32 {
 constexpr ScrollConfig artist = {
-    {0, voxone::oled128x32::kBtTransportArtistText.top, 1, WA_LEFT},
+    {0, voxone::oled128x32::kBtTransportArtistText.top, 1, WA_CENTER},
     140, voxone::oled128x32::kBtTransportArtistText.width, 1200, 2, 35};
 constexpr ScrollConfig title = {
-    {0, voxone::oled128x32::kBtTransportTitle.top, 1, WA_LEFT},
+    {0, voxone::oled128x32::kBtTransportTitle.top, 2, WA_CENTER},
     140, voxone::oled128x32::kBtTransportTitle.width, 1200, 2, 35};
 }
 

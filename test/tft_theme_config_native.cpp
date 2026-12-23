@@ -1,4 +1,5 @@
 #include "../src/core/tft_theme_config.h"
+#include "../src/core/tft_theme_support.h"
 #include "../src/displays/yamaha_tft_layout.h"
 
 #include <array>
@@ -32,7 +33,16 @@ int main() {
   assert(theme == THEME_DEFAULT);
   assert(!voxone::tft_theme::parseApiName("other", theme));
   assert(voxone::tft_theme::parseApiName("yamaha", theme));
-  assert(theme == THEME_YAMAHA);
+  assert(theme == THEME_SPECTRUM);
+  assert(voxone::tft_theme::parseApiName("spectrum", theme));
+  assert(std::strcmp(voxone::tft_theme::apiName(theme), "spectrum") == 0);
+
+  using voxone::hardware::RuntimeDisplay;
+  assert(voxone::tft_theme::supported(true, RuntimeDisplay::St7796s_480x320));
+  assert(!voxone::tft_theme::supported(false, RuntimeDisplay::St7796s_480x320));
+  assert(!voxone::tft_theme::supported(true, RuntimeDisplay::Ssd1306_128x32));
+  assert(!voxone::tft_theme::supported(true, RuntimeDisplay::Ssd1306_128x64));
+  assert(!voxone::tft_theme::supported(true, RuntimeDisplay::Ssd1322_256x64));
 
   static_assert(voxone::yamaha_tft::kWidth == 480, "TFT width changed");
   static_assert(voxone::yamaha_tft::kHeight == 320, "TFT height changed");

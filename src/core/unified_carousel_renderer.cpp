@@ -208,6 +208,78 @@ void selectedItemText(const UnifiedCarouselModel& model, char* output,
   formatModelItem(model, model.selected - 1, output, outputSize);
 }
 
+WidgetConfig sourceItemPosition() {
+  const uint16_t height = dsp.height();
+  return {0, static_cast<uint16_t>(height <= 32 ? 8 :
+              height <= 64 ? 24 : height / 2 - 16),
+          static_cast<uint8_t>(height <= 32 ? 2 : height <= 64 ? 2 : 4),
+          WA_CENTER};
+}
+
+void renderSourceItem(const UnifiedCarouselTheme& theme,
+                      const UnifiedCarouselModel& model, const char* item,
+                      bool marquee, uint16_t offset, uint16_t cycle) {
+  const WidgetConfig position = sourceItemPosition();
+  const uint16_t bandHeight = CHARHEIGHT * position.textsize;
+  dsp.fillRect(0, position.top, dsp.width(), bandHeight, theme.background);
+  const bool badge = model.middleRightText && model.middleRightText[0];
+  const uint16_t badgeWidth = badge
+      ? static_cast<uint16_t>((voxone::utf8::count(model.middleRightText) + 1U) * CHARWIDTH)
+      : 0;
+  const uint16_t itemWidth = dsp.width() > 2U * badgeWidth
+      ? dsp.width() - 2U * badgeWidth : dsp.width();
+  if (marquee)
+    printMarquee(item, position, itemWidth, theme.itemForeground,
+                 theme.background, offset, cycle);
+  else
+    printEllipsized(item, position, itemWidth, theme.itemForeground,
+                   theme.background);
+  if (badge)
+    printEllipsized(model.middleRightText,
+                   {0, static_cast<uint16_t>(position.top + (bandHeight - CHARHEIGHT) / 2), 1, WA_RIGHT},
+                   badgeWidth, theme.footerForeground, theme.background);
+}
+
+void renderSourceScreen(const UnifiedCarouselTheme& theme,
+                        const UnifiedCarouselModel& model, const char* item,
+                        bool marquee, uint16_t offset, uint16_t cycle) {
+  const uint16_t footerTop = dsp.height() - CHARHEIGHT;
+  dsp.fillRect(0, 0, dsp.width(), CHARHEIGHT, theme.background);
+  const uint16_t topRightWidth = model.topRightText && model.topRightText[0]
+      ? static_cast<uint16_t>((voxone::utf8::count(model.topRightText) + 1U) * CHARWIDTH)
+      : 0;
+  const uint16_t headerWidth = dsp.width() > 2U * topRightWidth
+      ? dsp.width() - 2U * topRightWidth : dsp.width();
+  printEllipsized(model.header, {0, 0, 1, WA_CENTER}, headerWidth,
+                  theme.headerForeground, theme.background);
+  if (model.topRightText && model.topRightText[0])
+    printEllipsized(model.topRightText, {0, 0, 1, WA_RIGHT},
+                   static_cast<uint16_t>(voxone::utf8::count(model.topRightText) * CHARWIDTH + CHARWIDTH),
+                   theme.headerForeground, theme.background);
+  renderSourceItem(theme, model, item, marquee, offset, cycle);
+  dsp.fillRect(0, footerTop, dsp.width(), CHARHEIGHT, theme.background);
+  char counter[20];
+  if (model.totalKnown)
+    snprintf(counter, sizeof(counter), "%u/%u",
+             static_cast<unsigned>(model.total ? model.selected : 0),
+             static_cast<unsigned>(model.total));
+  else
+    snprintf(counter, sizeof(counter), "%u/?",
+             static_cast<unsigned>(model.total ? model.selected : 0));
+  const char* footer = model.footerText ? model.footerText : counter;
+  const char* right = model.rightText ? model.rightText : model.playing ? "GRA" : nullptr;
+  const uint16_t rightWidth = right && right[0]
+      ? static_cast<uint16_t>((voxone::utf8::count(right) + 1U) * CHARWIDTH)
+      : 0;
+  const uint16_t footerWidth = dsp.width() > 2U * rightWidth
+      ? dsp.width() - 2U * rightWidth : dsp.width();
+  printEllipsized(footer, {0, footerTop, 1, WA_CENTER}, footerWidth,
+                  theme.footerForeground, theme.background);
+  if (right && right[0])
+    printEllipsized(right, {0, footerTop, 1, WA_RIGHT}, rightWidth,
+                   theme.footerForeground, theme.background);
+}
+
 }  // namespace
 
 void UnifiedCarouselRenderer::render(
@@ -215,10 +287,41 @@ void UnifiedCarouselRenderer::render(
     const UnifiedCarouselModel& model) {
   selectedItemText(model, marqueeText_, sizeof(marqueeText_));
   const uint16_t glyphWidth = CHARWIDTH *
-      (dsp.height() <= 64 ? 1 : layout.item.textsize);
+      (model.marqueeItem ? sourceItemPosition().textsize :
+       dsp.height() <= 64 ? 1 : layout.item.textsize);
   const uint16_t textWidth = static_cast<uint16_t>(
       voxone::utf8::count(marqueeText_) * glyphWidth);
-  marquee_.reset(textWidth, marqueeViewportWidth(layout, model), glyphWidth,
+  if (model.marqueeItem) {
+    using namespace voxone::display_scroll;
+    const uint16_t badgeWidth = model.middleRightText && model.middleRightText[0]
+        ? static_cast<uint16_t>((voxone::utf8::count(model.middleRightText) + 1U) * CHARWIDTH)
+        : 0;
+    const uint16_t viewport = dsp.width() > 2U * badgeWidth
+        ? dsp.width() - 2U * badgeWidth : dsp.width();
+    sourceNeedsScroll_ = textWidth > viewport;
+    sourceCycle_ = sourceNeedsScroll_
+        ? static_cast<uint16_t>(textWidth + glyphWidth * 3U) : 0;
+    const ScrollRendererProfile profile = dsp.height() > 64
+        ? ScrollRendererProfile::St7796_480x320
+        : dsp.width() > 128 ? ScrollRendererProfile::Oled256x64
+                            : ScrollRendererProfile::Oled128x64;
+    const auto settings = scrollSettingsRuntimeConfig().snapshot();
+    auto localSettings = settings.settings;
+    if (model.noPause) {
+      localSettings.enabled = true;
+      localSettings.pauseMs = 0;
+    }
+    sourceScroll_.configure(profile, localSettings,
+        model.noPause ? ScrollSettingsSource::UserSettings : settings.source);
+    const ScrollRowDescriptor row{1, static_cast<uint8_t>(sourceNeedsScroll_),
+                                  sourceCycle_, ++sourceRevision_};
+    sourceScroll_.setRows(&row, 1);
+    renderSourceScreen(theme, model, model.total ? marqueeText_ : model.emptyText,
+                       false, 0, sourceCycle_);
+    return;
+  }
+  marquee_.reset(textWidth, model.marqueeItem ? dsp.width() :
+                  marqueeViewportWidth(layout, model), glyphWidth,
                   millis());
   const bool marquee = model.marqueeItem && marquee_.active();
   if (dsp.height() <= 64) {
@@ -263,7 +366,16 @@ void UnifiedCarouselRenderer::render(
 void UnifiedCarouselRenderer::loop(
     const UnifiedCarouselLayout& layout, const UnifiedCarouselTheme& theme,
     const UnifiedCarouselModel& model) {
-  if (!model.marqueeItem || !marquee_.step(millis())) return;
+  if (model.marqueeItem) {
+    if (!sourceNeedsScroll_) return;
+    const auto event = sourceScroll_.tick(millis());
+    if (event.action != voxone::display_scroll::ScrollEngineAction::Step)
+      return;
+    renderSourceItem(theme, model, marqueeText_, true, event.offsetPixels,
+                     sourceCycle_);
+    return;
+  }
+  if (!marquee_.step(millis())) return;
   if (dsp.height() <= 64) {
     constexpr uint16_t kHeaderHeight = CHARHEIGHT;
     const bool footerVisible = dsp.height() >= 64;
@@ -314,6 +426,18 @@ void UnifiedCarouselWidget::setModel(const UnifiedCarouselModel& model) {
   formatItem_ = model.formatItem;
   itemIsActive_ = model.itemIsActive;
   marqueeItem_ = model.marqueeItem;
+  hasFooterText_ = model.footerText != nullptr;
+  hasRightText_ = model.rightText != nullptr;
+  hasMiddleRightText_ = model.middleRightText != nullptr;
+  hasTopRightText_ = model.topRightText != nullptr;
+  snprintf(footerText_, sizeof(footerText_), "%s", model.footerText ? model.footerText : "");
+  snprintf(rightText_, sizeof(rightText_), "%s", model.rightText ? model.rightText : "");
+  snprintf(middleRightText_, sizeof(middleRightText_), "%s",
+           model.middleRightText ? model.middleRightText : "");
+  snprintf(topRightText_, sizeof(topRightText_), "%s",
+           model.topRightText ? model.topRightText : "");
+  totalKnown_ = model.totalKnown;
+  noPause_ = model.noPause;
   if (_active && !_locked) _draw();
 }
 
@@ -321,7 +445,11 @@ void UnifiedCarouselWidget::loop() {
   if (!_active || _locked) return;
   const UnifiedCarouselModel model{
       header_, item_, emptyText_, selected_, total_, playing_, editing_,
-      itemContext_, formatItem_, itemIsActive_, marqueeItem_};
+      itemContext_, formatItem_, itemIsActive_, marqueeItem_,
+      hasFooterText_ ? footerText_ : nullptr,
+      hasRightText_ ? rightText_ : nullptr,
+      hasMiddleRightText_ ? middleRightText_ : nullptr, totalKnown_, noPause_,
+      hasTopRightText_ ? topRightText_ : nullptr};
   renderer_.loop(layout_, theme_, model);
 }
 
@@ -329,7 +457,11 @@ void UnifiedCarouselWidget::_draw() {
   if (!_active || _locked) return;
   const UnifiedCarouselModel model{
       header_, item_, emptyText_, selected_, total_, playing_, editing_,
-      itemContext_, formatItem_, itemIsActive_, marqueeItem_};
+      itemContext_, formatItem_, itemIsActive_, marqueeItem_,
+      hasFooterText_ ? footerText_ : nullptr,
+      hasRightText_ ? rightText_ : nullptr,
+      hasMiddleRightText_ ? middleRightText_ : nullptr, totalKnown_, noPause_,
+      hasTopRightText_ ? topRightText_ : nullptr};
   renderer_.render(layout_, theme_, model);
 }
 

@@ -12,9 +12,7 @@ enum class SourceIconKind : uint8_t {
   Bluetooth,
   HomeAssistant,
   Dlna,
-  Aux,
   Local,
-  Spdif,
 };
 
 struct SourceIconBitmap {
@@ -30,12 +28,8 @@ constexpr SourceIconBitmap kSourceIconBitmaps[] = {
     {{0x18, 0x3C, 0x7E, 0x42, 0x5A, 0x66, 0x42, 0x7E}},
     // DLNA: media screen and expanding stream marks.
     {{0x70, 0x50, 0x5C, 0x54, 0x56, 0x54, 0x5C, 0x70}},
-    // AUX: jack plug and cable.
-    {{0x18, 0x18, 0x7E, 0x3C, 0x18, 0x18, 0x08, 0x0E}},
     // Local: SD card outline with contact pads.
     {{0x7C, 0x46, 0x5E, 0x5E, 0x42, 0x5A, 0x42, 0x7E}},
-    // SPDIF: optical connector.
-    {{0x3C, 0x42, 0x99, 0xA5, 0xA5, 0x99, 0x42, 0x3C}},
 };
 
 constexpr SourceIconKind sourceIconFor(DisplaySourceKind source) {
@@ -44,16 +38,14 @@ constexpr SourceIconKind sourceIconFor(DisplaySourceKind source) {
          source == DisplaySourceKind::HomeAssistant
              ? SourceIconKind::HomeAssistant :
          source == DisplaySourceKind::Dlna ? SourceIconKind::Dlna :
-         source == DisplaySourceKind::Aux ? SourceIconKind::Aux :
-         source == DisplaySourceKind::Local ? SourceIconKind::Local :
-         SourceIconKind::Spdif;
+         SourceIconKind::Local;
 }
 
 constexpr const SourceIconBitmap& sourceIconBitmap(SourceIconKind icon) {
   return kSourceIconBitmaps[static_cast<uint8_t>(icon)];
 }
 
-static_assert(sizeof(kSourceIconBitmaps) / sizeof(kSourceIconBitmaps[0]) == 7,
+static_assert(sizeof(kSourceIconBitmaps) / sizeof(kSourceIconBitmaps[0]) == 5,
               "Every source icon identity needs an 8x8 bitmap");
 static_assert(sourceIconFor(DisplaySourceKind::Local) == SourceIconKind::Local,
               "Local Files must keep the SD-card icon");

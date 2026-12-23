@@ -166,15 +166,15 @@ int main() {
   for (uint8_t i = 0; i < 4; ++i)
     assert(contains(kPlayerWifi, playerWifiBar(i)));
 
-  assert(kBtTransportArtist.top == 0 && kBtTransportArtist.height == 12);
-  assert(kBtTransportArtistText.top == 2 &&
+  assert(kBtTransportArtist.top == 0 && kBtTransportArtist.height == 8);
+  assert(kBtTransportArtistText.top == 0 &&
          kBtTransportArtistText.height == 8);
   assert(contains(kBtTransportArtist, kBtTransportArtistText));
-  assert(kBtTransportTitle.top == 14 && kBtTransportTitle.height == 8);
-  assert(verticalGap(kBtTransportArtist, kBtTransportTitle) == 2);
+  assert(kBtTransportTitle.top == 8 && kBtTransportTitle.height == 16);
+  assert(verticalGap(kBtTransportArtist, kBtTransportTitle) == 0);
   assert(kBtTransportControls.top == 24 &&
          kBtTransportControls.height == 8);
-  assert(verticalGap(kBtTransportTitle, kBtTransportControls) == 2);
+  assert(verticalGap(kBtTransportTitle, kBtTransportControls) == 0);
   assert(contains(kBtTransportControls, kBtTransportPrevious));
   assert(contains(kBtTransportControls, kBtTransportPlayback));
   assert(contains(kBtTransportControls, kBtTransportNext));
@@ -184,9 +184,11 @@ int main() {
   assert(right(kBtTransportPlayback) <= kBtTransportNext.left);
   assert(centeredTextLeft(kBtTransportPlayback, 4) == 52);
   assert(centeredTextLeft(kBtTransportPlayback, 5) == 49);
-  assert(btTransport128x32::artist.widget.top == 2);
+  assert(btTransport128x32::artist.widget.top == 0);
+  assert(btTransport128x32::artist.widget.textsize == 1);
   assert(btTransport128x32::artist.width == 128);
-  assert(btTransport128x32::title.widget.top == 14);
+  assert(btTransport128x32::title.widget.top == 8);
+  assert(btTransport128x32::title.widget.textsize == 2);
   assert(btTransport128x32::title.width == 128);
   assert(scrollTextNeedsScrolling(
       scrollTextPixelWidth(11, kStationCellWidth),
@@ -222,8 +224,8 @@ int main() {
   assertSource("WEB", "[WEB]");
   assertSource("BT", "[BT]");
   assertSource("DLNA", "[DLNA]");
-  assertSource("AUX", "[AUX]");
-  assertSource("SPDIF", "[SPDIF]");
+  assertSource("HA", "[HA]");
+  assertSource("SD", "[SD]");
   assertMetadata("Artysta", "Utwor", "Artysta - Utwor");
   assertMetadata("Artysta", "", "Artysta");
   assertMetadata("", "Utwor", "Utwor");
@@ -244,8 +246,8 @@ int main() {
   char source[9]{};
   formatSource(source, sizeof(source), "WEB");
   assert(centeredTextLeft(kPlayerSource, std::strlen(source)) == 17);
-  formatSource(source, sizeof(source), "SPDIF");
-  assert(centeredTextLeft(kPlayerSource, std::strlen(source)) == 11);
+  formatSource(source, sizeof(source), "DLNA");
+  assert(centeredTextLeft(kPlayerSource, std::strlen(source)) == 14);
 
   assert(playerVolumeTextLeft(0, false) == 71);
   assert(playerBluetoothTextLeft(77) == 90);
@@ -293,7 +295,26 @@ int main() {
   assert(!fits(Bounds{121, 0, 8, 8}));
 
   const std::string display = readFile("src/core/display.cpp");
+  const std::string carousel =
+      readFile("src/core/unified_carousel_renderer.cpp");
   const std::string widgets = readFile("src/displays/widgets/widgets.cpp");
+  const size_t oledTheme = display.find("UnifiedCarouselTheme activeCarouselTheme()");
+  assert(oledTheme != std::string::npos);
+  assert(display.find("ProfileId::Oled128x32 ||", oledTheme) !=
+         std::string::npos);
+  assert(display.find("ProfileId::Oled128x64)", oledTheme) !=
+         std::string::npos);
+  assert(display.find("return {BLACK, WHITE, BLACK, WHITE, BLACK, WHITE};",
+                      oledTheme) != std::string::npos);
+  assert(carousel.find("renderSourceScreen(theme, model") != std::string::npos);
+  assert(carousel.find("height <= 32 ? 8") != std::string::npos);
+  assert(carousel.find("const uint16_t footerTop = dsp.height() - CHARHEIGHT") !=
+         std::string::npos);
+  assert(carousel.find("const bool footerVisible = dsp.height() >= 64") !=
+         std::string::npos);
+  assert(carousel.find("printOledListRow(theme, model") != std::string::npos);
+  assert(display.find("const bool smallOledBridgePlayer = smallOledActive()") !=
+         std::string::npos);
   const size_t compactBegin = display.find("class Oled128x32PlayerStatusWidget");
   const size_t compactEnd = display.find("class Oled128x64PlayerStatusWidget");
   assert(compactBegin != std::string::npos && compactEnd > compactBegin);
@@ -357,9 +378,7 @@ int main() {
          std::string::npos);
   assert(display.find("btTransport128x32::artist") != std::string::npos);
   assert(display.find("btTransport128x32::title") != std::string::npos);
-  assert(display.find("_oledBtTransportArtist->setTextScale(") !=
-         std::string::npos);
-  assert(display.find("_oledBtTransportArtist->setText(view.artist)") !=
+  assert(display.find("_oledBtTransportArtist->setText(btHeader)") !=
          std::string::npos);
   assert(display.find("_oledBtTransportTitle->setText(view.title)") !=
          std::string::npos);
@@ -392,11 +411,13 @@ int main() {
   assert(volumeMode != std::string::npos && lostMode > volumeMode);
   const std::string compactVolume = display.substr(volumeMode,
                                                     lostMode - volumeMode);
-  assert(compactVolume.find("formatVolumePercent") != std::string::npos);
-  assert(compactVolume.find("_showDialog(\"\")") != std::string::npos);
-  assert(compactVolume.find("_nums->setText(level)") != std::string::npos);
+  assert(compactVolume.find("_pager->setPage(_volumePage, true)") !=
+         std::string::npos);
+  assert(compactVolume.find("_drawVolume(true)") != std::string::npos);
+  assert(display.find("volumeScreenPercent(") != std::string::npos);
+  assert(display.find("volumeScreenIp(") != std::string::npos);
 
-  assert(display.find("\"WEB - STACJE\"") !=
+  assert(display.find("\"Stacja\"") !=
          std::string::npos);
   assert(display.find("pages[PG_PLAYLIST]->addWidget(_stationCarousel)") !=
          std::string::npos);

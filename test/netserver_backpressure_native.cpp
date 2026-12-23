@@ -145,6 +145,12 @@ class NetserverModel {
       } else {
         delivered_.push_back(event);
         if (event.clientId == 0 &&
+            (event.type == Request::StationName ||
+             event.type == Request::Title ||
+             event.type == Request::Bitrate ||
+             event.type == Request::Mode))
+          deferred_ |= requestBit(Request::WebStatus);
+        if (event.clientId == 0 &&
             (event.type == Request::Item || event.type == Request::Title ||
              event.type == Request::Mode))
           ++mqttStatusPublishes_;
@@ -184,6 +190,12 @@ class NetserverModel {
     }
     return count;
   }
+  size_t deliveredType(Request type) const {
+    size_t count = 0;
+    for (const Event& event : delivered_)
+      if (event.type == type) ++count;
+    return count;
+  }
   size_t mqttStatusPublishes() const { return mqttStatusPublishes_; }
   size_t mqttVolumePublishes() const { return mqttVolumePublishes_; }
 
@@ -204,6 +216,7 @@ class NetserverModel {
   }
 
   void serviceDeferred() {
+    if (snapshotActive_ || !queue_.empty()) return;
     for (uint8_t requestId = 0; deferred_ && requestId < 32; ++requestId) {
       const uint32_t bit = 1UL << requestId;
       if ((deferred_ & bit) == 0) continue;
@@ -390,6 +403,21 @@ void testMqttStateIsRetriedAfterOverload() {
   assert(server.mqttVolumePublishes() == 1);
 }
 
+void testRadioStatusCompanionsAreCoalescedUntilQueueDrains() {
+  NetserverModel server;
+  assert(server.request(Request::StationName, 0) == EnqueueResult::Queued);
+  assert(server.request(Request::Title, 0) == EnqueueResult::Queued);
+  assert(server.request(Request::Bitrate, 0) == EnqueueResult::Queued);
+  assert(server.request(Request::Mode, 0) == EnqueueResult::Queued);
+  for (unsigned i = 0; i < 3; ++i) server.service();
+  assert(server.deferred(Request::WebStatus));
+  assert(server.deliveredType(Request::WebStatus) == 0);
+  server.service();  // Last legacy frame; one coalesced status is queued.
+  assert(server.queueSize() == 1);
+  server.service();
+  assert(server.deliveredType(Request::WebStatus) == 1);
+}
+
 void testProductionBackpressureContract() {
   const std::string source = readFile("src/core/netserver.cpp");
   const std::string asyncTcp = readFile("src/AsyncWebServer/AsyncTCP.cpp");
@@ -426,6 +454,12 @@ void testProductionBackpressureContract() {
   assert(loop.find("processOverloadRejection();") != std::string::npos);
   assert(source.find("netserver.cancelClientRequests(client->id())") !=
          std::string::npos);
+  const std::string deferred = functionBody(
+      source, "void NetServer::processDeferredRequest(");
+  assert(deferred.find("uxQueueMessagesWaiting(nsQueue) != 0") !=
+         std::string::npos);
+  assert(process.find("deferBroadcastRequest(WEBSTATUS)") !=
+         std::string::npos);
 
   const std::string overload = functionBody(
       source, "void NetServer::processOverloadRejection(");
@@ -455,6 +489,7 @@ int main() {
   testPartialSnapshotIsExplicitlyRejectedOnOverload();
   testOverloadClosesRejectedClientOnceWith1013();
   testMqttStateIsRetriedAfterOverload();
+  testRadioStatusCompanionsAreCoalescedUntilQueueDrains();
   testProductionBackpressureContract();
   std::puts("PASS netserver_backpressure_native");
   return 0;

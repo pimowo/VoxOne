@@ -121,6 +121,8 @@ Nie udostępnia normalnego REST, statycznego WWW ani WebSocket.
 | `POST` | `/api/config/restore` | surowy body VXCF, `Content-Type: application/octet-stream`; maks. ok. 193 KiB | Chroniony, transakcyjny restore. Zwraca `{"ok":true,"restartRequired":true}` albo JSON z błędem. Nie restartuje automatycznie. |
 | `GET` | `/api/time` | brak | Chroniony JSON: `rtcSupported`, `rtcFound`, `systemTime`, `rtcTime`, `timeSyncInterval`, `timeSyncIntervalRTC`, `syncCount`. |
 | `POST` | `/api/time/sync` | pusty body | Chronione wymuszenie synchronizacji czasu; tylko profil z RTC i połączeniem sieciowym. Zwraca 202 oraz licznik sprzed próby. |
+| `GET` | `/api/power` | brak | Chroniony JSON: `mode`, `availableModes`, `standby`, `buttonPin`, `relayAvailable`, `btDisconnect`. `availableModes` zawiera wyłącznie tryby z zaimplementowanym mechanizmem: zawsze `soft_standby`, `hard_power` tylko przy przypisanym wyjściu do zewnętrznego modułu zasilania; `mute_only` jest zarezerwowanym ID bez własnego mechanizmu i nie jest oferowany. Obecne profile zwracają `["soft_standby"]`. |
+| `POST` | `/api/power` | `mode=soft_standby|hard_power|mute_only` | Chroniony zapis samej preferencji, bez standby, przekaźnika ani restartu. Nieznana wartość zwraca 400 `invalid_mode`, tryb spoza `availableModes` 400 `unavailable_mode`. Zapisany niedostępny tryb jest przy starcie normalizowany do `soft_standby`. |
 | `GET` | `/api/wifi/scan` | opcjonalnie `refresh=1` | Tylko provisioning. Asynchroniczny scan: 202 `scanning`, 200 `ready` z maks. 32 unikalnymi rekordami `{ssid,rssi,secure}`, albo 504 timeout. |
 
 ### Stacje i katalog internetowy
@@ -158,6 +160,8 @@ HTTP(S) URL.
 | `POST` | `/update` | `multipart/form-data`: plik `.bin` (pole `update`), `updatetarget=firmware|fw|spiffs`, `filesize=<bajty>` | Polityka `ProtectedUpdate`. W `protected` wymaga sesji; w `open` i `legacy-unclaimed` jest dozwolony; w `unconfigured` tylko w trybie recovery. Odrzuca `*-full.bin`, zły typ/nazwę/rozmiar i niezdrowy slot OTA. Sukces zwraca tekst `OK`, następnie urządzenie restartuje się kontrolowanie. |
 | `POST` | `/update/bt` | `multipart/form-data`: `filesize`, jeden plik `.bin` w polu `update`, maks. 1 310 720 B | Kompilowany tylko gdy profil ma BT update (obecnie warunkowo ESP32-S3 + capability). Wymaga VoxOneBT online, PROTO 2, capability `FW_UPDATE` i aktywnego RADIO. Po weryfikacji zwraca 202 `STAGED`; dalszy transfer idzie UART-em. |
 | `GET` | `/api/bt/update` | brak | Ten sam warunek kompilacji. Chroniony status: `receiving`, `pending`, `active`, numery `state`, `phase`, `error`, `startError`, rozmiary/postęp i `confirmedVersion`. |
+| `GET` | `/api/bt/name` | brak | Chroniony odczyt nazwy potwierdzonej przez VoxOneBT: `supported`, `online`, `peerConnected`, `capable`, `name`, `defaultName`, `phase`, `maximumBytes`. `capable` wymaga UART PROTO 2 i `NAME_SET_1`. |
+| `POST` | `/api/bt/name` | `name=<1–32 B UTF-8>` albo `reset=1` | Chroniona zmiana nazwy, tylko przy rozłączonym peerze; 202 oznacza `pending`. Polling GET kończy się `applied` dopiero po potwierdzeniu z modułu. Reset usuwa nadpisanie NVS modułu. |
 
 ### DSP (tylko L0)
 
@@ -233,7 +237,7 @@ kodem 1008. Nieprawidłowa wartość często jest tylko ignorowana.
 
 | Komenda | Wartość | Efekt |
 |---|---|---|
-| `source` | `radio`, `bt`, `ha`, `dlna`, `aux` albo `local` | Ręczny wybór źródła w `SourceManager`; opcje są filtrowane przez capability profilu, a offline BT jest odrzucane. |
+| `source` | `radio`, `bt`, `ha`, `dlna` albo `local` | Ręczny wybór źródła w `SourceManager`; opcje są filtrowane przez capability profilu, a offline BT jest odrzucane. |
 | `webtransport` | `prev`, `toggle`, `next` | Source-aware transport: stacja RADIO albo AVRCP BT. |
 | `start` | ignorowana | PLAY ostatniej stacji RADIO. |
 | `stop` | ignorowana | Zatrzymuje bieżące odtwarzanie Playera, w tym media HA. |
@@ -381,14 +385,18 @@ Dla BT `source="BT"`, `activeSource="bt"`, `name` jest peer-em,
 `playing|paused|stopped|unavailable`.
 
 `availableSources` jest generowane z capabilities profilu: `radio`, `ha` i
-`dlna` są źródłami bazowymi, `bt` wymaga VoxOneBT, a `aux` capability AUX.
-Dla HA, DLNA i AUX pola `activeSource` mają odpowiednio wartości `ha`, `dlna`
-i `aux`; bez aktywnego strumienia ich transport ma stan `stopped`.
+`dlna` są źródłami bazowymi, `bt` wymaga VoxOneBT, a `local` karty SD.
+Dla HA i DLNA pola `activeSource` mają odpowiednio wartości `ha` i `dlna`; bez
+aktywnego strumienia ich transport ma stan `stopped`. Wartość `aux` nie jest
+już źródłem: polecenie `source=aux` jest odrzucane, a panel WWW ignoruje
+`webStatus` z `activeSource` spoza listy źródeł.
 
 `getsystem` zwraca pola legacy `sst`, `vu`, `canVu`, `softr`, `vut`, `mdns`,
 `ipaddr`, `abuff`; obiekt `systemInfo` z `version`, `channel`, `build`,
 `profile`, `mac`, `rssi`, `uptimeSeconds`, `freeHeap`, `minimumFreeHeap`,
-`psramTotal`, `psramFree`, `btFirmwareUpdateSupported`, `capabilities`; oraz
+`psramTotal`, `psramFree`, `btFirmwareUpdateSupported`, `capabilities`
+(wpis `IR` tylko przy zaimplementowanym odbiorniku; zarezerwowany GPIO38
+nie jest capability, więc obecne profile go nie zgłaszają); oraz
 `networkInfo` z `hostname`, `activeSsid` i listą profili
 `{ssid,passwordSet,order}`. Hasła Wi-Fi nie są wysyłane.
 
@@ -457,7 +465,7 @@ Niezależnie od trwałego stanu istnieje tryb kompilacji:
 |---|---|---|
 | Aktywna stacja: numer, stabilne ID, nazwa, URL, OVOL, tryb metadata | REST `/api/stations`; WS `current`, `nameset`, `webStatus` | Trwała playlista `/data/stations.tsv` + `/data/stations.idx` zarządzana przez `PlaylistStore`; aktywny rekord RAM `Config::station`; numer trwały `Config::store.lastStation` i `config_runtime::Snapshot::lastStation`. |
 | Metadata, artysta, tytuł RADIO | WS `meta`, `webStatus` | `Config::station.title`; rozdział runtime przez `station_metadata.*`. |
-| Źródło WEB/BT/HA/DLNA/AUX, playback/transport, dostępne źródła | WS `webStatus` | `SourceManagerState::active_`, tymczasowe HA/DLNA i intent RADIO; fizyczny WEB w `Player::_status`; BT w `BtLink::publishedState_`; dostępność BT/AUX z hardware capabilities. |
+| Źródło WEB/BT/HA/DLNA/SD, playback/transport, dostępne źródła | WS `webStatus` | `SourceManagerState::active_`, tymczasowe HA/DLNA i intent RADIO; fizyczny WEB w `Player::_status`; BT w `BtLink::publishedState_`; dostępność BT/SD z hardware capabilities. |
 | Peer BT, artysta, tytuł, sample rate, online/protocol/firmware/name/capabilities | WS `webStatus` | `BtLinkState`, publikowany przez `BtLink`; widok aktywnego źródła w `SourceWebSnapshot`. |
 | Głośność raw i 0–100, MUTE, max, startup mode/fixed, balance | WS `volume`, `webStatus`, `balance`; DSP REST shared audio | Trwałe pola `Config::store`, lock-free `config_runtime::Snapshot`; rzeczywisty output/mute w `Player::_mute` (`MuteState`). |
 | Bass/middle/treble | WS EQ; DSP REST | `Config::store` + `config_runtime::Snapshot`. |

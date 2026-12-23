@@ -98,24 +98,22 @@ int main() {
   radio.recordRadioCommand(false);
   assert(!radio.radioResumeAllowed());
 
-  // A disconnect restores RADIO only when its saved intent is PLAY.
+  // A connection and disconnect leave RADIO selected and its PLAY intent intact.
   SourceManagerState automatic;
   automatic.recordRadioCommand(true);
   update = automatic.observe(bt);
-  assert(update.activeChanged && update.reason == SourceChangeReason::BtConnect);
+  assert(update.btConnected && !update.activeChanged);
   assert(!automatic.radioActions(update, true).resume);
   bt.connected = false;
   update = automatic.observe(bt);
-  assert(update.activeChanged && update.reason == SourceChangeReason::BtDisconnect);
-  assert(automatic.radioActions(update, false).resume);
+  assert(update.btDisconnected && !update.activeChanged);
+  assert(!automatic.radioActions(update, false).resume);
   assert(automatic.radioPlayIntent());
 
   // Manual RADIO remains selected while BT stays connected.
   bt.connected = true;
   update = radio.observe(bt);
-  assert(update.activeChanged && radio.active() == ActiveSource::Bluetooth);
-  update = radio.cycle(bt);
-  assert(update.activeChanged && radio.active() == ActiveSource::Radio);
+  assert(!update.activeChanged && radio.active() == ActiveSource::Radio);
   for (int i = 0; i < 31; ++i)
     assert(!radio.observe(bt).activeChanged &&
            radio.active() == ActiveSource::Radio);

@@ -190,7 +190,7 @@ int main() {
   assert(playerHeader.find("PR_STOP_CLEAR_STATION") != std::string::npos);
   assert(player.find("case PR_STATION_REFRESH:") != std::string::npos);
   const std::string sendCommand = section(
-      player, "bool Player::sendCommand(playerRequestParams_t request)",
+      player, "bool Player::sendCommand(playerRequestParams_t request,",
       "void Player::resetQueue()");
   const std::size_t publish = sendCommand.find("_pendingStationRefresh.publish");
   const std::size_t publishReturn = sendCommand.find("return true;", publish);

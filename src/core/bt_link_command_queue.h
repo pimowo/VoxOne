@@ -12,10 +12,17 @@ enum class BtLinkCommandKind : uint8_t {
   Ping,
   Play,
   Pause,
+  Stop,
+  Standby,
+  Wake,
+  ClearBonds,
+  CancelControl,
   Next,
   Previous,
   SetVolume,
   SetSessionVolume,
+  SetBroadcastName,
+  ResetBroadcastName,
 };
 
 struct BtLinkCommand {
@@ -25,6 +32,7 @@ struct BtLinkCommand {
   BtLinkCommandKind kind = BtLinkCommandKind::RequestStatus;
   uint8_t volume = 0;
   BtVolumeSessionCommand session{};
+  char name[33]{};
 };
 
 template <size_t Capacity>

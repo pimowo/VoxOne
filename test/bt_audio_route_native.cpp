@@ -29,6 +29,13 @@ int main() {
   assert(!noSource.radioOutput && !noSource.btOutput);
   assert(noSource.outputRate == 0);
 
+  // A queued DLNA/SD file has no sample rate until its first decoded frame.
+  const auto pendingFile = btAudioRouteTarget(false, false, false, 0, 0, true);
+  assert(pendingFile.radioOutput && !pendingFile.btOutput &&
+         pendingFile.outputRate == 0);
+  const auto cancelledFile = btAudioRouteTarget(false, false, false, 0, 0, false);
+  assert(!cancelledFile.radioOutput && !cancelledFile.btOutput);
+
   const auto manualRadio = btAudioRouteTarget(false, true, true, 44100, 32000);
   assert(manualRadio.radioOutput && !manualRadio.btOutput);
 

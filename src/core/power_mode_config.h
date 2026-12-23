@@ -26,6 +26,23 @@ inline bool valid(PowerMode mode) {
          mode == MODE_MUTE_ONLY;
 }
 
+// A persisted ID is offered and accepted only when its control path exists.
+// HARD_POWER needs an assigned output to the external power module.
+// MUTE_ONLY has no behaviour distinct from SOFT_STANDBY yet; its ID stays
+// reserved for a future mechanism and is never offered on current builds.
+inline bool available(PowerMode mode, bool powerOutputAssigned) {
+  switch (mode) {
+    case MODE_SOFT_STANDBY: return true;
+    case MODE_HARD_POWER: return powerOutputAssigned;
+    case MODE_MUTE_ONLY: return false;
+  }
+  return false;
+}
+
+inline PowerMode effective(PowerMode mode, bool powerOutputAssigned) {
+  return available(mode, powerOutputAssigned) ? mode : MODE_SOFT_STANDBY;
+}
+
 inline bool encode(PowerMode mode, uint8_t* storage, size_t storageSize) {
   if (!storage || storageSize < kOffset + kEncodedBytes || !valid(mode))
     return false;

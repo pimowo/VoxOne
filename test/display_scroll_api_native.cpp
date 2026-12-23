@@ -266,10 +266,10 @@ void testWebViews() {
   assert(oled.settings.enabled && oled.settings.speed == ScrollSpeed::Normal &&
          oled.settings.pauseMs == 5000);
 
-  const auto st7789 = makeScrollSettingsWebView(
-      ScrollRendererProfile::St7789_284x76, fallback, true);
-  assert(st7789.canScrollSettings && st7789.scrollCoreActive);
-  assert(st7789.settings.pauseMs == 5000);
+  const auto oled256 = makeScrollSettingsWebView(
+      ScrollRendererProfile::Oled256x64, fallback, true);
+  assert(oled256.canScrollSettings && oled256.scrollCoreActive);
+  assert(oled256.settings.pauseMs == 5000);
 
   const auto st7796 = makeScrollSettingsWebView(
       ScrollRendererProfile::St7796_480x320, fallback, false);

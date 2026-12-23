@@ -48,6 +48,7 @@ int main() {
   assert(displayBluetoothTransportViewAvailable(true,
                                                 ProfileId::St7796_480x320));
   assert(displayBluetoothTransportViewAvailable(true, ProfileId::Oled128x32));
+  assert(displayBluetoothTransportViewAvailable(true, ProfileId::Oled256x64));
   assert(!displayBluetoothTransportViewAvailable(false, ProfileId::Oled128x64));
 
   // EC11 and the future 3xSW adapter produce the same physical vocabulary.
@@ -63,6 +64,11 @@ int main() {
          uiInputEvent(Buttons3Input::OkLongPress));
   assert(uiInputEvent(EncoderInput::VeryLongPress) ==
          uiInputEvent(Buttons3Input::OkVeryLongPress));
+  assert(!menuLongCloses(UiInputControl::EncoderGesture, false));
+  assert(!menuLongCloses(UiInputControl::DirectionButtons, false));
+  assert(menuLongCloses(UiInputControl::PowerButton, false));
+  assert(!menuLongCloses(UiInputControl::EncoderGesture, true));
+  assert(menuLongCloses(UiInputControl::PowerButton, true));
 
   // PLAYER / RADIO.
   assert(action(radio(), UiInputEvent::Right) == UiInputAction::VolumeUp);
@@ -80,6 +86,12 @@ int main() {
          UiInputAction::VolumeDown);
   assert(action(reversedRadio, UiInputEvent::Long) ==
          UiInputAction::OpenVolume);
+  assert(resolveUiInput(reversedRadio, UiInputEvent::Long,
+                        UiInputControl::DirectionButtons).action ==
+         UiInputAction::OpenVolume);
+  assert(resolveUiInput(reversedRadio, UiInputEvent::Long,
+                        UiInputControl::EncoderGesture).action ==
+         UiInputAction::OpenVolume);
   assert(resolveUiInput(UiInputContext{VOL, true, true, true, false, false,
                                       true, SourceId::Web, true},
                         UiInputEvent::Right,
@@ -87,7 +99,51 @@ int main() {
          UiInputAction::VolumeUp);
   assert(resolveUiInput(radio(), UiInputEvent::Right,
                         UiInputControl::DirectionButtons).action ==
+         UiInputAction::VolumeUp);
+  assert(resolveUiInput(radio(), UiInputEvent::Left,
+                        UiInputControl::DirectionButtons).action ==
+         UiInputAction::VolumeDown);
+  assert(resolveUiInput(reversedRadio, UiInputEvent::Right,
+                        UiInputControl::DirectionButtons).action ==
          UiInputAction::SourceNext);
+  assert(resolveUiInput(reversedRadio, UiInputEvent::Left,
+                        UiInputControl::DirectionButtons).action ==
+         UiInputAction::SourcePrevious);
+  UiInputContext reversedLineOutInput = reversedRadio;
+  reversedLineOutInput.lineOutEnabled = true;
+  assert(resolveUiInput(reversedLineOutInput, UiInputEvent::Right,
+                        UiInputControl::EncoderRotation).action ==
+         UiInputAction::SourceNext);
+  UiInputContext lineOutInput = radio();
+  lineOutInput.lineOutEnabled = true;
+  assert(resolveUiInput(lineOutInput, UiInputEvent::Right,
+                        UiInputControl::DirectionButtons).action ==
+         UiInputAction::SourceNext);
+  assert(resolveUiInput(lineOutInput, UiInputEvent::Left,
+                        UiInputControl::DirectionButtons).action ==
+         UiInputAction::SourcePrevious);
+
+  // POWER has a separate physical adapter and a shared CORE gesture policy.
+  assert(resolvePowerInput(UiInputEvent::Ok, PLAYER, false, false, true) ==
+         PowerInputAction::ToggleMute);
+  assert(resolvePowerInput(UiInputEvent::Ok, MENU, false, true, true) ==
+         PowerInputAction::Home);
+  assert(resolvePowerInput(UiInputEvent::Long, MENU, false, true, true) ==
+         PowerInputAction::ContextLong);
+  assert(resolvePowerInput(UiInputEvent::Ok, PLAYER, true, false, true) ==
+         PowerInputAction::Wake);
+  assert(resolvePowerInput(UiInputEvent::Double, PLAYER, false, false, true) ==
+         PowerInputAction::OpenMenu);
+  assert(resolvePowerInput(UiInputEvent::Double, PLAYER, false, false, false) ==
+         PowerInputAction::None);
+  assert(resolvePowerInput(UiInputEvent::Double, MENU, false, true, true) ==
+         PowerInputAction::None);
+  assert(resolvePowerInput(UiInputEvent::Long, PLAYER, false, false, true) ==
+         PowerInputAction::Shutdown);
+  assert(resolvePowerInput(UiInputEvent::Long, MENU, false, true, true) ==
+         PowerInputAction::ContextLong);
+  assert(resolvePowerInput(UiInputEvent::Long, PLAYER, true, false, true) ==
+         PowerInputAction::None);
   UiInputContext offlineNormal = radio();
   offlineNormal.networkConnected = false;
   assert(resolveUiInput(offlineNormal, UiInputEvent::Right,
@@ -95,10 +151,13 @@ int main() {
          UiInputAction::VolumeUp);
   assert(resolveUiInput(offlineNormal, UiInputEvent::Right,
                         UiInputControl::DirectionButtons).action ==
-         UiInputAction::None);
+         UiInputAction::VolumeUp);
 
   // VOL and STATIONS.
   assert(action(radio(VOL), UiInputEvent::Ok) == UiInputAction::ToggleMute);
+  assert(resolveUiInput(radio(VOL), UiInputEvent::Right,
+                        UiInputControl::DirectionButtons).action ==
+         UiInputAction::VolumeUp);
   assert(action(radio(STATIONS), UiInputEvent::Right) ==
          UiInputAction::StationNext);
   assert(action(radio(STATIONS), UiInputEvent::Left) ==

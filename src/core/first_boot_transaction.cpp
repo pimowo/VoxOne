@@ -1,3 +1,4 @@
+#include "m0_storage_diagnostics.h"
 #include "first_boot_transaction.h"
 #include "wifi_config_atomic.h"
 
@@ -164,13 +165,14 @@ bool deserializeJournal(const uint8_t* input, size_t size, Journal& journal) {
 }
 
 bool writeJournal(Backend& backend, const Journal& journal) {
+  M0_DIAG(journalPhase(static_cast<unsigned>(journal.phase)));
   uint8_t expected[kJournalRecordSize]{};
   if (!serializeJournal(journal, expected) ||
-      !backend.writeJournal(expected, sizeof(expected)))
+      !M0_STEP("writeJournal", backend.writeJournal(expected, sizeof(expected))))
     return false;
   uint8_t actual[kJournalRecordSize]{};
   size_t size = 0;
-  return backend.readJournal(actual, sizeof(actual), size) ==
+  return M0_STEP("readJournal", backend.readJournal(actual, sizeof(actual), size)) ==
              RecordStatus::Found &&
          size == sizeof(expected) && equalBytes(actual, expected, size);
 }
@@ -186,7 +188,7 @@ bool recordMatches(RecordStatus status, const uint8_t* record, size_t size,
 bool hardwareStateAllowed(Backend& backend, const Journal& journal) {
   uint8_t record[hardware::kRuntimeHardwareConfigSerializedSize]{};
   size_t size = 0;
-  const RecordStatus status = backend.readHardware(record, sizeof(record), size);
+  const RecordStatus status = M0_STEP("readHardware", backend.readHardware(record, sizeof(record), size));
   return recordMatches(status, record, size, journal.priorHardwarePresent,
                        journal.priorHardware, sizeof(journal.priorHardware)) ||
          recordMatches(status, record, size, journal.candidateHardwarePresent,
@@ -197,7 +199,7 @@ bool hardwareStateAllowed(Backend& backend, const Journal& journal) {
 bool hardwareMatchesCandidate(Backend& backend, const Journal& journal) {
   uint8_t record[hardware::kRuntimeHardwareConfigSerializedSize]{};
   size_t size = 0;
-  const RecordStatus status = backend.readHardware(record, sizeof(record), size);
+  const RecordStatus status = M0_STEP("readHardware", backend.readHardware(record, sizeof(record), size));
   return recordMatches(status, record, size,
                        journal.candidateHardwarePresent,
                        journal.candidateHardware,
@@ -207,7 +209,7 @@ bool hardwareMatchesCandidate(Backend& backend, const Journal& journal) {
 bool wifiStateAllowed(Backend& backend, const Journal& journal) {
   uint8_t record[wifi_config::kMaxFileBytes]{};
   size_t size = 0;
-  const RecordStatus status = backend.readWifi(record, sizeof(record), size);
+  const RecordStatus status = M0_STEP("readWifi", backend.readWifi(record, sizeof(record), size));
   const bool prior = journal.priorWifiEmptyPresent
                          ? status == RecordStatus::Found && size == 0U
                          : status == RecordStatus::Missing;
@@ -221,7 +223,7 @@ bool wifiStateAllowed(Backend& backend, const Journal& journal) {
 bool securityStateAllowed(Backend& backend, const Journal& journal) {
   uint8_t record[security::kSecurityRecordSize]{};
   size_t size = 0;
-  const RecordStatus status = backend.readSecurity(record, sizeof(record), size);
+  const RecordStatus status = M0_STEP("readSecurity", backend.readSecurity(record, sizeof(record), size));
   return status == RecordStatus::Missing ||
          (status == RecordStatus::Found &&
           size == sizeof(journal.candidateSecurity) &&
@@ -231,46 +233,46 @@ bool securityStateAllowed(Backend& backend, const Journal& journal) {
 bool restoreSecurity(Backend& backend) {
   uint8_t record[security::kSecurityRecordSize]{};
   size_t size = 0;
-  const RecordStatus status = backend.readSecurity(record, sizeof(record), size);
+  const RecordStatus status = M0_STEP("readSecurity", backend.readSecurity(record, sizeof(record), size));
   if (status == RecordStatus::Error) return false;
-  if (status == RecordStatus::Found && !backend.eraseSecurity()) return false;
+  if (status == RecordStatus::Found && !M0_STEP("eraseSecurity", backend.eraseSecurity())) return false;
   size = 0;
-  return backend.readSecurity(record, sizeof(record), size) ==
+  return M0_STEP("readSecurity", backend.readSecurity(record, sizeof(record), size)) ==
          RecordStatus::Missing;
 }
 
 bool restoreWifi(Backend& backend, const Journal& journal) {
-  return backend.rollbackWifi(journal.priorWifiEmptyPresent,
-                              journal.wifiSize, journal.wifiCrc) &&
+  return M0_STEP("rollbackWifi", backend.rollbackWifi(journal.priorWifiEmptyPresent,
+                              journal.wifiSize, journal.wifiCrc)) &&
          wifiStateAllowed(backend, journal);
 }
 
 bool restoreHardware(Backend& backend, const Journal& journal) {
   bool restored = false;
   if (journal.priorHardwarePresent) {
-    restored = backend.writeHardware(journal.priorHardware,
-                                     sizeof(journal.priorHardware));
+    restored = M0_STEP("writeHardware", backend.writeHardware(journal.priorHardware,
+                                     sizeof(journal.priorHardware)));
   } else {
     uint8_t current[hardware::kRuntimeHardwareConfigSerializedSize]{};
     size_t size = 0;
     const RecordStatus status =
-        backend.readHardware(current, sizeof(current), size);
+        M0_STEP("readHardware", backend.readHardware(current, sizeof(current), size));
     restored = status == RecordStatus::Missing ||
-               (status == RecordStatus::Found && backend.eraseHardware());
+               (status == RecordStatus::Found && M0_STEP("eraseHardware", backend.eraseHardware()));
   }
   if (!restored) return false;
   uint8_t record[hardware::kRuntimeHardwareConfigSerializedSize]{};
   size_t size = 0;
-  const RecordStatus status = backend.readHardware(record, sizeof(record), size);
+  const RecordStatus status = M0_STEP("readHardware", backend.readHardware(record, sizeof(record), size));
   return recordMatches(status, record, size, journal.priorHardwarePresent,
                        journal.priorHardware, sizeof(journal.priorHardware));
 }
 
 bool eraseJournalAndConfirm(Backend& backend) {
-  const bool erased = backend.eraseJournal();
+  const bool erased = M0_STEP("eraseJournal", backend.eraseJournal());
   uint8_t record[kJournalRecordSize]{};
   size_t size = 0;
-  const RecordStatus status = backend.readJournal(record, sizeof(record), size);
+  const RecordStatus status = M0_STEP("readJournal", backend.readJournal(record, sizeof(record), size));
   return status == RecordStatus::Missing && (erased || size == 0U);
 }
 
@@ -279,7 +281,7 @@ bool eraseJournalAndConfirm(Backend& backend) {
 RecoveryStatus Transaction::recover() {
   uint8_t record[kJournalRecordSize]{};
   size_t size = 0;
-  const RecordStatus status = backend_.readJournal(record, sizeof(record), size);
+  const RecordStatus status = M0_STEP("readJournal", backend_.readJournal(record, sizeof(record), size));
   if (status == RecordStatus::Missing) return RecoveryStatus::Clean;
   if (status != RecordStatus::Found) return RecoveryStatus::Failed;
 
@@ -312,8 +314,8 @@ Result Transaction::commit(const Candidate& candidate,
 
   uint8_t existingJournal[kJournalRecordSize]{};
   size_t existingJournalSize = 0;
-  const RecordStatus journalStatus = backend_.readJournal(
-      existingJournal, sizeof(existingJournal), existingJournalSize);
+  const RecordStatus journalStatus = M0_STEP("readJournal", backend_.readJournal(
+      existingJournal, sizeof(existingJournal), existingJournalSize));
   if (journalStatus == RecordStatus::Error)
     return Result::JournalReadFailed;
   if (journalStatus == RecordStatus::Found)
@@ -323,8 +325,8 @@ Result Transaction::commit(const Candidate& candidate,
   journal.phase = Phase::Prepared;
   uint8_t hardwareRecord[hardware::kRuntimeHardwareConfigSerializedSize]{};
   size_t hardwareSize = 0;
-  const RecordStatus hardwareStatus = backend_.readHardware(
-      hardwareRecord, sizeof(hardwareRecord), hardwareSize);
+  const RecordStatus hardwareStatus = M0_STEP("readHardware", backend_.readHardware(
+      hardwareRecord, sizeof(hardwareRecord), hardwareSize));
   if (hardwareStatus == RecordStatus::Error ||
       (hardwareStatus == RecordStatus::Found &&
        (hardwareSize != sizeof(hardwareRecord) ||
@@ -348,7 +350,7 @@ Result Transaction::commit(const Candidate& candidate,
   uint8_t wifiRecord[wifi_config::kMaxFileBytes]{};
   size_t wifiSize = 0;
   const RecordStatus wifiStatus =
-      backend_.readWifi(wifiRecord, sizeof(wifiRecord), wifiSize);
+      M0_STEP("readWifi", backend_.readWifi(wifiRecord, sizeof(wifiRecord), wifiSize));
   if (wifiStatus == RecordStatus::Error ||
       (wifiStatus == RecordStatus::Found && wifiSize != 0U))
     return Result::BaselineConflict;
@@ -359,14 +361,15 @@ Result Transaction::commit(const Candidate& candidate,
 
   uint8_t securityRecord[security::kSecurityRecordSize]{};
   size_t securitySize = 0;
-  if (backend_.readSecurity(securityRecord, sizeof(securityRecord),
-                            securitySize) != RecordStatus::Missing)
+  if (M0_STEP("readSecurity", backend_.readSecurity(securityRecord, sizeof(securityRecord),
+                            securitySize)) != RecordStatus::Missing)
     return Result::BaselineConflict;
   std::memcpy(journal.candidateSecurity, candidate.security,
               sizeof(journal.candidateSecurity));
 
   auto fail = [this](Result cause) {
     failureCause_ = cause;
+    M0_DIAG(phase(1));
     const RecoveryStatus recovered = recover();
     return recovered == RecoveryStatus::Failed ? Result::RollbackFailed
                                                 : cause;
@@ -376,7 +379,7 @@ Result Transaction::commit(const Candidate& candidate,
     return fail(Result::JournalWriteFailed);
 
   if (candidate.writeHardware &&
-      !backend_.writeHardware(candidate.hardware, candidate.hardwareSize))
+      !M0_STEP("writeHardware", backend_.writeHardware(candidate.hardware, candidate.hardwareSize)))
     return fail(Result::HardwareWriteFailed);
   if (!hardwareMatchesCandidate(backend_, journal))
     return fail(Result::HardwareWriteFailed);
@@ -384,12 +387,12 @@ Result Transaction::commit(const Candidate& candidate,
   if (!writeJournal(backend_, journal))
     return fail(Result::JournalWriteFailed);
 
-  if (!backend_.writeWifi(candidate.wifi, candidate.wifiSize))
+  if (!M0_STEP("writeWifi", backend_.writeWifi(candidate.wifi, candidate.wifiSize)))
     return fail(Result::WifiWriteFailed);
   uint8_t verifiedWifi[wifi_config::kMaxFileBytes]{};
   size_t verifiedWifiSize = 0;
-  if (backend_.readWifi(verifiedWifi, sizeof(verifiedWifi),
-                        verifiedWifiSize) != RecordStatus::Found ||
+  if (M0_STEP("readWifi", backend_.readWifi(verifiedWifi, sizeof(verifiedWifi),
+                        verifiedWifiSize)) != RecordStatus::Found ||
       verifiedWifiSize != candidate.wifiSize ||
       !equalBytes(verifiedWifi, candidate.wifi, candidate.wifiSize))
     return fail(Result::WifiWriteFailed);
@@ -397,13 +400,13 @@ Result Transaction::commit(const Candidate& candidate,
   if (!writeJournal(backend_, journal))
     return fail(Result::JournalWriteFailed);
 
-  if (!backend_.completeSecurityOpen(candidate.security,
-                                     candidate.securitySize))
+  if (!M0_STEP("completeSecurityOpen", backend_.completeSecurityOpen(candidate.security,
+                                     candidate.securitySize)))
     return fail(Result::SecurityCompletionFailed);
   uint8_t verifiedSecurity[security::kSecurityRecordSize]{};
   size_t verifiedSecuritySize = 0;
-  if (backend_.readSecurity(verifiedSecurity, sizeof(verifiedSecurity),
-                            verifiedSecuritySize) != RecordStatus::Found ||
+  if (M0_STEP("readSecurity", backend_.readSecurity(verifiedSecurity, sizeof(verifiedSecurity),
+                            verifiedSecuritySize)) != RecordStatus::Found ||
       verifiedSecuritySize != candidate.securitySize ||
       !equalBytes(verifiedSecurity, candidate.security,
                   candidate.securitySize))

@@ -33,6 +33,42 @@ int main() {
   assert(std::strcmp(voxone::power_mode::apiName(mode), "mute_only") == 0);
   assert(!voxone::power_mode::parseApiName("invalid", mode));
 
+  // Offered/accepted modes depend on an implemented control path.
+  assert(voxone::power_mode::available(MODE_SOFT_STANDBY, false));
+  assert(voxone::power_mode::available(MODE_SOFT_STANDBY, true));
+  assert(!voxone::power_mode::available(MODE_HARD_POWER, false));
+  assert(voxone::power_mode::available(MODE_HARD_POWER, true));
+  assert(!voxone::power_mode::available(MODE_MUTE_ONLY, false));
+  assert(!voxone::power_mode::available(MODE_MUTE_ONLY, true));
+  assert(!voxone::power_mode::available(static_cast<PowerMode>(99), true));
+  // Persisted IDs stay frozen; unavailable stored modes fall back safely.
+  static_assert(MODE_SOFT_STANDBY == 0 && MODE_HARD_POWER == 1 &&
+                    MODE_MUTE_ONLY == 2, "power mode IDs are persisted");
+  assert(voxone::power_mode::effective(MODE_HARD_POWER, false) ==
+         MODE_SOFT_STANDBY);
+  assert(voxone::power_mode::effective(MODE_HARD_POWER, true) ==
+         MODE_HARD_POWER);
+  assert(voxone::power_mode::effective(MODE_MUTE_ONLY, true) ==
+         MODE_SOFT_STANDBY);
+  assert(voxone::power_mode::effective(MODE_SOFT_STANDBY, false) ==
+         MODE_SOFT_STANDBY);
+  // A stored HARD_POWER record still decodes; the effective value is SOFT.
+  assert(voxone::power_mode::encode(
+      MODE_HARD_POWER, storage.data(), storage.size()));
+  assert(voxone::power_mode::decode(storage.data(), storage.size(), mode));
+  assert(voxone::power_mode::effective(mode, false) == MODE_SOFT_STANDBY);
+  assert(voxone::power_mode::encode(
+      voxone::power_mode::effective(mode, false), storage.data(),
+      storage.size()));
+  assert(voxone::power_mode::decode(storage.data(), storage.size(), mode));
+  assert(mode == MODE_SOFT_STANDBY);
+  // Normalization rewrites only the power-mode record.
+  assert(voxone::ha_name::decode(
+      storage.data(), storage.size(), name, sizeof(name)));
+  assert(std::strcmp(name, "Salon") == 0);
+  assert(voxone::tft_theme::decode(storage.data(), storage.size(), theme));
+  assert(theme == THEME_YAMAHA);
+
   storage[voxone::power_mode::kOffset + 4] = 99;
   assert(!voxone::power_mode::decode(storage.data(), storage.size(), mode));
   assert(mode == MODE_SOFT_STANDBY);

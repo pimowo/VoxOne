@@ -48,6 +48,7 @@ Snapshot makeSnapshot(uint8_t id) {
   value.middle = static_cast<int8_t>(id + 1);
   value.treble = static_cast<int8_t>(id + 2);
   value.lastStation = static_cast<uint16_t>(100 + id);
+  value.startupSourceRaw = static_cast<uint8_t>(0xC0U + id);
   value.countStation = static_cast<uint16_t>(200 + id);
   value.lastSsid = id;
   value.intentionalNoStation = id == 2;
@@ -96,6 +97,7 @@ bool samePayload(const Snapshot& left, const Snapshot& right) {
       left.balance == right.balance && left.bass == right.bass &&
       left.middle == right.middle && left.treble == right.treble &&
       left.lastStation == right.lastStation &&
+      left.startupSourceRaw == right.startupSourceRaw &&
       left.countStation == right.countStation &&
       left.lastSsid == right.lastSsid &&
       left.intentionalNoStation == right.intentionalNoStation &&
@@ -237,9 +239,9 @@ void testProductionBindings() {
          std::string::npos);
   assert(lineOutEnabled.find("if (persistNow) persisted = persistV7();") !=
          std::string::npos);
-  assert(lineOutVolume.find("_pendingConfigSave.store") !=
-         std::string::npos);
-  assert(lineOutVolume.find("if (persistNow) persisted = persistV7();") !=
+  // Legacy LINE-level writes must not schedule a new configuration save.
+  assert(lineOutVolume.find("return false;") != std::string::npos);
+  assert(lineOutVolume.find("_pendingConfigSave.store") ==
          std::string::npos);
   assert(configSource.find("void Config::servicePendingSave()") !=
          std::string::npos);
@@ -280,7 +282,7 @@ void testProductionBindings() {
       audio, "void Audio::_computeVUlevel", "uint16_t Audio::get_VUlevel");
   assert(computeVu.find("config.audioVuMeterEnabled()") !=
          std::string::npos);
-  assert(computeVu.find("config.observeVuLevel") != std::string::npos);
+  assert(computeVu.find("audio_visual::tap") != std::string::npos);
   assert(computeVu.find("runtimeSnapshot") == std::string::npos);
   assert(computeVu.find("portENTER_CRITICAL") == std::string::npos);
 }

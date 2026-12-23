@@ -15,7 +15,12 @@ void entered() {
 
 void select() {
   if (uiMenu.menuId() != ui_menu::MenuId::SOURCE) return;
-  sourceManagerRequestSource(uiMenu.selectedSource());
+  uiMenu.refreshSourcesPreservingSelection(sourceManagerSourceMask(),
+                                           sourceManagerActiveSource());
+  if (!uiMenu.sourceSelectionValid()) return;
+  const SourceId selected = uiMenu.selectedSource();
+  if (!sourceManagerSourceAvailable(selected) ||
+      !sourceManagerRequestSource(selected)) return;
   config.discardMenuTransaction();
   uiMenu.close();
   transitionUiMode(PLAYER);

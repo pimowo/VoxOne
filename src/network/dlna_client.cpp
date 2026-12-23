@@ -13,16 +13,20 @@
 
 #ifdef ARDUINO
 #include <Arduino.h>
+#include <nvs.h>
 #include <HTTPClient.h>
 #include <WiFi.h>
 #include <WiFiUdp.h>
 #include <esp_heap_caps.h>
+#include <freertos/queue.h>
 #include <freertos/semphr.h>
+#include <freertos/task.h>
 #include <memory>
 #include <new>
 
 #include "../core/version.h"
 #include "../hardware/hardware_descriptor.h"
+#include "dlna_server_preference.h"
 #endif
 
 namespace voxone {
@@ -620,12 +624,12 @@ void BrowseResponseParser::xmlClose(const char* name) {
   } else if (soapCapture_ == SoapCapture::NumberReturned &&
              equalsIgnoreCase(local, "NumberReturned")) {
     trim(number_);
-    parseUnsigned(number_, listing_.numberReturned);
+    sawNumberReturned_ = parseUnsigned(number_, listing_.numberReturned);
     soapCapture_ = SoapCapture::None;
   } else if (soapCapture_ == SoapCapture::TotalMatches &&
              equalsIgnoreCase(local, "TotalMatches")) {
     trim(number_);
-    parseUnsigned(number_, listing_.totalMatches);
+    sawTotalMatches_ = parseUnsigned(number_, listing_.totalMatches);
     soapCapture_ = SoapCapture::None;
   }
 }
@@ -716,9 +720,34 @@ bool BrowseResponseParser::write(const char* data, size_t length) {
 
 bool BrowseResponseParser::finish(BrowseListing& listing) {
   if (!soapParser_.finish() || !sawResult_ || !didlParser_.finish()) return false;
-  if (listing_.numberReturned == 0) listing_.numberReturned = listing_.count;
-  if (listing_.totalMatches == 0) listing_.totalMatches = listing_.numberReturned;
+  listing_.hasCounts = sawNumberReturned_ && sawTotalMatches_;
+  listing_.complete = !listing_.truncated && sawNumberReturned_ &&
+      sawTotalMatches_ && listing_.numberReturned == listing_.count &&
+      listing_.totalMatches == listing_.count;
   listing = listing_;
+  return true;
+}
+
+bool validateBrowsePage(BrowseListing& listing, uint32_t startingIndex,
+                        uint32_t requestedCount) {
+  if (!listing.hasCounts || !requestedCount ||
+      requestedCount > kMaxBrowseItems || listing.truncated ||
+      listing.numberReturned != listing.count ||
+      listing.numberReturned > requestedCount ||
+      startingIndex > listing.totalMatches ||
+      (startingIndex != 0 && startingIndex == listing.totalMatches) ||
+      listing.numberReturned > listing.totalMatches - startingIndex ||
+      (startingIndex < listing.totalMatches && !listing.numberReturned) ||
+      (listing.numberReturned < requestedCount &&
+       startingIndex + listing.numberReturned < listing.totalMatches))
+    return false;
+  listing.startingIndex = startingIndex;
+  listing.requestedCount = requestedCount;
+  listing.complete = startingIndex == 0 &&
+                     listing.numberReturned == listing.totalMatches;
+  // Here truncated means there are more pages; no stored page itself is cut.
+  listing.truncated = startingIndex + listing.numberReturned <
+                      listing.totalMatches;
   return true;
 }
 
@@ -793,6 +822,10 @@ bool completed = false;
 int completedStatus = 0;
 std::string completedBody;
 BrowseListing* completedListing = nullptr;
+BrowseListing* verifiedListing = nullptr;
+std::string verifiedBody;
+uint32_t verifiedJob = 0;
+bool activeInternalBrowse = false;
 
 enum class JobKind : uint8_t { None, Browse, Servers };
 JobKind activeJobKind = JobKind::None;
@@ -806,13 +839,26 @@ struct RuntimeServer {
 RuntimeServer servers[kMaxDlnaServers];
 size_t serverCount = 0;
 size_t activeServer = 0;
+bool preferredServer(char (&value)[130]) {
+  return server_preference::read(value);
+}
+
+bool persistServer(const DlnaServerInfo& server) {
+  return server_preference::write(server);
+}
 
 struct BrowseParams {
   char parent[96];
   uint32_t job;
+  uint32_t startingIndex;
+  uint32_t requestedCount;
   bool hasServer;
+  bool internal;
   RuntimeServer server;
 };
+
+QueueHandle_t browseQueue = nullptr;
+TaskHandle_t browseTask = nullptr;
 
 struct DiscoveryParams {
   uint32_t job;
@@ -843,6 +889,17 @@ void destroyBrowseListing(BrowseListing* listing) {
   if (!listing) return;
   listing->~BrowseListing();
   heap_caps_free(listing);
+}
+
+void preserveCompletedBrowse() {
+  if (activeJobKind == JobKind::Browse && !activeInternalBrowse && completed &&
+      completedStatus == 200 && completedListing) {
+    destroyBrowseListing(verifiedListing);
+    verifiedListing = completedListing;
+    verifiedBody = std::move(completedBody);
+    verifiedJob = activeJob;
+  } else destroyBrowseListing(completedListing);
+  completedListing = nullptr;
 }
 
 template <typename Parser>
@@ -984,7 +1041,9 @@ bool xmlEscape(const char* value, char* output, size_t capacity) {
 }
 
 bool browseContentDirectory(const char* url, const char* parent,
-                            BrowseListing& listing, int& status) {
+                            uint32_t startingIndex, uint32_t requestedCount,
+                            BrowseListing& listing, int& status,
+                            bool allowSmallerPage = true) {
   status = 502;
   if (!url || std::strncmp(url, "http://", 7) != 0) return false;
   char escapedParent[576]{};
@@ -997,14 +1056,22 @@ bool browseContentDirectory(const char* url, const char* parent,
       "<ObjectID>";
   static constexpr char kRequestSuffix[] =
       "</ObjectID><BrowseFlag>BrowseDirectChildren</BrowseFlag>"
-      "<Filter>*</Filter><StartingIndex>0</StartingIndex>"
-      "<RequestedCount>0</RequestedCount><SortCriteria></SortCriteria>"
+      "<Filter>*</Filter><StartingIndex>%lu</StartingIndex>"
+      "<RequestedCount>%lu</RequestedCount><SortCriteria></SortCriteria>"
       "</u:Browse></s:Body></s:Envelope>";
   char request[1200];
   const int requestLength = std::snprintf(
-      request, sizeof(request), "%s%s%s", kRequestPrefix, escapedParent,
-      kRequestSuffix);
-  if (requestLength <= 0 || static_cast<size_t>(requestLength) >= sizeof(request))
+      request, sizeof(request), "%s%s", kRequestPrefix, escapedParent);
+  const int suffixLength = requestLength > 0 &&
+          static_cast<size_t>(requestLength) < sizeof(request)
+      ? std::snprintf(request + requestLength,
+                      sizeof(request) - static_cast<size_t>(requestLength),
+                      kRequestSuffix,
+                      static_cast<unsigned long>(startingIndex),
+                      static_cast<unsigned long>(requestedCount)) : -1;
+  if (requestLength <= 0 || suffixLength <= 0 ||
+      static_cast<size_t>(requestLength) +
+          static_cast<size_t>(suffixLength) >= sizeof(request))
     return false;
 
   WiFiClient client;
@@ -1020,7 +1087,7 @@ bool browseContentDirectory(const char* url, const char* parent,
                  "\"urn:schemas-upnp-org:service:ContentDirectory:1#Browse\"");
   http.addHeader("Accept-Encoding", "identity");
   const int code = http.POST(reinterpret_cast<uint8_t*>(request),
-                             static_cast<size_t>(requestLength));
+                             static_cast<size_t>(requestLength + suffixLength));
   if (code != 200) {
     status = code == HTTPC_ERROR_READ_TIMEOUT ? 504 : 502;
     http.end();
@@ -1042,10 +1109,24 @@ bool browseContentDirectory(const char* url, const char* parent,
   }
   ParserStream<BrowseResponseParser> sink(*parser);
   const int received = http.writeToStream(&sink);
-  const bool ok = received >= 0 && !sink.invalid() && parser->finish(listing);
-  status = received == HTTPC_ERROR_READ_TIMEOUT ? 504 : (ok ? 200 : 502);
+  const bool parsed = received >= 0 && !sink.invalid() &&
+                      parser->finish(listing);
+  const bool smallerPage = parsed && allowSmallerPage &&
+      listing.hasCounts && !listing.truncated &&
+      listing.numberReturned == listing.count && listing.numberReturned > 0 &&
+      listing.numberReturned < requestedCount &&
+      startingIndex <= listing.totalMatches &&
+      listing.numberReturned < listing.totalMatches - startingIndex;
+  const bool ok = parsed &&
+                  validateBrowsePage(listing, startingIndex, requestedCount);
+  status = received == HTTPC_ERROR_READ_TIMEOUT ? 504
+           : (ok ? 200 : (parsed ? 409 : 502));
   http.end();
   client.stop();
+  if (smallerPage)
+    return browseContentDirectory(url, parent, startingIndex,
+                                  listing.numberReturned, listing, status,
+                                  false);
   return ok;
 }
 
@@ -1107,7 +1188,9 @@ std::string formatServerListJson(uint32_t job, const RuntimeServer* list,
   output = "{\"status\":\"ok\",\"job\":";
   appendUnsigned(output, job);
   output += ",\"active\":";
-  appendUnsigned(output, static_cast<uint32_t>(selected));
+  if (selected < count)
+    appendUnsigned(output, static_cast<uint32_t>(selected));
+  else output += "null";
   output += ",\"servers\":[";
   for (size_t index = 0; index < count; ++index) {
     if (index) output += ',';
@@ -1171,6 +1254,12 @@ size_t discoverRuntimeServers(RuntimeServer (&result)[kMaxDlnaServers],
 }
 
 size_t commitServerList(const RuntimeServer* discovered, size_t count) {
+  char preferred[130]{};
+  const bool preferenceValid = preferredServer(preferred);
+  if (!preferenceValid) {
+    preferred[0] = 'X';
+    preferred[1] = '\0';
+  }
   xSemaphoreTake(stateMutex, portMAX_DELAY);
   char previousUdn[sizeof(DlnaServerInfo::udn)] = {};
   char previousIp[sizeof(DlnaServerInfo::ip)] = {};
@@ -1179,9 +1268,16 @@ size_t commitServerList(const RuntimeServer* discovered, size_t count) {
     copyBounded(previousIp, sizeof(previousIp), servers[activeServer].info.ip);
   }
   serverCount = std::min(count, kMaxDlnaServers);
-  activeServer = 0;
+  activeServer = preferred[0] ? kMaxDlnaServers : 0;
   for (size_t index = 0; index < serverCount; ++index) {
     servers[index] = discovered[index];
+    if (preferred[0]) {
+      const char* identity = preferred[0] == 'U'
+          ? servers[index].info.udn : servers[index].info.ip;
+      if (identity[0] && equalsIgnoreCase(preferred + 1, identity))
+        activeServer = index;
+      continue;
+    }
     const bool sameUdn = previousUdn[0] && servers[index].info.udn[0] &&
                          equalsIgnoreCase(previousUdn, servers[index].info.udn);
     const bool sameIp = previousIp[0] &&
@@ -1192,6 +1288,7 @@ size_t commitServerList(const RuntimeServer* discovered, size_t count) {
     servers[index] = RuntimeServer{};
   const size_t selected = activeServer;
   xSemaphoreGive(stateMutex);
+  if (!preferenceValid) Serial.println("##[DLNA]# stored server preference invalid");
   return selected;
 }
 
@@ -1230,8 +1327,16 @@ std::string formatBrowseJson(const BrowseParams& params,
   appendUnsigned(output, listing.numberReturned);
   output += ",\"totalMatches\":";
   appendUnsigned(output, listing.totalMatches);
-  output += ",\"truncated\":";
+  output += ",\"startingIndex\":";
+  appendUnsigned(output, listing.startingIndex);
+  output += ",\"nextIndex\":";
+  appendUnsigned(output, listing.startingIndex + listing.numberReturned);
+  output += ",\"complete\":";
+  output += listing.complete ? "true" : "false";
+  output += ",\"hasMore\":";
   output += listing.truncated ? "true" : "false";
+  output += ",\"truncated\":";
+  output += listing.complete ? "false" : "true";
   output += ",\"items\":[";
   for (size_t index = 0; index < listing.count; ++index) {
     const BrowseItem& item = listing.items[index];
@@ -1270,8 +1375,8 @@ void finishJob(uint32_t job, JobKind kind, int status, std::string&& body,
   destroyBrowseListing(listing);
 }
 
-void browseWorker(void* context) {
-  std::unique_ptr<BrowseParams> params(static_cast<BrowseParams*>(context));
+void runBrowseJob(BrowseParams* context) {
+  std::unique_ptr<BrowseParams> params(context);
   int status = 502;
   std::string body;
   RuntimeObject<BrowseListing> listing = makeRuntimeObject<BrowseListing>();
@@ -1287,8 +1392,13 @@ void browseWorker(void* context) {
       const size_t count = discoverRuntimeServers(discovered, status);
       if (count) {
         const size_t selected = commitServerList(discovered, count);
-        params->server = discovered[selected];
-        params->hasServer = true;
+        if (selected < count) {
+          params->server = discovered[selected];
+          params->hasServer = true;
+        } else {
+          status = 504;
+          body = "{\"error\":\"selected_media_server_not_found\"}";
+        }
       } else {
         body = status == 503 ? "{\"error\":\"insufficient_memory\"}"
                              : "{\"error\":\"media_server_not_found\"}";
@@ -1296,13 +1406,19 @@ void browseWorker(void* context) {
     }
     if (params->hasServer &&
         !browseContentDirectory(params->server.controlUrl, params->parent,
+                                params->startingIndex, params->requestedCount,
                                 *listing, status)) {
       if (status == 504) body = "{\"error\":\"browse_timeout\"}";
+      else if (status == 409) body = "{\"error\":\"incomplete_catalog\"}";
       else if (status == 503) body = "{\"error\":\"insufficient_memory\"}";
       else body = "{\"error\":\"invalid_browse_response\"}";
     } else if (params->hasServer) {
       status = 200;
-      body = formatBrowseJson(*params, params->server, *listing);
+      // Runtime sequencing consumes the bounded BrowseListing directly. A
+      // second JSON copy of each page is unused and can exhaust internal RAM
+      // while the decoder and HTTP server are both active.
+      if (!params->internal)
+        body = formatBrowseJson(*params, params->server, *listing);
       Serial.printf("##[DLNA]# server=%s parent=%s items=%u total=%lu%s\n",
                     params->server.info.name, params->parent,
                     static_cast<unsigned>(listing->count),
@@ -1312,8 +1428,21 @@ void browseWorker(void* context) {
   }
   BrowseListing* completedItems = status == 200 ? listing.release() : nullptr;
   finishJob(params->job, JobKind::Browse, status, std::move(body), completedItems);
-  Serial.println("##[DLNA]# browse task done");
-  vTaskDelete(nullptr);
+  Serial.printf("##[DLNA]# browse task done status=%d stackHwm=%u internal=%u largest=%u dma=%u psram=%u\n",
+                status,
+                static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)),
+                static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
+                static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
+                static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA)),
+                static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)));
+}
+
+void browseWorker(void*) {
+  for (;;) {
+    BrowseParams* params = nullptr;
+    if (xQueueReceive(browseQueue, &params, portMAX_DELAY) == pdTRUE && params)
+      runBrowseJob(params);
+  }
 }
 
 void discoveryWorker(void* context) {
@@ -1348,18 +1477,26 @@ bool pollJob(uint32_t job, JobKind kind, int& status, String& body,
              bool& ready) {
   if (!stateMutex || !job) return false;
   xSemaphoreTake(stateMutex, portMAX_DELAY);
-  const bool found = activeJob == job && activeJobKind == kind &&
-                     (running || completed);
+  const bool active = activeJob == job && activeJobKind == kind &&
+                      (running || completed);
+  // An internal one-record fetch may start immediately after a WWW page
+  // completes. Keep that page's job/body available to its original poller;
+  // the existing verifiedListing already protects its item lookup.
+  const bool verified = !active && kind == JobKind::Browse &&
+                        verifiedJob == job && verifiedListing &&
+                        !verifiedBody.empty();
+  const bool found = active || verified;
   if (found) {
-    ready = completed;
-    status = ready ? completedStatus : 202;
-    if (ready && !completedBody.empty() && !body.reserve(completedBody.size())) {
+    ready = verified || completed;
+    status = verified ? 200 : (ready ? completedStatus : 202);
+    const std::string& response = verified ? verifiedBody : completedBody;
+    if (ready && !response.empty() && !body.reserve(response.size())) {
       status = 503;
       body = "{\"error\":\"insufficient_memory\"}";
     } else {
-      body = ready ? completedBody.c_str() : "{\"status\":\"pending\"}";
+      body = ready ? response.c_str() : "{\"status\":\"pending\"}";
     }
-    if (ready && body.length() != completedBody.size()) {
+    if (ready && body.length() != response.size()) {
       status = 503;
       body = "{\"error\":\"insufficient_memory\"}";
     }
@@ -1386,15 +1523,15 @@ StartResult startServerDiscovery(uint32_t& job) {
     delete params;
     return StartResult::Busy;
   }
+  preserveCompletedBrowse();
   activeJob = ++nextJob;
   if (!activeJob) activeJob = ++nextJob;
   activeJobKind = JobKind::Servers;
+  activeInternalBrowse = false;
   params->job = activeJob;
   job = activeJob;
   running = true;
   completed = false;
-  destroyBrowseListing(completedListing);
-  completedListing = nullptr;
   completedBody.clear();
   xSemaphoreGive(stateMutex);
   if (xTaskCreatePinnedToCore(discoveryWorker, "DlnaDiscovery",
@@ -1439,6 +1576,20 @@ SelectResult selectServer(int index, const char* ip, String& body) {
     xSemaphoreGive(stateMutex);
     return SelectResult::NotFound;
   }
+  if (!persistServer(servers[selected].info)) {
+    xSemaphoreGive(stateMutex);
+    return SelectResult::StorageError;
+  }
+  if (selected != activeServer) {
+    destroyBrowseListing(verifiedListing);
+    verifiedListing = nullptr;
+    verifiedBody.clear();
+    verifiedJob = 0;
+    if (activeJobKind == JobKind::Browse && completed) {
+      destroyBrowseListing(completedListing);
+      completedListing = nullptr;
+    }
+  }
   activeServer = selected;
   std::string response =
       formatServerListJson(0, servers, serverCount, activeServer);
@@ -1449,22 +1600,42 @@ SelectResult selectServer(int index, const char* ip, String& body) {
   return SelectResult::Selected;
 }
 
-StartResult startBrowse(const char* parent, uint32_t& job) {
+StartResult startBrowse(const char* parent, uint32_t& job,
+                        uint32_t startingIndex, uint32_t requestedCount,
+                        bool internal) {
   if (!init()) return StartResult::NoMemory;
   if (WiFi.status() != WL_CONNECTED) return StartResult::Offline;
-  if (!validObjectId(parent)) return StartResult::NoMemory;
+  if (!validObjectId(parent) || !requestedCount ||
+      requestedCount > kMaxBrowseItems) return StartResult::NoMemory;
   BrowseParams* params = new (std::nothrow) BrowseParams{};
   if (!params) return StartResult::NoMemory;
   copyBounded(params->parent, sizeof(params->parent), parent);
+  params->startingIndex = startingIndex;
+  params->requestedCount = requestedCount;
+  params->internal = internal;
   xSemaphoreTake(stateMutex, portMAX_DELAY);
   if (running) {
     xSemaphoreGive(stateMutex);
     delete params;
     return StartResult::Busy;
   }
+  // A fresh 12 KiB FreeRTOS stack for every page can no longer be allocated
+  // after Player and a large catalogue occupy the fragmented internal heap.
+  // Keep the one bounded worker alive across browse pages and EOF transitions.
+  if (!browseQueue) browseQueue = xQueueCreate(1, sizeof(BrowseParams*));
+  if (!browseQueue ||
+      (!browseTask && xTaskCreatePinnedToCore(
+          browseWorker, "DlnaBrowse", kWorkerStackBytes, nullptr, 1,
+          &browseTask, 0) != pdPASS)) {
+    xSemaphoreGive(stateMutex);
+    delete params;
+    return StartResult::NoMemory;
+  }
+  preserveCompletedBrowse();
   activeJob = ++nextJob;
   if (!activeJob) activeJob = ++nextJob;
   activeJobKind = JobKind::Browse;
+  activeInternalBrowse = internal;
   params->job = activeJob;
   if (serverCount && activeServer < serverCount) {
     params->server = servers[activeServer];
@@ -1473,24 +1644,18 @@ StartResult startBrowse(const char* parent, uint32_t& job) {
   job = activeJob;
   running = true;
   completed = false;
-  destroyBrowseListing(completedListing);
-  completedListing = nullptr;
   // Retain the response capacity for the next bounded browse job. Releasing
   // and immediately reallocating this block was a recurring heap fragmenter.
   completedBody.clear();
-  xSemaphoreGive(stateMutex);
-  if (xTaskCreatePinnedToCore(browseWorker, "DlnaBrowse", kWorkerStackBytes,
-                              params, 1, nullptr, 0) != pdPASS) {
-    xSemaphoreTake(stateMutex, portMAX_DELAY);
-    if (activeJob == job) {
-      running = false;
-      activeJob = 0;
-      activeJobKind = JobKind::None;
-    }
+  if (xQueueSend(browseQueue, &params, 0) != pdTRUE) {
+    running = false;
+    activeJob = 0;
+    activeJobKind = JobKind::None;
     xSemaphoreGive(stateMutex);
     delete params;
     return StartResult::NoMemory;
   }
+  xSemaphoreGive(stateMutex);
   return StartResult::Started;
 }
 
@@ -1512,13 +1677,72 @@ bool pollBrowseItems(uint32_t job, int& status, bool& ready, size_t& count) {
   return found;
 }
 
+bool browseItemsComplete(uint32_t job) {
+  if (!stateMutex || !job) return false;
+  xSemaphoreTake(stateMutex, portMAX_DELAY);
+  const bool complete =
+      (activeJob == job && activeJobKind == JobKind::Browse &&
+       completed && completedStatus == 200 && completedListing &&
+       completedListing->complete) ||
+      (verifiedJob == job && verifiedListing && verifiedListing->complete);
+  xSemaphoreGive(stateMutex);
+  return complete;
+}
+
+bool browsePageInfo(uint32_t job, uint32_t& startingIndex,
+                    uint32_t& numberReturned, uint32_t& totalMatches) {
+  if (!stateMutex || !job) return false;
+  xSemaphoreTake(stateMutex, portMAX_DELAY);
+  const BrowseListing* listing = activeJob == job &&
+      activeJobKind == JobKind::Browse && completed &&
+      completedStatus == 200 ? completedListing :
+      verifiedJob == job ? verifiedListing : nullptr;
+  const bool found = listing && listing->hasCounts;
+  if (found) {
+    startingIndex = listing->startingIndex;
+    numberReturned = listing->numberReturned;
+    totalMatches = listing->totalMatches;
+  }
+  xSemaphoreGive(stateMutex);
+  return found;
+}
+
 bool copyBrowseItem(uint32_t job, size_t index, BrowseItem& item) {
   if (!stateMutex || !job) return false;
   xSemaphoreTake(stateMutex, portMAX_DELAY);
-  const bool found = activeJob == job && activeJobKind == JobKind::Browse &&
-                     completed && completedStatus == 200 && completedListing &&
-                     index < completedListing->count;
-  if (found) item = completedListing->items[index];
+  const BrowseListing* listing = activeJob == job &&
+      activeJobKind == JobKind::Browse && completed &&
+      completedStatus == 200 ? completedListing :
+      verifiedJob == job ? verifiedListing : nullptr;
+  const bool found = listing && index < listing->count;
+  if (found) item = listing->items[index];
+  xSemaphoreGive(stateMutex);
+  return found;
+}
+
+bool findBrowseItemByUrl(const char* url, uint32_t& job, size_t& index,
+                         BrowseItem& item) {
+  if (!stateMutex || !url || !url[0]) return false;
+  xSemaphoreTake(stateMutex, portMAX_DELAY);
+  bool found = false;
+  const BrowseListing* pages[2] = {
+      activeJobKind == JobKind::Browse && !activeInternalBrowse && completed &&
+          completedStatus == 200 ? completedListing : nullptr,
+      verifiedListing};
+  const uint32_t jobs[2] = {activeJob, verifiedJob};
+  for (size_t page = 0; page < 2 && !found; ++page) {
+    if (!pages[page]) continue;
+    for (size_t i = 0; i < pages[page]->count; ++i) {
+      const BrowseItem& candidate = pages[page]->items[i];
+      if (candidate.container ||
+          std::strcmp(candidate.resourceUrl, url) != 0) continue;
+      job = jobs[page];
+      index = i;
+      item = candidate;
+      found = true;
+      break;
+    }
+  }
   xSemaphoreGive(stateMutex);
   return found;
 }

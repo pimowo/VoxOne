@@ -1,5 +1,11 @@
 # VoxOne 1.0.0 — kontrakt techniczny
 
+**Odczyt statusu:** ten dokument zachowuje zamrożony zakres i historyczne
+checkpointy RC1. `12/12 PASS` poniżej jest wynikiem tamtego software gate,
+nie oznacza wydania Stable ani zamknięcia obecnych HIL. Aktualne otwarte
+zadania: [TODO.md](TODO.md); rozdzielenie implementacji od kwalifikacji
+fizycznej: [README.md](README.md).
+
 Stan dokumentu: zakres sprzętowy zamrożony decyzją
 `VOXONE-STABLE-S0-L0-SCOPE-FREEZE-1`. Dokument opisuje bieżącą implementację,
 zatwierdzony cel S0+VoxOneBT i granice pierwszego Stable. Kanoniczna lista
@@ -197,7 +203,9 @@ HTTP/HTTPS, ICY metadata, M3U/PLS i redirect; pełna macierz realnych streamów
 pozostaje HIL.
 
 SourceManager ma pełnoprawne źródła WEB Radio, Bluetooth, Home Assistant,
-DLNA, AUX i Local, filtrowane przez capability profilu. Bluetooth jest
+DLNA i Local, filtrowane przez capability profilu. Wycofana trwała wartość
+`SourceId` 4 (dawne AUX) jest zarezerwowana, a zapisane źródło startowe o tej
+wartości jest odrzucane z powrotem do WEB/STOP. Bluetooth jest
 dostępny tylko wtedy, gdy capability i runtime VoxOneBT są dostępne.
 Wybór ręczny RADIO nie jest cofany przez już istniejące połączenie BT; nowy
 edge połączenia BT może wybrać BT. Utrata połączenia lub runtime VoxOneBT
@@ -263,8 +271,9 @@ SECURITY Recovery jest wybierane wyłącznie przy starcie: aktywny LOW na
 profilowym wejściu KEY po 50 ms debounce uruchamia tryb Recovery, a HIGH
 kontynuuje zwykły start. Stan jest próbkowany jednokrotnie przy starcie.
 Przycisk enkodera i zworka do GND mają tę samą semantykę tego samego wejścia;
-pin i wymagany zewnętrzny pull-up wynikają z capability profilu (M0 używa
-GPIO4).
+pin wynika z capability profilu (M0 używa GPIO39). Detektor startowy M0
+włącza INPUT_PULLUP, aby niepodłączony KEY pozostawał nieaktywny.
+Pozostałe profile zachowują INPUT i wymagają zewnętrznego pull-upu.
 
 Recovery uruchamia ekskluzywny, otwarty AP `VoxOne-Recovery-XXXXXX` i panel
 `http://192.168.4.1/`. Nie uruchamia RADIO, Bluetooth ani normalnego API, OTA i
@@ -352,6 +361,11 @@ serialized layout ani bieżącego firmware.
 
 ## Macierz kwalifikacji i zachowanych profili buildowych
 
+**Zapis historyczny starego stosu (stan referencyjny R11C).** Macierze A i B
+dokumentują zamknięty etap starych profili L0/M0/S0/DIN0 wydania 1.0.0
+(`3bad2c3`); nie są katalogiem wyświetlaczy nowej generacji ani nowym etapem
+akceptacji.
+
 To jest skondensowany opis zakresu, nie druga lista zadań; źródłem prawdy
 pozostaje TODO. `NONE` oznacza zapisany wariant bez zainstalowanego lokalnego
 modułu, a nie osobny fizyczny model urządzenia.
@@ -373,6 +387,11 @@ modułu, a nie osobny fizyczny model urządzenia.
 | L0 | SSD1306 128×32/128×64, SSD1309 128×64, SH1106 128×64, CH1116G 128×64, `NONE` | `NONE` | Implemented/offline PASS; domyślny ST7796 zachowany; warianty dodatkowe `OPTIONAL / PHYSICAL HIL NOT QUALIFIED`. |
 | S0 | SSD1309 128×64, SH1106 128×64, CH1116G 128×64 | PCM5102A, MAX98357A STEREO, `NONE` | Implemented/offline PASS; minimalny BT audio ma software PASS, fizyczny HIL PENDING. Warianty dodatkowe `OPTIONAL / PHYSICAL HIL NOT QUALIFIED`. |
 | DIN0 | SSD1306 128×32, SH1106 128×64, CH1116G 128×64 | Brak; tylko PCM5102A | Implemented/offline PASS; fizyczny HIL nieblokujący. |
+
+Macierzy A i B nie przepisujemy. Bieżący katalog sterowników i wybieralność per profil opisuje
+[DISPLAY_CONTRACT.md](DISPLAY_CONTRACT.md#katalog-sterowników): M0 ma
+domyślnie SSD1322, DIN0 runtime `display=none`, a małe OLED nie należą do
+bieżącej capability L0. GC9A01A i ST7920 są planowane i niekompilowane.
 
 Wszystkie profile, które w runtime wybierają `OLED128x64`, używają jednego
 wspólnego renderera CORE niezależnie od profilu sprzętowego. STARTUP zachowuje
@@ -445,7 +464,7 @@ bieżące stany i pełna mapa numeracji są utrzymywane w [TODO.md](TODO.md).
 
 ## Granica POST-STABLE
 
-Pierwszego Stable nie rozszerzają: DLNA, AUX/PCM1808, Multiroom, native Home
+Pierwszego Stable nie rozszerzają: DLNA, Multiroom, native Home
 Assistant, W5500, DSPmini/AutoEQ, menu lokalne, power/standby/alarm, Installer,
 nowe PCB L1/M1/S1/DIN1 ani backendy display niewystępujące w macierzy
 `3bad2c3`. Jedyną zatwierdzoną nową capability niezbędną przed Stable jest
@@ -453,6 +472,7 @@ VoxOneBT dla historycznego S0 rev. 0, w minimalnym zakresie UART/I2S1,
 SourceManager i TTS, bez VU i bez MAIN→BT update. Już zaimplementowane
 rozszerzenia z macierzy B pozostają
 `OPTIONAL / PHYSICAL HIL NOT QUALIFIED` zgodnie z zatwierdzonym zakresem HIL.
-`SSD1322_256X64` pozostaje zatwierdzonym zadaniem POST-STABLE z dokładnie
-uzgodnionym PLAYER i dwoma poziomymi segmentowymi paskami VU L/R; katalog WWW
-nie oznacza, że backend istnieje w bieżącym firmware.
+`SSD1322_256X64` nie należał do macierzy `3bad2c3`, ale jest obecnie aktywnym,
+zachowanym backendem (domyślny na M0, wybieralny na L0; zob.
+[katalog sterowników](DISPLAY_CONTRACT.md#katalog-sterowników)). Jego fizyczny
+HIL jest częściowy (VU L/R PENDING) i nie jest kwalifikacją Stable 1.0.0.

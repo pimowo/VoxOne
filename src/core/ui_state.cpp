@@ -17,8 +17,7 @@ portMUX_TYPE uiStateMux = portMUX_INITIALIZER_UNLOCKED;
 
 bool bluetoothTransportAvailableForUi() {
 #if VOXONE_HAS_BT && VOXONE_PIN_MAP_COMPLETE
-  return voxone::hardware::hardwareCapabilities().supportsBtTransportUi &&
-         display.supportsBluetoothTransportView() &&
+  return display.supportsBluetoothTransportView() &&
          bluetoothSourceSelected() && bluetoothTransportAvailable();
 #else
   return false;
@@ -26,14 +25,8 @@ bool bluetoothTransportAvailableForUi() {
 }
 
 uint32_t returnTimeoutForMode(displayMode_e mode) {
-  if (mode == VOL) {
-#if VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7789_284X76
-    return 10;
-#else
-    return 3;
-#endif
-  }
-  if (mode == MENU) return kMenuIdleTimeoutSeconds;
+  if (mode == VOL) return 3;
+  if (mode == MENU) return uiTimeoutConfig().menuSeconds;
   if (mode == STATIONS) return uiTimeoutConfig().stationListSeconds;
   if (mode == BT_TRANSPORT) return uiTimeoutConfig().btTransportSeconds;
   return 0;

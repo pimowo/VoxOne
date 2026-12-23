@@ -26,7 +26,6 @@ constexpr MenuItemDefinition kAudioItems[] = {
     {"Bass", MenuId::NONE},
     {"Treble", MenuId::NONE},
     {"LINE OUT", MenuId::NONE},
-    {"Poziom LINE", MenuId::NONE},
 };
 
 constexpr MenuItemDefinition kDisplayItems[] = {
@@ -57,6 +56,13 @@ struct DlnaMenuPage {
   voxone::ui_menu::DlnaMenuEntry
       entries[voxone::ui_menu::kMaxDlnaMenuItems];
   uint8_t count = 0;
+  char header[192]{};
+  bool complete = true;
+  bool showCounter = true;
+  uint32_t pageStart = 0;
+  uint32_t total = 0;
+  uint8_t firstRow = 0;
+  uint8_t pageCount = 0;
 };
 
 constexpr uint8_t kDlnaMenuPageCount = 3;
@@ -186,7 +192,6 @@ MenuSetting itemSetting(MenuId menuId, uint8_t index) {
     if (index == 1) return MenuSetting::AUDIO_BASS;
     if (index == 2) return MenuSetting::AUDIO_TREBLE;
     if (index == 3) return MenuSetting::LINE_OUT_ENABLED;
-    if (index == 4) return MenuSetting::LINE_OUT_VOLUME;
   }
   if (menuId == MenuId::SCREEN) {
     if (index == 0) return MenuSetting::DISPLAY_BRIGHTNESS;
@@ -226,7 +231,6 @@ MenuSetting audioItemSetting(const MenuSettings& settings, uint8_t index) {
   if (index == 1) return MenuSetting::AUDIO_BASS;
   if (index == 2) return MenuSetting::AUDIO_TREBLE;
   if (index == 3) return MenuSetting::LINE_OUT_ENABLED;
-  if (index == 4) return MenuSetting::LINE_OUT_VOLUME;
   return MenuSetting::NONE;
 }
 
@@ -264,7 +268,7 @@ bool formatItemValue(const MenuSnapshot& snapshot, uint8_t index,
       break;
     case MenuSetting::DISPLAY_THEME:
       snprintf(output, outputSize, "%s",
-               snapshot.settings.tftTheme == 1 ? "Yamaha" : "Domyślny");
+               snapshot.settings.tftTheme == 1 ? "Spectrum" : "Domyślny");
       break;
     case MenuSetting::SCREENSAVER_ENABLED:
       snprintf(output, outputSize, "%s",
@@ -308,6 +312,7 @@ bool UiMenu::open(MenuId initialMenu) {
   if (initialMenu == MenuId::NONE) initialMenu = MenuId::MAIN;
   menuId_.store(initialMenu, std::memory_order_relaxed);
   selectedIndex_.store(0, std::memory_order_relaxed);
+  sourceSelectionValid_.store(true, std::memory_order_relaxed);
   state_.store(MenuState::OPEN, std::memory_order_release);
   markChanged();
   return true;
@@ -384,6 +389,10 @@ SourceId UiMenu::selectedSource() const {
                       selectedIndex());
 }
 
+bool UiMenu::sourceSelectionValid() const {
+  return sourceSelectionValid_.load(std::memory_order_acquire);
+}
+
 MenuSetting UiMenu::selectedSetting() const {
   if (menuId() == MenuId::AUDIO)
     return audioItemSetting(settings(), selectedIndex());
@@ -406,9 +415,36 @@ void UiMenu::configureSources(uint8_t availableMask, SourceId activeSource) {
       }
     }
     selectedIndex_.store(activeIndex, std::memory_order_relaxed);
+    sourceSelectionValid_.store(true, std::memory_order_release);
   }
   if (previous != availableMask || previousActive != activeSource)
     markChanged();
+}
+
+void UiMenu::refreshSourcesPreservingSelection(uint8_t availableMask,
+                                               SourceId activeSource) {
+  availableMask |= sourceBit(SourceId::Web);
+  const uint8_t oldMask = availableSourceMask.load(std::memory_order_acquire);
+  const SourceId oldActive = activeMenuSource.load(std::memory_order_acquire);
+  if (oldMask == availableMask && oldActive == activeSource) return;
+  const SourceId selected = sourceItemAt(oldMask, selectedIndex());
+  availableSourceMask.store(availableMask, std::memory_order_release);
+  activeMenuSource.store(activeSource, std::memory_order_release);
+  if (menuId() == MenuId::SOURCE && oldMask != availableMask) {
+    uint8_t nextIndex = 0;
+    bool foundSelection = false;
+    const uint8_t count = sourceItemCount(availableMask);
+    for (uint8_t index = 0; index < count; ++index) {
+      if (sourceItemAt(availableMask, index) == selected) {
+        nextIndex = index;
+        foundSelection = true;
+        break;
+      }
+    }
+    selectedIndex_.store(nextIndex, std::memory_order_relaxed);
+    sourceSelectionValid_.store(foundSelection, std::memory_order_release);
+  }
+  markChanged();
 }
 
 void UiMenu::configureEncoderUiReversed(bool reversed) {
@@ -450,17 +486,21 @@ bool UiMenu::finishTransaction() {
   return true;
 }
 
-void UiMenu::setDlnaStatus(const char* label) {
+void UiMenu::setDlnaStatus(const char* label, const char* header) {
   DlnaMenuEntry entry{};
   const char* text = label && label[0] ? label : "DLNA";
   const size_t length = strlen(text) < sizeof(entry.label) - 1
                             ? strlen(text) : sizeof(entry.label) - 1;
   memcpy(entry.label, text, length);
   entry.label[length] = '\0';
-  setDlnaItems(&entry, 1);
+  setDlnaItems(&entry, 1, header, true, false);
 }
 
-void UiMenu::setDlnaItems(const DlnaMenuEntry* entries, uint8_t count) {
+void UiMenu::setDlnaItems(const DlnaMenuEntry* entries, uint8_t count,
+                          const char* header, bool complete,
+                          bool showCounter, uint32_t pageStart,
+                          uint32_t total, uint8_t firstRow,
+                          uint8_t pageCount) {
   const uint8_t current = activeDlnaPage.load(std::memory_order_acquire);
   uint8_t next = current;
   for (uint8_t offset = 1; offset < kDlnaMenuPageCount; ++offset) {
@@ -477,6 +517,13 @@ void UiMenu::setDlnaItems(const DlnaMenuEntry* entries, uint8_t count) {
   if (next == current) return;
   DlnaMenuPage& page = dlnaPages[next];
   page.count = 0;
+  snprintf(page.header, sizeof(page.header), "%s", header ? header : "");
+  page.complete = complete;
+  page.showCounter = showCounter;
+  page.pageStart = pageStart;
+  page.total = total;
+  page.firstRow = firstRow;
+  page.pageCount = pageCount;
   if (count > kMaxDlnaMenuItems) count = kMaxDlnaMenuItems;
   if (entries && count) {
     for (uint8_t index = 0; index < count; ++index)
@@ -508,6 +555,13 @@ MenuSnapshot UiMenu::snapshot() const {
       result.dynamicBank = bank;
       const DlnaMenuPage& page = dlnaPages[bank];
       result.dynamicCount = page.count;
+      memcpy(result.browserHeader, page.header, sizeof(result.browserHeader));
+      result.browserComplete = page.complete;
+      result.browserShowCounter = page.showCounter;
+      result.browserPageStart = page.pageStart;
+      result.browserTotal = page.total;
+      result.browserFirstRow = page.firstRow;
+      result.browserPageCount = page.pageCount;
       for (uint8_t index = 0; index < page.count; ++index)
         result.dynamicItems[index] = page.entries[index];
       dlnaPageReaders[bank].fetch_sub(1, std::memory_order_release);
@@ -533,10 +587,18 @@ MenuAction UiMenu::handle(MenuCommand command, int8_t steps) {
       return selectedIndex() == 0 ? MenuAction::SAVE_REQUESTED
                                   : MenuAction::DISCARD_REQUESTED;
     if (command == MenuCommand::PREVIOUS || command == MenuCommand::NEXT) {
-      const uint8_t next = selectedIndex() == 0 ? 1 : 0;
+      const uint8_t next = command == MenuCommand::PREVIOUS ? 0 : 1;
+      if (next == selectedIndex()) return MenuAction::NONE;
       selectedIndex_.store(next, std::memory_order_relaxed);
       markChanged();
       return MenuAction::NAVIGATED;
+    }
+    if (command == MenuCommand::BACK) {
+      menuId_.store(MenuId::MAIN, std::memory_order_relaxed);
+      selectedIndex_.store(0, std::memory_order_relaxed);
+      state_.store(MenuState::OPEN, std::memory_order_release);
+      markChanged();
+      return MenuAction::BACKED;
     }
     return MenuAction::NONE;
   }
@@ -710,12 +772,25 @@ MenuAction UiMenu::handle(MenuCommand command, int8_t steps) {
   const int16_t count = itemCount();
   if (count == 0) return MenuAction::NONE;
   int16_t next = static_cast<int16_t>(selectedIndex()) +
-                 direction * (magnitude % count);
-  next %= count;
-  if (next < 0) next += count;
+                 direction * magnitude;
+  if (menuId() == MenuId::SOURCE || dynamicBrowserMenu(menuId())) {
+    next %= count;
+    if (next < 0) next += count;
+  } else {
+    if (next < 0) next = 0;
+    if (next >= count) next = count - 1;
+  }
   const uint8_t nextIndex = static_cast<uint8_t>(next);
-  if (nextIndex == selectedIndex()) return MenuAction::NONE;
+  if (nextIndex == selectedIndex()) {
+    if (menuId() != MenuId::SOURCE || sourceSelectionValid())
+      return MenuAction::NONE;
+    sourceSelectionValid_.store(true, std::memory_order_release);
+    markChanged();
+    return MenuAction::NAVIGATED;
+  }
   selectedIndex_.store(nextIndex, std::memory_order_relaxed);
+  if (menuId() == MenuId::SOURCE)
+    sourceSelectionValid_.store(true, std::memory_order_release);
   state_.store(MenuState::OPEN, std::memory_order_release);
   markChanged();
   return MenuAction::NAVIGATED;

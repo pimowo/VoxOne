@@ -43,6 +43,7 @@ template<class Owner> class Store {
     char value[33]{};
     hardware::RuntimeHardwareConfig hardware{};
     bool hardwareChanged = false;
+    bool terminalObserved = false;
     Kind kind = Kind::HaName;
     Status status = Status::Pending;
   };
@@ -68,8 +69,26 @@ template<class Owner> class Store {
     expire(now);
     for (const auto& entry : entries_)
       if (entry.ticket && !std::strcmp(entry.id, id)) return nullptr;
+    Operation* reusable = nullptr;
     for (auto& entry : entries_) {
       if (entry.ticket) continue;
+      reusable = &entry;
+      break;
+    }
+    if (!reusable) {
+      // Reuse only terminal results already consumed by their owner. Pending
+      // writes and unread outcomes keep their bounded retention guarantee.
+      for (auto& entry : entries_) {
+        if (entry.ticket && entry.status != Status::Pending &&
+            entry.terminalObserved &&
+            (!reusable || uint32_t(now - entry.completed) >
+                              uint32_t(now - reusable->completed)))
+          reusable = &entry;
+      }
+    }
+    if (reusable) {
+      auto& entry = *reusable;
+      entry = Operation{};
       do { ++nextTicket_; } while (!nextTicket_ || find(nextTicket_));
       entry.ticket = nextTicket_;
       entry.created = now;
@@ -85,8 +104,10 @@ template<class Owner> class Store {
     if (!validId(id)) return nullptr;
     expire(now);
     for (auto& entry : entries_)
-      if (entry.ticket && !std::strcmp(entry.id, id) && sameOwner(entry.owner, owner))
+      if (entry.ticket && !std::strcmp(entry.id, id) && sameOwner(entry.owner, owner)) {
+        if (entry.status != Status::Pending) entry.terminalObserved = true;
         return &entry;
+      }
     return nullptr;
   }
   void discard(uint32_t ticket) {

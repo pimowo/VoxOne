@@ -7,7 +7,7 @@ Logo powstało na podstawie wzoru zaakceptowanego przez użytkownika. Grafika ma
 - `svg/` — wektorowe obrysy liter i symbolu (zrekonstruowane z zaakceptowanego obrazu). Warianty na jasne/ciemne tło i monochromatyczne.
 - `png/` — PNG z przezroczystością oraz lżejsze wersje 1035 px; osobne symbole.
 - `icons/` — sam symbol w rozmiarach 16–512 px, favicon.ico i favicon.svg.
-- `display/` — przykładowe plansze boot dla ST7789 284x76, ST7796 480x320 i OLED 128x64, surowe dane BMP/XBM, 1-bit / RGB565; **jeszcze nie zintegrowane z firmware**.
+- `display/` — przykładowe plansze boot dla ST7796 480x320 i OLED 128x64, surowe dane BMP/XBM, 1-bit / RGB565; **jeszcze nie zintegrowane z firmware**.
 - `pcb/` — czarny jednokolorowy znak do sitodruku. W docelowym CAD trzeba zweryfikować rozmiar i grubość linii.
 - `docs/VoxOne_brandbook.pdf` — skrócona instrukcja wizualna.
 - `VoxOne_branding_preview.png` — podgląd wariantów.

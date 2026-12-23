@@ -1,3 +1,5 @@
+#include "m0_storage_io.h"
+#include "m0_hil_readonly.h"
 #include "options.h"
 #include "config.h"
 #include "config_startup.h"
@@ -24,6 +26,7 @@
 #include "ui_timeout_config.h"
 #include "ui_state.h"
 #include "ui_menu.h"
+#include "menu_settings_merge.h"
 #include "source_manager.h"
 #include "www_readiness.h"
 #include "www_asset_integrity.h"
@@ -54,6 +57,31 @@ constexpr int8_t TONE_MIN = -6;
 constexpr int8_t TONE_MAX = 6;
 constexpr int8_t BALANCE_MIN = -16;
 constexpr int8_t BALANCE_MAX = 16;
+
+uint8_t safeLineOutputUser(const config_t& store) {
+  return startupVolumeValuesValid(store.startupMode,
+                                  store.lastUserVolume,
+                                  store.startupFixedVolume)
+             ? store.maximumVolume : 0;
+}
+
+voxone::ui_menu::MenuSettings menuSettingsFromStore(const config_t& store) {
+  voxone::ui_menu::MenuSettings settings{};
+  settings.balance = store.balance;
+  settings.bass = store.bass;
+  settings.treble = store.trebble;
+  settings.brightness = store.brightness;
+  settings.tftTheme = static_cast<uint8_t>(store.tftTheme);
+  settings.screensaverEnabled = store.screensaverEnabled;
+  settings.encoderUiReversed = store.encoderUiReversed;
+  settings.lineOutEnabled = store.lineOutEnabled;
+  settings.lineOutVolume = store.maximumVolume;
+  settings.maximumVolume = store.maximumVolume;
+  settings.audioPath = store.audioPath;
+  settings.supportsDspMini =
+      voxone::hardware::hardwareCapabilities().supportsDspMini;
+  return settings;
+}
 
 bool localDisplayInstalled() {
   return display.active();
@@ -126,23 +154,34 @@ class SpiffsAssetFile : public voxone::www_integrity::AssetFile {
  public:
   bool open(const char* path) override {
     close();
+    M0_IO_SCOPE(true, "www-file");
     file_ = SPIFFS.open(path, "r");
-    return file_ && !file_.isDirectory();
+    const bool ok = file_ && !file_.isDirectory();
+    if (!ok) M0_DIAG(manifestFileFailure("file-open", 0, 0, errno));
+    return ok;
   }
   void close() override {
+    M0_IO_SCOPE(true, "www-file");
     if (file_) file_.close();
   }
   uint32_t size() const override {
     return file_ ? static_cast<uint32_t>(file_.size()) : 0;
   }
   bool seek(uint32_t offset) override {
+    M0_IO_SCOPE(true, "www-file");
     return file_ && file_.seek(offset);
   }
   bool read(uint8_t* output, std::size_t capacity,
             std::size_t& bytesRead) override {
     bytesRead = 0;
-    if (!file_ || (!output && capacity)) return false;
+    if (!file_ || (!output && capacity)) {
+      M0_DIAG(manifestFileFailure("file-read-invalid", capacity, 0, 0));
+      return false;
+    }
+    M0_IO_SCOPE(true, "www-file");
     bytesRead = file_.read(output, capacity);
+    if ((capacity && bytesRead == 0) || bytesRead > capacity)
+      M0_DIAG(manifestFileFailure("file-read", capacity, bytesRead, errno));
     return bytesRead > 0 || capacity == 0;
   }
 
@@ -236,6 +275,19 @@ void Config::init() {
           store.reservedWeather, sizeof(store.reservedWeather),
           store.powerMode))
     store.powerMode = MODE_SOFT_STANDBY;
+  // A stored mode without an implemented control path falls back to the
+  // safe default and is normalized like the audio path below.
+  const PowerMode effectivePowerMode = voxone::power_mode::effective(
+      store.powerMode,
+      voxone::hardware::powerOutputAssigned(voxone::hardware::currentHardware()));
+  const bool powerModeNeedsPersistence =
+      store.powerMode != effectivePowerMode &&
+      loaded.status !=
+          voxone::config_format::ConfigRecordStatus::UNSUPPORTED_NEWER;
+  store.powerMode = effectivePowerMode;
+  if (powerModeNeedsPersistence)
+    voxone::power_mode::encode(
+        store.powerMode, store.reservedWeather, sizeof(store.reservedWeather));
   if (loaded.status != voxone::config_format::ConfigRecordStatus::LOADED_V7 ||
       !voxone::encoder_ui::decode(
           store.reservedWeather, sizeof(store.reservedWeather),
@@ -269,7 +321,8 @@ void Config::init() {
         store.audioPath, store.reservedWeather, sizeof(store.reservedWeather));
   _startupStatus = loaded.status;
   _storage.begin(loaded.status, loaded.storedBtEnabled);
-  if (audioPathNeedsPersistence) _storage.markDirty();
+  if (audioPathNeedsPersistence || powerModeNeedsPersistence)
+    _storage.markDirty();
   const bool needsBtIntroductionMigration =
       capabilities.needsVoxOneBtIntroductionMigration;
   const auto btMigrationMarker = needsBtIntroductionMigration
@@ -288,22 +341,17 @@ void Config::init() {
   const bool migratingVolume = loaded.migratingVolume;
   store.maximumVolume = voxone::line_out::maximumOrDefault(
       store.maximumVolume);
-  const uint8_t boundedLineOut = voxone::line_out::clampToMaximum(
-      store.lineOutVolume, store.maximumVolume);
-  if (store.lineOutVolume != boundedLineOut) {
-    store.lineOutVolume = boundedLineOut;
-    voxone::line_out::encode(store.lineOutEnabled, store.lineOutVolume,
-                             store.reservedWeather,
-                             sizeof(store.reservedWeather));
-  }
-  if (store.startupMode != STARTUP_LAST && store.startupMode != STARTUP_FIXED) store.startupMode = STARTUP_LAST;
-  if (store.startupFixedVolume > 100) store.startupFixedVolume = 20;
-  if (store.lastUserVolume > 100) store.lastUserVolume = volumeRawToUser(store.volume, store.maximumVolume);
-  const VolumeState bootVolume = volumeStateAtStartup(store.volume, store.lastUserVolume,
-    store.maximumVolume, store.startupMode == STARTUP_FIXED, store.startupFixedVolume, migratingVolume);
+  // The legacy LINE level is readable but has no independent meaning.
+  store.lineOutVolume = voxone::line_out::kDefaultVolume;
+  const bool invalidStartupVolume = !startupVolumeValuesValid(
+      store.startupMode, store.lastUserVolume, store.startupFixedVolume);
+  const VolumeState bootVolume = invalidStartupVolume
+      ? VolumeState{0, 0}
+      : volumeStateAtStartup(store.volume, store.lastUserVolume,
+          store.maximumVolume, store.startupMode == STARTUP_FIXED,
+          store.startupFixedVolume, migratingVolume);
   userVolume = bootVolume.user;
   store.volume = bootVolume.raw;
-  store.lastUserVolume = bootVolume.user;
   // Read-only startup must not schedule a delayed legacy volume write either.
   volumeBootDirty = false;
   _vuThreshold.reset();
@@ -342,6 +390,9 @@ void Config::init() {
   // Never format shared data automatically while a MAIN image may still be
   // PENDING_VERIFY. A damaged filesystem must be visible to the OTA health
   // gate so the previous firmware can be selected without destroying data.
+#if defined(VOXONE_M0_HIL_READONLY) && VOXONE_M0_HIL_READONLY
+  voxone::storage_diag::hilProbeOnce();
+#endif
   if (!SPIFFS.begin(false)) {
     Serial.println("##[ERROR]#\tSPIFFS Mount Failed");
     return;
@@ -419,21 +470,10 @@ void Config::configPostPlaying(){
   display.putRequest(PSTART);
 }
 void Config::initRadioPlaylist(){
-  uint16_t _lastStation = 0;
   if (voxone::radioPlaylistShouldInitialize(spiffsMounted, radioPlaylistReady))
     initPlaylist();
-  uint16_t cs = playlistLength();
-  const auto runtime = runtimeSnapshot();
-  _lastStation = runtime.lastStation;
-  if (cs==0) _lastStation=0;
-  else if (_lastStation>cs) _lastStation=1;
-  log_i("%d" ,_lastStation);
-  if (_lastStation == 0 && cs > 0 &&
-      !runtime.intentionalNoStation) {
-    _lastStation = 1;
-  }
-  lastStation(_lastStation);
-  loadStation(_lastStation);
+  // The playlist is durable; the active station belongs to this boot only.
+  clearSessionRadioSelection();
 }
 
 void Config::_initHW(){
@@ -652,7 +692,11 @@ bool Config::setTftTheme(TftTheme theme) {
 }
 
 bool Config::setPowerMode(PowerMode mode) {
-  if (!voxone::power_mode::valid(mode)) return false;
+  if (!voxone::power_mode::valid(mode) ||
+      !voxone::power_mode::available(
+          mode, voxone::hardware::powerOutputAssigned(
+                    voxone::hardware::currentHardware())))
+    return false;
   WriteLock lock(_persistMutex);
   if (store.powerMode == mode)
     return !_storage.dirty() || (!_startupReadOnly && persistV7());
@@ -692,10 +736,11 @@ bool Config::setLineOutEnabled(bool enabled, bool persistNow) {
     if (store.lineOutEnabled == enabled)
       return !persistNow || !_storage.dirty() || persistV7();
     if (!voxone::line_out::encode(
-            enabled, store.lineOutVolume, store.reservedWeather,
+            enabled, voxone::line_out::kDefaultVolume, store.reservedWeather,
             sizeof(store.reservedWeather)))
       return false;
     store.lineOutEnabled = enabled;
+    store.lineOutVolume = voxone::line_out::kDefaultVolume;
     _storage.markDirty();
     _publishRuntimeLocked();
     if (_startupReadOnly) return false;
@@ -712,35 +757,10 @@ bool Config::setLineOutEnabled(bool enabled, bool persistNow) {
 }
 
 bool Config::setLineOutVolume(uint8_t volume, bool persistNow) {
-  if (volume > 100) return false;
-  bool persisted = true;
-  bool enabled = false;
-  {
-    WriteLock lock(_persistMutex);
-    if (volume > store.maximumVolume) return false;
-    if (store.lineOutVolume == volume)
-      return !persistNow || !_storage.dirty() || persistV7();
-    if (!voxone::line_out::encode(
-            store.lineOutEnabled, volume, store.reservedWeather,
-            sizeof(store.reservedWeather)))
-      return false;
-    store.lineOutVolume = volume;
-    enabled = store.lineOutEnabled;
-    _storage.markDirty();
-    _publishRuntimeLocked();
-    if (_startupReadOnly) return false;
-    if (persistNow) persisted = persistV7();
-    else _pendingConfigSave.store(true, std::memory_order_release);
-  }
-  if (enabled) {
-    player.applyCurrentVolume();
-#if VOXONE_HAS_BT && VOXONE_PIN_MAP_COMPLETE
-    sourceManagerApplyConfiguredBluetoothVolume();
-#endif
-    display.putRequest(DRAWVOL);
-  }
-  if (persisted) netserver.requestOnChange(VOLUME, 0);
-  return persisted;
+  (void)volume;
+  (void)persistNow;
+  // The retired command is rejected; old records remain readable.
+  return false;
 }
 
 bool Config::setVuMeter(bool enabled, bool persistNow) {
@@ -807,19 +827,7 @@ void Config::beginMenuTransaction() {
   voxone::ui_menu::MenuSettings settings{};
   {
     WriteLock lock(_persistMutex);
-    settings.balance = store.balance;
-    settings.bass = store.bass;
-    settings.treble = store.trebble;
-    settings.brightness = store.brightness;
-    settings.tftTheme = static_cast<uint8_t>(store.tftTheme);
-    settings.screensaverEnabled = store.screensaverEnabled;
-    settings.encoderUiReversed = store.encoderUiReversed;
-    settings.lineOutEnabled = store.lineOutEnabled;
-    settings.lineOutVolume = store.lineOutVolume;
-    settings.maximumVolume = store.maximumVolume;
-    settings.audioPath = store.audioPath;
-    settings.supportsDspMini =
-        voxone::hardware::hardwareCapabilities().supportsDspMini;
+    settings = menuSettingsFromStore(store);
     _menuPersistedSettings = settings;
     _menuDraftSettings = settings;
     _menuTransactionActive = true;
@@ -858,10 +866,11 @@ void Config::previewMenuSettings(
   {
     WriteLock lock(_persistMutex);
     if (!_menuTransactionActive) return;
-    if (settings.lineOutVolume > store.maximumVolume)
-      settings.lineOutVolume = store.maximumVolume;
+    settings.lineOutVolume = store.maximumVolume;
     _menuDraftSettings = settings;
     _publishRuntimeLocked();
+    settings = voxone::ui_menu::mergeWithNewerConfig(
+        _menuPersistedSettings, settings, menuSettingsFromStore(store));
   }
   _applyMenuSettingsLive(settings);
 }
@@ -871,10 +880,13 @@ bool Config::commitMenuTransaction() {
   bool hardwareAudioChanged = false;
   voxone::hardware::RuntimeHardwareConfig previousHardware{};
   voxone::ui_menu::MenuSettings draft{};
+  voxone::ui_menu::MenuSettings beforeCommit{};
   {
     WriteLock lock(_persistMutex);
     if (!_menuTransactionActive) return true;
-    draft = _menuDraftSettings;
+    beforeCommit = menuSettingsFromStore(store);
+    draft = voxone::ui_menu::mergeWithNewerConfig(
+        _menuPersistedSettings, _menuDraftSettings, beforeCommit);
     _storage.update(store.balance, draft.balance);
     _storage.update(store.bass, draft.bass);
     _storage.update(store.trebble, draft.treble);
@@ -897,14 +909,13 @@ bool Config::commitMenuTransaction() {
       store.encoderUiReversed = draft.encoderUiReversed;
       _storage.markDirty();
     }
-    if (store.lineOutEnabled != draft.lineOutEnabled ||
-        store.lineOutVolume != draft.lineOutVolume) {
+    if (store.lineOutEnabled != draft.lineOutEnabled) {
       if (!voxone::line_out::encode(
-              draft.lineOutEnabled, draft.lineOutVolume,
+              draft.lineOutEnabled, voxone::line_out::kDefaultVolume,
               store.reservedWeather, sizeof(store.reservedWeather)))
         return false;
       store.lineOutEnabled = draft.lineOutEnabled;
-      store.lineOutVolume = draft.lineOutVolume;
+      store.lineOutVolume = voxone::line_out::kDefaultVolume;
       _storage.markDirty();
     }
     if (store.audioPath != draft.audioPath) {
@@ -934,19 +945,16 @@ bool Config::commitMenuTransaction() {
     _publishRuntimeLocked();
     persisted = !_startupReadOnly && persistV7();
     if (!persisted) {
-      store.balance = _menuPersistedSettings.balance;
-      store.bass = _menuPersistedSettings.bass;
-      store.trebble = _menuPersistedSettings.treble;
-      store.brightness = _menuPersistedSettings.brightness;
-      store.screensaverEnabled =
-          _menuPersistedSettings.screensaverEnabled;
-      store.tftTheme =
-          static_cast<TftTheme>(_menuPersistedSettings.tftTheme);
-      store.encoderUiReversed =
-          _menuPersistedSettings.encoderUiReversed;
-      store.lineOutEnabled = _menuPersistedSettings.lineOutEnabled;
-      store.lineOutVolume = _menuPersistedSettings.lineOutVolume;
-      store.audioPath = _menuPersistedSettings.audioPath;
+      store.balance = beforeCommit.balance;
+      store.bass = beforeCommit.bass;
+      store.trebble = beforeCommit.treble;
+      store.brightness = beforeCommit.brightness;
+      store.screensaverEnabled = beforeCommit.screensaverEnabled;
+      store.tftTheme = static_cast<TftTheme>(beforeCommit.tftTheme);
+      store.encoderUiReversed = beforeCommit.encoderUiReversed;
+      store.lineOutEnabled = beforeCommit.lineOutEnabled;
+      store.lineOutVolume = voxone::line_out::kDefaultVolume;
+      store.audioPath = beforeCommit.audioPath;
       voxone::tft_theme::encode(
           store.tftTheme, store.reservedWeather,
           sizeof(store.reservedWeather));
@@ -954,7 +962,7 @@ bool Config::commitMenuTransaction() {
           store.encoderUiReversed, store.reservedWeather,
           sizeof(store.reservedWeather));
       voxone::line_out::encode(
-          store.lineOutEnabled, store.lineOutVolume, store.reservedWeather,
+          store.lineOutEnabled, voxone::line_out::kDefaultVolume, store.reservedWeather,
           sizeof(store.reservedWeather));
       voxone::audio_path::encode(
           store.audioPath, store.reservedWeather,
@@ -996,7 +1004,7 @@ void Config::discardMenuTransaction() {
     restored.screensaverEnabled = store.screensaverEnabled;
     restored.encoderUiReversed = store.encoderUiReversed;
     restored.lineOutEnabled = store.lineOutEnabled;
-    restored.lineOutVolume = store.lineOutVolume;
+    restored.lineOutVolume = store.maximumVolume;
     restored.audioPath = store.audioPath;
     restored.supportsDspMini =
         voxone::hardware::hardwareCapabilities().supportsDspMini;
@@ -1026,7 +1034,7 @@ bool Config::setDefaults() {
     portENTER_CRITICAL(&playerVolumeMux);
     userVolume = store.lastUserVolume;
     player._syncOutputSilence(userVolume, store.lineOutEnabled,
-                              store.lineOutVolume);
+                              safeLineOutputUser(store));
     portEXIT_CRITICAL(&playerVolumeMux);
     _vuThreshold.reset();
     _publishRuntimeLocked();
@@ -1062,8 +1070,8 @@ uint8_t Config::setVolumeState(uint8_t raw, uint8_t user) {
   store.volume = raw;
   userVolume = user;
   store.lastUserVolume = user;
-  player._syncOutputSilence(user, store.lineOutEnabled,
-                            store.lineOutVolume);
+    player._syncOutputSilence(user, store.lineOutEnabled,
+                            safeLineOutputUser(store));
   portEXIT_CRITICAL(&playerVolumeMux);
   _publishRuntimeLocked();
   display.putRequest(DRAWVOL);
@@ -1073,41 +1081,57 @@ uint8_t Config::setVolumeState(uint8_t raw, uint8_t user) {
 
 uint8_t Config::applyConfiguredStartupVolume() {
   const auto runtime = runtimeSnapshot();
-  const VolumeState startup = volumeStateAtStartup(
-      runtime.volume, runtime.lastUserVolume, runtime.maximumVolume,
-      runtime.startupMode == STARTUP_FIXED, runtime.startupFixedVolume, false);
-  setVolumeState(startup.raw, startup.user);
+  const VolumeState startup = !startupVolumeValuesValid(
+          runtime.startupMode, runtime.lastUserVolume,
+          runtime.startupFixedVolume)
+      ? VolumeState{0, 0}
+      : volumeStateAtStartup(
+          runtime.volume, runtime.lastUserVolume, runtime.maximumVolume,
+          runtime.startupMode == STARTUP_FIXED, runtime.startupFixedVolume, false);
+  {
+    WriteLock lock(_persistMutex);
+    portENTER_CRITICAL(&playerVolumeMux);
+    store.volume = startup.raw;
+    userVolume = startup.user;
+    player._syncOutputSilence(startup.user, store.lineOutEnabled,
+                              safeLineOutputUser(store));
+    portEXIT_CRITICAL(&playerVolumeMux);
+    _publishRuntimeLocked();
+  }
+  display.putRequest(DRAWVOL);
+  netserver.requestOnChange(VOLUME, 0);
   return startup.user;
+}
+
+bool Config::startupVolumeInvalid() const {
+  const auto runtime = runtimeSnapshot();
+  return !startupVolumeValuesValid(runtime.startupMode,
+                                   runtime.lastUserVolume,
+                                   runtime.startupFixedVolume);
 }
 
 bool Config::setMaximumVolume(uint8_t maximum) {
   WriteLock lock(_persistMutex);
   if (maximum < 1 || maximum > 100) return false;
   const uint8_t oldMaximum = store.maximumVolume;
-  const uint8_t boundedLineOut = voxone::line_out::clampToMaximum(
-      store.lineOutVolume, maximum);
-  if (maximum == oldMaximum && boundedLineOut == store.lineOutVolume)
+  if (maximum == oldMaximum)
     return !_storage.dirty() || persistV7();
   portENTER_CRITICAL(&playerVolumeMux);
   const uint8_t oldUser = userVolume;
   portEXIT_CRITICAL(&playerVolumeMux);
+  const uint8_t savedLastUser = store.lastUserVolume;
   const uint8_t oldRaw = player.pendingRawAtMax(oldMaximum);
   const uint8_t oldOutput = player.volToI2S(oldRaw);
   store.maximumVolume = maximum;
-  if (store.lineOutVolume != boundedLineOut) {
-    if (!voxone::line_out::encode(
-            store.lineOutEnabled, boundedLineOut, store.reservedWeather,
-            sizeof(store.reservedWeather)))
-      return false;
-    store.lineOutVolume = boundedLineOut;
-  }
   _storage.markDirty();
   VolumeState adjusted = volumeStateAfterMaximum({oldRaw, oldUser}, oldMaximum, maximum);
   if (maximum > oldMaximum) {
     adjusted.raw = player.rawNotLouderThan(adjusted.raw, maximum, oldOutput);
-    adjusted.user = volumeRawToUser(adjusted.raw, maximum);
+    adjusted.user = volumeRawToUser(adjusted.raw);
   }
   setVolumeState(adjusted.raw, adjusted.user);
+  store.lastUserVolume = savedLastUser;
+  _publishRuntimeLocked();
   const bool persisted = persistV7();
   player.applyCurrentVolume();
   return persisted;
@@ -1176,6 +1200,38 @@ void Config::lastStation(uint16_t newstation) {
   _storage.update(store.lastStation, newstation, clearMarker);
   _publishRuntimeLocked();
   if (_storage.dirty() && !_startupReadOnly) persistV7();
+}
+
+void Config::clearSessionRadioSelection() {
+  WriteLock lock(_persistMutex);
+  // Do not write flash for a session boundary. The next explicit station
+  // selection may still be persisted by the existing playlist machinery.
+  store.lastStation = 0;
+  station.id = 0;
+  station.name[0] = '\0';
+  station.url[0] = '\0';
+  station.title[0] = '\0';
+  station.bitrate = 0;
+  station.ovol = 0;
+  _publishRuntimeLocked();
+}
+
+StartupSourceChoice Config::startupSource() const {
+  return decodeStartupSource(runtimeSnapshot().startupSourceRaw);
+}
+
+bool Config::setStartupSource(SourceId source) {
+  if (!sourceIdAssigned(static_cast<uint8_t>(source))) return false;
+  WriteLock lock(_persistMutex);
+  const uint8_t previous = store.reservedPlayMode;
+  const uint8_t requested = startupSourceValue(source);
+  if (previous == requested) return !_storage.dirty() || persistV7();
+  _storage.update(store.reservedPlayMode, requested);
+  _publishRuntimeLocked();
+  if (persistV7()) return true;
+  store.reservedPlayMode = previous;
+  _publishRuntimeLocked();
+  return false;
 }
 
 bool Config::setLastStationChecked(uint16_t val, bool intentionalZero) {
@@ -1464,6 +1520,7 @@ void Config::_publishRuntimeLocked() {
   runtime.middle = store.middle;
   runtime.treble = store.trebble;
   runtime.lastStation = store.lastStation;
+  runtime.startupSourceRaw = store.reservedPlayMode;
   runtime.countStation = store.countStation;
   runtime.lastSsid = store.lastSSID;
   runtime.intentionalNoStation =
@@ -1498,21 +1555,22 @@ void Config::_publishRuntimeLocked() {
   runtime.powerMode = static_cast<uint8_t>(store.powerMode);
   runtime.encoderUiReversed = store.encoderUiReversed;
   runtime.lineOutEnabled = store.lineOutEnabled;
-  runtime.lineOutVolume = store.lineOutVolume;
+  runtime.lineOutVolume = store.maximumVolume;
   runtime.audioPath = static_cast<uint8_t>(store.audioPath);
   if (_menuTransactionActive) {
-    runtime.balance = _menuDraftSettings.balance;
-    runtime.bass = _menuDraftSettings.bass;
-    runtime.treble = _menuDraftSettings.treble;
-    runtime.brightness = _menuDraftSettings.brightness;
-    runtime.screensaverEnabled =
-        _menuDraftSettings.screensaverEnabled;
-    runtime.tftTheme = _menuDraftSettings.tftTheme;
-    runtime.encoderUiReversed =
-        _menuDraftSettings.encoderUiReversed;
-    runtime.lineOutEnabled = _menuDraftSettings.lineOutEnabled;
-    runtime.lineOutVolume = _menuDraftSettings.lineOutVolume;
-    runtime.audioPath = static_cast<uint8_t>(_menuDraftSettings.audioPath);
+    const auto effective = voxone::ui_menu::mergeWithNewerConfig(
+        _menuPersistedSettings, _menuDraftSettings,
+        menuSettingsFromStore(store));
+    runtime.balance = effective.balance;
+    runtime.bass = effective.bass;
+    runtime.treble = effective.treble;
+    runtime.brightness = effective.brightness;
+    runtime.screensaverEnabled = effective.screensaverEnabled;
+    runtime.tftTheme = effective.tftTheme;
+    runtime.encoderUiReversed = effective.encoderUiReversed;
+    runtime.lineOutEnabled = effective.lineOutEnabled;
+    runtime.lineOutVolume = store.maximumVolume;
+    runtime.audioPath = static_cast<uint8_t>(effective.audioPath);
   }
   strlcpy(runtime.mdnsName, store.mdnsname, sizeof(runtime.mdnsName));
   strlcpy(runtime.haName, store.haName, sizeof(runtime.haName));
@@ -1544,18 +1602,7 @@ void Config::doSleep(){
     analogWrite(voxone::hardware::currentHardware().display.backlight, 0);
   display.deepsleep();
 #if !defined(ARDUINO_ESP32C3_DEV)
-  if(WAKE_PIN!=255) esp_sleep_enable_ext0_wakeup((gpio_num_t)WAKE_PIN, LOW);
   esp_sleep_enable_timer_wakeup(config.sleepfor * 60 * 1000000ULL);
-  esp_deep_sleep_start();
-#endif
-}
-
-void Config::doSleepW(){
-  if (localBacklightInstalled())
-    analogWrite(voxone::hardware::currentHardware().display.backlight, 0);
-  display.deepsleep();
-#if !defined(ARDUINO_ESP32C3_DEV)
-  if(WAKE_PIN!=255) esp_sleep_enable_ext0_wakeup((gpio_num_t)WAKE_PIN, LOW);
   esp_deep_sleep_start();
 #endif
 }
@@ -1592,8 +1639,10 @@ void Config::bootInfo() {
   BOOTLOG("softapdelay:\t%d", store.softapdelay);
   BOOTLOG("flipscreen:\t%s", store.flipscreen?"true":"false");
   BOOTLOG("invertdisplay:\t%s", store.invertdisplay?"true":"false");
-  BOOTLOG("buttons:\tleft=%d, center=%d, right=%d, up=%d, down=%d, mode=%d, pullup=%s", 
-          BTN_LEFT, BTN_CENTER, BTN_RIGHT, BTN_UP, BTN_DOWN, BTN_MODE, BTN_INTERNALPULLUP?"true":"false");
+  const auto& inputPins = voxone::hardware::currentHardware().localInput;
+  BOOTLOG("local input:\ta=%d, b=%d, key=%d, power=%d",
+          inputPins.a, inputPins.b, inputPins.key,
+          voxone::hardware::currentHardware().power.button);
   BOOTLOG("encoder:\tl=%d, b=%d, r=%d, pullup=%s, buttonPullup=%s",
           ENC_BTNL, ENC_BTNB, ENC_BTNR, ENC_INTERNALPULLUP?"true":"false",
           ENC_BUTTON_INTERNALPULLUP?"true":"false");

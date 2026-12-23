@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include "source_catalog.h"
 
 namespace voxone { namespace web_config {
 
@@ -17,13 +18,21 @@ struct Command {
 enum class Parse { Other, Invalid, Ok };
 
 inline Parse parse(const char* name, const char* value, Command& out) {
+  if (name && std::strcmp(name, "startupsource") == 0) {
+    SourceId source;
+    if (!parseSourceId(value, source)) return Parse::Invalid;
+    std::snprintf(out.name, sizeof(out.name), "%s", name);
+    std::snprintf(out.value, sizeof(out.value), "%s", sourceApiName(source));
+    return Parse::Ok;
+  }
   struct Rule { const char* name; long low; long high; bool clamp; };
   static const Rule rules[] = {
       {"balance", -16, 16, false}, {"startupmode", 0, 1, false},
       {"startupfixedvolume", 0, 100, false}, {"dim", 0, 100, true},
       {"encoderuireversed", 0, 1, false},
       {"stationlisttimeout", 0, 120, false},
-      {"bttransporttimeout", 0, 120, false}, {"flipscreen", 0, 1, true},
+      {"bttransporttimeout", 0, 120, false},
+      {"menutimeout", 0, 120, false}, {"flipscreen", 0, 1, true},
       {"timeint", 1, 10080, false}, {"timeintrtc", 1, 1000, false},
       {"hadiscovery", 0, 1, true}, {"lineoutenabled", 0, 1, false},
       {"lineoutvolume", 0, 100, false}, {"vumeter", 0, 1, false},
@@ -41,7 +50,8 @@ inline Parse parse(const char* name, const char* value, Command& out) {
     if (strictBoolean && std::strcmp(value, "0") && std::strcmp(value, "1"))
       return Parse::Invalid;
     if ((!std::strcmp(name, "stationlisttimeout") ||
-         !std::strcmp(name, "bttransporttimeout")) &&
+         !std::strcmp(name, "bttransporttimeout") ||
+         !std::strcmp(name, "menutimeout")) &&
         (*value < '0' || *value > '9')) return Parse::Invalid;
     const char* digit = value;
     if (*digit == '+' || *digit == '-') ++digit;
@@ -71,7 +81,7 @@ inline bool durable(const Command& command) {
 
 inline bool immediate(const char* name) {
   static const char* const commands[] = {
-      "source", "webtransport", "start", "stop", "playurl", "ha_play",
+      "source", "wake", "webtransport", "start", "pause", "stop", "playurl", "ha_play",
       "toggle", "prev", "next", "playstation", "getindex", "getrssi",
       "getsystem", "getwebstatus", "getscreen", "reboot"};
   for (const char* command : commands)

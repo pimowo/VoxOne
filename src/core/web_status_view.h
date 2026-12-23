@@ -15,8 +15,10 @@ struct WebStatusView {
   const char* codec;
   const char* playback;
   const char* transport;
-  uint16_t bitrate;
+  uint32_t bitrate;
   uint32_t sampleRate;
+  uint32_t pcmFrames;
+  uint32_t pcmBytes;
   bool btConnected;
 };
 
@@ -25,6 +27,7 @@ inline const char* webTransportState(DisplayPlaybackState playback) {
     case DisplayPlaybackState::Playing: return "playing";
     case DisplayPlaybackState::Paused: return "paused";
     case DisplayPlaybackState::Stopped: return "stopped";
+    case DisplayPlaybackState::Error: return "error";
     case DisplayPlaybackState::None: return "unavailable";
   }
   return "unavailable";
@@ -37,43 +40,53 @@ inline WebStatusView selectWebStatusView(const DisplaySourceView& source,
                                          const char* radioTitle,
                                          const char* radioCodec,
                                          uint16_t radioBitrate,
-                                         uint32_t radioSampleRate = 0) {
+                                         uint32_t radioSampleRate = 0,
+                                         const char* mediaCodec = "",
+                                         uint32_t mediaBitrate = 0,
+                                         uint32_t mediaSampleRate = 0,
+                                         uint32_t mediaPcmFrames = 0,
+                                         uint32_t mediaPcmBytes = 0) {
+  const bool content = displayMediaContentActive(source.playback);
+  const char* station = displayPlayerStationText(source, radioStation);
+  const char* artist = displayPlayerArtistText(source);
+  const char* title = displayPlayerTitleText(source);
   if (source.kind == DisplaySourceKind::Bluetooth) {
-    return {"BT", "bt", source.connected ? source.peerName : "Bluetooth", "",
-            source.connected ? source.artist : "",
-            source.connected ? source.title : "", "",
+    return {"BT", "bt", station, "", artist, title, "",
             source.connected ? displayPlaybackLabel(source.playback) : "",
             source.connected ? webTransportState(source.playback) : "unavailable",
-            0, source.connected ? source.sampleRate : 0, source.connected};
+            0, content && source.connected ? source.sampleRate : 0, 0, 0,
+            source.connected};
   }
   if (source.kind == DisplaySourceKind::HomeAssistant) {
-    return {"HA", "ha",
-            source.title && source.title[0] ? source.title : "Home Assistant", "",
-            source.artist ? source.artist : "", source.title ? source.title : "",
-            "", displayPlaybackLabel(source.playback),
-            webTransportState(source.playback), 0, 0, false};
+    return {"HA", "ha", station, "", artist, title,
+            content ? mediaCodec : "", displayPlaybackLabel(source.playback),
+            webTransportState(source.playback), content ? mediaBitrate : 0,
+            content ? mediaSampleRate : 0, content ? mediaPcmFrames : 0,
+            content ? mediaPcmBytes : 0, false};
   }
   if (source.kind == DisplaySourceKind::Dlna) {
-    return {"DLNA", "dlna", "DLNA", "",
-            source.artist ? source.artist : "", source.title ? source.title : "",
-            "", displayPlaybackLabel(source.playback),
-            webTransportState(source.playback), 0, 0, false};
-  }
-  if (source.kind == DisplaySourceKind::Aux) {
-    return {"AUX", "aux", "AUX", "", "", "", "",
-            displayPlaybackLabel(source.playback),
-            webTransportState(source.playback), 0, 0, false};
+    return {"DLNA", "dlna", station, "", artist, title,
+            content ? mediaCodec : "", displayPlaybackLabel(source.playback),
+            webTransportState(source.playback), content ? mediaBitrate : 0,
+            content ? mediaSampleRate : 0, content ? mediaPcmFrames : 0,
+            content ? mediaPcmBytes : 0, false};
   }
   if (source.kind == DisplaySourceKind::Local) {
-    return {"SD", "local", "SD / Local", "", "", "", "",
+    return {"SD", "local", station, "", artist, title,
+            content ? mediaCodec : "",
             displayPlaybackLabel(source.playback),
-            webTransportState(source.playback), 0, 0, false};
+            webTransportState(source.playback), content ? mediaBitrate : 0,
+            content ? mediaSampleRate : 0, content ? mediaPcmFrames : 0,
+            content ? mediaPcmBytes : 0, false};
   }
-  return {"WEB", "radio", radioStation, radioMetadata, radioArtist, radioTitle,
-          strcmp(radioCodec, "bitrate") == 0 ? "" : radioCodec,
+  return {"WEB", "radio", station, content ? radioMetadata : "",
+          content ? radioArtist : "", content ? radioTitle : "",
+          content && strcmp(radioCodec, "bitrate") != 0 ? radioCodec : "",
           displayPlaybackLabel(source.playback), webTransportState(source.playback),
-          radioBitrate,
-          source.playback == DisplayPlaybackState::Playing ? radioSampleRate : 0,
+          content ? static_cast<uint32_t>(radioBitrate) : 0U,
+          content ? radioSampleRate : 0,
+          content ? mediaPcmFrames : 0,
+          content ? mediaPcmBytes : 0,
           false};
 }
 

@@ -44,7 +44,7 @@ int main() {
   uint8_t previous = 0;
   for (uint8_t user : users) {
     const VolumeState state = volumeStateFromUser(user, 60);
-    assert(state.user == user);
+    assert(state.user == (user > 60 ? 60 : user));
     assert(state.raw >= previous && state.raw <= volumeRawMaximum(60));
     previous = state.raw;
   }
@@ -58,34 +58,46 @@ int main() {
   assert(volumeRawMaximum(60) == 131);
   assert(volumeStateFromUser(0, 60).raw == 0);
   assert(volumeStateFromUser(1, 60).raw == 1);
-  assert(volumeStateFromUser(25, 60).raw == 22);
-  assert(volumeStateFromUser(50, 60).raw == 53);
-  assert(volumeStateFromUser(75, 60).raw == 90);
+  assert(volumeStateFromUser(25, 60).raw == volumeUserToRaw(25));
+  assert(volumeStateFromUser(50, 60).raw == volumeUserToRaw(50));
+  assert(volumeStateFromUser(75, 60).raw == volumeUserToRaw(60));
   assert(volumeStateFromUser(100, 60).raw == 131);
-  assert(volumeStateFromUser(50, 60).raw == volumeUserToRaw(30));
+  assert(volumeStateFromUser(50, 60).user == 50);
 
   bool duplicateRaw = false;
   previous = 0;
   for (int user = 0; user <= 100; ++user) {
     const VolumeState state = volumeStateFromUser(user, 20);
-    assert(state.user == user);
+    assert(state.user == (user > 20 ? 20 : user));
     assert(state.raw >= previous);
     if (user > 0 && state.raw == previous) duplicateRaw = true;
     previous = state.raw;
   }
   assert(duplicateRaw);
   const VolumeState legacy = volumeStateFromRaw(200, 60);
-  assert(legacy.raw == 131 && legacy.user == 100);
+  assert(legacy.raw == 131 && legacy.user == 60);
   const VolumeState down = volumeStateAfterMaximum(volumeStateFromUser(50, 100), 100, 60);
-  assert(down.user == 50 && down.raw < volumeUserToRaw(50));
+  assert(down.user == 50 && down.raw == volumeUserToRaw(50));
   const VolumeState up = volumeStateAfterMaximum(down, 60, 100);
   assert(up.raw == down.raw);
   assert(up.user == volumeRawToUser(down.raw, 100));
+  const VolumeState reduced = volumeStateAfterMaximum(
+      volumeStateFromUser(70, 90), 90, 40);
+  assert(reduced.user == 40 && reduced.raw == volumeUserToRaw(40));
 
   const VolumeState last = volumeStateAtStartup(80, 42, 60, false, 20, false);
-  assert(last.user == 42 && last.raw == volumeUserToRaw(42, 60));
+  assert(last.user == 42 && last.raw == volumeUserToRaw(42));
   const VolumeState fixed = volumeStateAtStartup(200, 42, 60, true, 25, false);
-  assert(fixed.user == 25 && fixed.raw == volumeUserToRaw(25, 60));
+  assert(fixed.user == 25 && fixed.raw == volumeUserToRaw(25));
+  const VolumeState cappedLast = volumeStateAtStartup(80, 70, 50, false, 20, false);
+  assert(cappedLast.user == 50 && cappedLast.raw == volumeUserToRaw(50));
+  assert(volumeClampOutput(cappedLast.raw, 50) == volumeUserToRaw(50));
+  const VolumeState cappedFixed = volumeStateAtStartup(80, 20, 40, true, 70, false);
+  assert(cappedFixed.user == 40 && cappedFixed.raw == volumeUserToRaw(40));
+  assert(startupVolumeValuesValid(0, 100, 100));
+  assert(!startupVolumeValuesValid(2, 20, 20));
+  assert(!startupVolumeValuesValid(0, 101, 20));
+  assert(!startupVolumeValuesValid(1, 20, 101));
   const VolumeState migration = volumeStateAtStartup(12, volumeRawToUser(12), 100, false, 20, true);
   assert(migration.raw == 12 && migration.user == 9);
   assert(volumeClampOutput(200, 60) == 131);

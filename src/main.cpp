@@ -26,6 +26,7 @@
 #include "core/dlna_menu_controller.h"
 #include "core/sd_card.h"
 #include "core/ui_state.h"
+#include "core/ui_menu.h"
 #include "core/ota_boot_runtime.h"
 #include "core/security_recovery.h"
 #include "core/factory_reset.h"
@@ -57,6 +58,10 @@ void serviceSourceManagerUiEvents() {
   SourceManagerEvent event;
   while (sourceManagerTakeEvent(event)) {
     if (event.type == SourceManagerEventType::EVENT_SOURCE_CHANGED &&
+        uiMenu.visible() && uiMenu.menuId() == voxone::ui_menu::MenuId::SOURCE)
+      uiMenu.refreshSourcesPreservingSelection(sourceManagerSourceMask(),
+                                               sourceManagerActiveSource());
+    if (event.type == SourceManagerEventType::EVENT_SOURCE_CHANGED &&
         event.source != SourceId::Bluetooth &&
         uiState.mode() == BT_TRANSPORT)
       transitionUiMode(PLAYER);
@@ -73,11 +78,15 @@ void reportEnduranceHealth(uint32_t nowMs) {
   const uint32_t psramMinimum =
       psramTotal ? heap_caps_get_minimum_free_size(psramCaps) : 0;
   const bool wifiConnected = network.status == CONNECTED;
+  const TaskHandle_t asyncTcpTask = xTaskGetHandle("async_tcp");
+  const uint32_t asyncTcpStackHwm = asyncTcpTask
+      ? uxTaskGetStackHighWaterMark(asyncTcpTask) : 0;
 
   Serial.printf(
       "##[ENDURANCE]# uptime=%llu heap=%lu minHeap=%lu largestHeap=%lu "
       "psram=%lu minPsram=%lu loopMaxUs=%lu loopStackHwm=%lu "
-      "displayStackHwm=%lu audioBuffer=%lu playerRunning=%u wifi=%u rssi=%d\n",
+      "displayStackHwm=%lu audioTaskStackHwm=%lu connectTaskStackHwm=%lu "
+      "asyncTcpStackHwm=%lu audioBuffer=%lu playerRunning=%u wifi=%u rssi=%d\n",
       static_cast<unsigned long long>(esp_timer_get_time() / 1000000LL),
       static_cast<unsigned long>(heap_caps_get_free_size(internalCaps)),
       static_cast<unsigned long>(heap_caps_get_minimum_free_size(internalCaps)),
@@ -87,6 +96,9 @@ void reportEnduranceHealth(uint32_t nowMs) {
       static_cast<unsigned long>(enduranceMaximumLoopUs),
       static_cast<unsigned long>(uxTaskGetStackHighWaterMark(nullptr)),
       static_cast<unsigned long>(displayTaskStackHighWaterMark()),
+      static_cast<unsigned long>(player.audioTaskStackHighWaterMark()),
+      static_cast<unsigned long>(player.connectTaskStackHighWaterMark()),
+      static_cast<unsigned long>(asyncTcpStackHwm),
       static_cast<unsigned long>(player.inBufferFilled()),
       player.isRunning() ? 1U : 0U, wifiConnected ? 1U : 0U,
       wifiConnected ? WiFi.RSSI() : -127);
@@ -138,6 +150,7 @@ void completeBootHealth(
     voxone::ota::reportBootFatal(voxone::ota::Failure::RuntimeService);
   voxone::ota::reportBootSetup(
       configurationReady, dataReady, runtimeReady, controlPlaneReady);
+  powerManager.setNormalReady(configurationReady && dataReady && runtimeReady);
 }
 
 void startSecurityRecoveryDisplay() {
@@ -306,6 +319,8 @@ void setup() {
   }
   display.init();
   player.init();
+  if (config.startupVolumeInvalid())
+    player.setError("Nieprawidlowa glosnosc startowa");
   network.begin();
   #if VOXONE_HAS_BT && VOXONE_PIN_MAP_COMPLETE
     if (btRuntime.physicalStarted()) {
@@ -320,26 +335,31 @@ void setup() {
   bool netserverReady = false;
   if (network.status != CONNECTED) {
     netserverReady = netserver.begin();
+    config.clearSessionRadioSelection();
+    sourceManagerResetForStartup();
     initControls();
     display.putRequest(DSP_START);
-    while(!display.ready()) delay(10);
+    while(!display.ready()) { serviceSystemRestart(); delay(10); }
     completeBootHealth(runtimeHardwareStatus, netserverReady);
     return;
   }
   config.initRadioPlaylist();
   netserverReady = netserver.begin();
+  sourceManagerResetForStartup();
   initControls();
   display.putRequest(DSP_START);
-  while(!display.ready()) delay(10);
+  while(!display.ready()) { serviceSystemRestart(); delay(10); }
   #if USE_OTA
     setupOTA();
   #endif
   player.lockOutput=false;
-  // Preserve the selected station, but always enter the base source in STOP.
+  // Startup selection is session-only; the playlist is retained without PLAY.
   completeBootHealth(runtimeHardwareStatus, netserverReady);
 }
 
 void loop() {
+  serviceSystemRestart();
+  if (systemRestartPending()) { delay(1); return; }
   if (voxone::security_recovery::securityRecoveryApOwnsRuntime()) {
     voxone::security_recovery::serviceSecurityRecoveryAp(millis());
     display.serviceSecurityRecovery();
@@ -374,10 +394,12 @@ void loop() {
     if (btRuntime.physicalStarted() &&
         !btLink.hasIncompleteOnlineSnapshot())
       btAudioInput.loop(btLink.state(),
-                        player.localAudioAvailable() &&
-                            bluetoothOwnsAudio(bluetoothSourceSelected(),
-                                               player.sourceMediaActive()),
-                        player.getSampleRate(), millis());
+                        powerManager.controlCommandsAllowed() &&
+                            player.localAudioAvailable() &&
+                            bluetoothSessionAuthorized() &&
+                            !player.sourceMediaActive(),
+                        player.getSampleRate(), millis(),
+                        player.sourceMediaActive());
   #endif
   if (network.status == CONNECTED || network.status == DISCONNECTED ||
       player.sourceMediaBusy()) {
@@ -397,8 +419,9 @@ void loop() {
     const bool btStreamStarted = false;
 #endif
     const DacPlaybackState dacPlayback = dacPlaybackForSource(
-        player.localAudioAvailable() &&
-            bluetoothOwnsAudio(bluetoothSourceSelected(), player.sourceMediaActive()),
+        powerManager.controlCommandsAllowed() &&
+            player.localAudioAvailable() && bluetoothSessionAuthorized() &&
+            !player.sourceMediaActive(),
         player.isRunning(),
         !btLink.hasIncompleteOnlineSnapshot() && btStatus.btOnline &&
             btStatus.btConnected && btStreamStarted,

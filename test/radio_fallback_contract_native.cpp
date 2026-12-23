@@ -145,8 +145,8 @@ void auditProductionWiring() {
 int main() {
   auditProductionWiring();
 
-  // RADIO PLAY -> automatic BT selection -> disconnect restores exactly the
-  // saved station. Repeated identical observations produce no extra command.
+  // A connection leaves RADIO playing. Explicit selection suspends it, and
+  // only an explicit return to RADIO resumes the saved station.
   {
     LinkHarness link;
     Scenario scenario;
@@ -157,7 +157,10 @@ int main() {
 
     link.connected(1);
     SourceUpdate update = scenario.source.observe(link.link.state());
-    assert(update.reason == SourceChangeReason::BtConnect);
+    assert(update.btConnected && !update.activeChanged);
+    scenario.applySourceUpdate(update, false);
+    assert(scenario.queue.empty() && scenario.radioPlaying);
+    update = scenario.source.select(ActiveSource::Bluetooth, link.link.state());
     scenario.applySourceUpdate(update, false);
     assert(scenario.queue.size() == 1 &&
            scenario.queue[0].work == RadioWork::Suspend);
@@ -174,7 +177,11 @@ int main() {
 
     link.line("DISCONNECTED", 20);
     update = scenario.source.observe(link.link.state());
-    assert(update.reason == SourceChangeReason::BtDisconnect);
+    assert(update.btDisconnected && !update.activeChanged);
+    scenario.applySourceUpdate(update, false);
+    assert(scenario.queue.empty() &&
+           scenario.source.active() == ActiveSource::Bluetooth);
+    update = scenario.source.select(ActiveSource::Radio, link.link.state());
     scenario.applySourceUpdate(update, false);
     assert(scenario.queue.size() == 1 &&
            scenario.queue[0].work == RadioWork::Resume &&
@@ -231,8 +238,7 @@ int main() {
     assert(explicitStop.executed.size() == 1);
   }
 
-  // Manual RADIO wins while the existing phone remains connected. Only a new
-  // connection edge may select BT again.
+  // Manual RADIO remains selected through disconnect and reconnect.
   {
     LinkHarness link;
     Scenario scenario;
@@ -241,6 +247,9 @@ int main() {
     scenario.drain();
     link.connected(1);
     SourceUpdate update = scenario.source.observe(link.link.state());
+    scenario.applySourceUpdate(update, false);
+    scenario.drain();
+    update = scenario.source.select(ActiveSource::Bluetooth, link.link.state());
     scenario.applySourceUpdate(update, false);
     scenario.drain();
     update = scenario.source.select(ActiveSource::Radio, link.link.state());
@@ -265,11 +274,11 @@ int main() {
     link.line("SAMPLE_RATE 44100", 32);
     link.line("PLAYING", 33);
     update = scenario.source.observe(link.link.state());
-    assert(update.reason == SourceChangeReason::BtConnect);
+    assert(update.btConnected && !update.activeChanged);
     scenario.applySourceUpdate(update, false);
     scenario.drain();
-    assert(scenario.source.active() == ActiveSource::Bluetooth &&
-           !scenario.radioPlaying);
+    assert(scenario.source.active() == ActiveSource::Radio &&
+           scenario.radioPlaying);
   }
 
   // A user STOP accepted after RESUME was queued invalidates that stale
@@ -283,9 +292,10 @@ int main() {
     link.connected(1);
     SourceUpdate update = scenario.source.observe(link.link.state());
     scenario.applySourceUpdate(update, false);
+    update = scenario.source.select(ActiveSource::Bluetooth, link.link.state());
+    scenario.applySourceUpdate(update, false);
     scenario.drain();
-    link.line("DISCONNECTED", 20);
-    update = scenario.source.observe(link.link.state());
+    update = scenario.source.select(ActiveSource::Radio, link.link.state());
     scenario.applySourceUpdate(update, false);
     assert(scenario.queue.size() == 1 &&
            scenario.queue[0].work == RadioWork::Resume);

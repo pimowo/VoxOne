@@ -106,6 +106,7 @@ void auditProductionWiring() {
   assert(main.find("!btLink.hasIncompleteOnlineSnapshot()) sourceManagerLoop()") !=
          std::string::npos);
   assert(main.find("btAudioInput.loop(btLink.state()") != std::string::npos);
+  assert(main.find("player.sourceMediaActive());") != std::string::npos);
   assert(main.find("dacMute.update(dacPlayback, systemUpdateAudioBlocked())") !=
          std::string::npos);
 
@@ -116,7 +117,7 @@ void auditProductionWiring() {
   assert(route != std::string::npos && disable < lock);
   assert(input.find("player.outputSilent()", lock) != std::string::npos);
   assert(input.find("if (desiredRate == 0)") != std::string::npos);
-  assert(input.find("route(bluetoothSelected, false, radioRate)") !=
+  assert(input.find("route(bluetoothSelected, false, radioRate, localMediaActive)") !=
          std::string::npos);
 
   const std::string manager = readFile("src/core/source_manager.cpp");
@@ -137,7 +138,8 @@ int main() {
   harness.link.begin(0);
   uint32_t nowMs = harness.connectedSnapshot(10);
   SourceUpdate update = source.observe(harness.link.state());
-  assert(update.reason == SourceChangeReason::BtConnect);
+  assert(update.btConnected && !update.activeChanged);
+  assert(source.select(ActiveSource::Bluetooth, harness.link.state()).activeChanged);
   harness.line("VU 16000 8000", nowMs++);
   source.observe(harness.link.state());
 
@@ -188,23 +190,23 @@ int main() {
                    0xffff, nowMs);
   assert(state.vu.levels != 0);
 
-  // A2DP disconnect falls back to RADIO STOP, disables the BT path, clears
+  // A2DP disconnect retains BT selection, disables the BT path, clears
   // VU, lowers XSMT and retains user MUTE. Late PLAYING/VU cannot reopen BT.
   harness.line("DISCONNECTED", nowMs++);
   update = source.observe(harness.link.state());
-  assert(update.reason == SourceChangeReason::BtDisconnect);
+  assert(update.btDisconnected && !update.activeChanged);
   assert(!source.radioActions(update, false).resume);
   state = snapshot(source, harness.link.state(), mute, false, false, 44100,
                    0xffff, nowMs);
-  assert(source.active() == ActiveSource::Radio);
-  assert(!state.route.btOutput && state.route.radioOutput);
+  assert(source.active() == ActiveSource::Bluetooth);
+  assert(!state.route.btOutput && !state.route.radioOutput);
   assert(state.dac == DacPlaybackState::Stopped &&
          !dacXsmtHigh(state.dac, false));
   assert(!state.vu.playing && state.vu.levels == 0 && mute.active());
   harness.line("PLAYING", nowMs++);
   harness.line("VU 32768 32768", nowMs++);
   update = source.observe(harness.link.state());
-  assert(!update.activeChanged && source.active() == ActiveSource::Radio);
+  assert(!update.activeChanged && source.active() == ActiveSource::Bluetooth);
   state = snapshot(source, harness.link.state(), mute, false, false, 44100,
                    0xffff, nowMs);
   assert(!state.route.btOutput && state.dac == DacPlaybackState::Stopped);
@@ -212,12 +214,12 @@ int main() {
   update = source.observe(harness.link.state());
   assert(!update.activeChanged && !update.btDisconnected);
 
-  // A real reconnect edge may select BT again, but does not synthesize PLAY.
+  // A real reconnect resumes the selected BT source without synthesizing PLAY.
   harness.line("CONNECTED", nowMs++);
   harness.line("SAMPLE_RATE 48000", nowMs++);
   harness.line("PLAYING", nowMs++);
   update = source.observe(harness.link.state());
-  assert(update.reason == SourceChangeReason::BtConnect);
+  assert(update.btConnected && !update.activeChanged);
   state = snapshot(source, harness.link.state(), mute, false, false, 44100,
                    0xffff, nowMs);
   assert(state.route.btOutput && state.userOutputSilent && mute.active());
@@ -230,17 +232,17 @@ int main() {
   harness.link.tick(lastRxMs + BtLinkProtocol::OfflineTimeoutMs);
   assert(!harness.link.state().runtimeAvailable);
   update = source.observe(harness.link.state());
-  assert(update.reason == SourceChangeReason::BtOffline);
+  assert(!update.activeChanged);
   assert(!source.radioActions(update, false).resume);
   state = snapshot(source, harness.link.state(), mute, false, false, 44100,
                    0xffff, lastRxMs + BtLinkProtocol::OfflineTimeoutMs);
-  assert(!state.route.btOutput && state.route.radioOutput);
+  assert(!state.route.btOutput && !state.route.radioOutput);
   assert(state.dac == DacPlaybackState::Stopped &&
          !dacXsmtHigh(state.dac, false));
   assert(state.vu.levels == 0 && !state.vu.playing);
   harness.link.tick(lastRxMs + BtLinkProtocol::OfflineTimeoutMs + 1);
   update = source.observe(harness.link.state());
-  assert(!update.activeChanged && source.active() == ActiveSource::Radio);
+  assert(!update.activeChanged && source.active() == ActiveSource::Bluetooth);
 
   // Delayed standalone UART lines cannot revive an offline module. Only a
   // complete status snapshot creates a new online/connection edge.
@@ -249,10 +251,10 @@ int main() {
   harness.line("VU 32768 32768", nowMs + 20002);
   assert(!harness.link.state().runtimeAvailable);
   update = source.observe(harness.link.state());
-  assert(!update.activeChanged && source.active() == ActiveSource::Radio);
+  assert(!update.activeChanged && source.active() == ActiveSource::Bluetooth);
   nowMs = harness.connectedSnapshot(nowMs + 20010);
   update = source.observe(harness.link.state());
-  assert(update.reason == SourceChangeReason::BtConnect);
+  assert(update.btConnected && !update.activeChanged);
   assert(source.active() == ActiveSource::Bluetooth);
 
   // If no audio source is available, a zero RADIO rate represents no-source:

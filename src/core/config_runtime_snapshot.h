@@ -31,6 +31,7 @@ struct Snapshot {
   int8_t middle;
   int8_t treble;
   uint16_t lastStation;
+  uint8_t startupSourceRaw;
   uint16_t countStation;
   uint8_t lastSsid;
   bool intentionalNoStation;

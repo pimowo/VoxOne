@@ -122,6 +122,13 @@ struct MenuSnapshot {
   bool settingsDirty;
   uint8_t dynamicCount = 0;
   DlnaMenuEntry dynamicItems[kMaxDlnaMenuItems]{};
+  char browserHeader[192]{};
+  bool browserComplete = true;
+  bool browserShowCounter = true;
+  uint32_t browserPageStart = 0;
+  uint32_t browserTotal = 0;
+  uint8_t browserFirstRow = 0;
+  uint8_t browserPageCount = 0;
 
   MenuSnapshot(MenuState menuState = MenuState::CLOSED,
                MenuLevel menuLevel = MenuLevel::MAIN,
@@ -163,15 +170,22 @@ class UiMenu {
   bool selectedDlnaFolder() const;
   bool selectedDlnaPlayable() const;
   SourceId selectedSource() const;
+  bool sourceSelectionValid() const;
   MenuSetting selectedSetting() const;
   void configureSources(uint8_t availableMask, SourceId activeSource);
+  void refreshSourcesPreservingSelection(uint8_t availableMask,
+                                         SourceId activeSource);
   void configureEncoderUiReversed(bool reversed);
   void beginSettingsTransaction(const MenuSettings& persisted);
   MenuSettings settings() const;
   bool settingsDirty() const;
   bool finishTransaction();
-  void setDlnaStatus(const char* label);
-  void setDlnaItems(const DlnaMenuEntry* entries, uint8_t count);
+  void setDlnaStatus(const char* label, const char* header = nullptr);
+  void setDlnaItems(const DlnaMenuEntry* entries, uint8_t count,
+                    const char* header = nullptr, bool complete = true,
+                    bool showCounter = true, uint32_t pageStart = 0,
+                    uint32_t total = 0, uint8_t firstRow = 0,
+                    uint8_t pageCount = 0);
   MenuSnapshot snapshot() const;
   MenuAction handle(MenuCommand command, int8_t steps = 1);
 
@@ -183,6 +197,7 @@ class UiMenu {
   std::atomic<MenuState> state_{MenuState::CLOSED};
   std::atomic<MenuId> menuId_{MenuId::MAIN};
   std::atomic<uint8_t> selectedIndex_{0};
+  std::atomic<bool> sourceSelectionValid_{true};
   std::atomic<uint32_t> revision_{0};
   mutable std::atomic_flag settingsLock_ = ATOMIC_FLAG_INIT;
   MenuSettings persistedSettings_{};

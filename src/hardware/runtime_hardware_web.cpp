@@ -13,7 +13,6 @@ constexpr RuntimeDisplay kDisplays[] = {
     RuntimeDisplay::None, RuntimeDisplay::Ssd1306_128x32,
     RuntimeDisplay::Ssd1306_128x64, RuntimeDisplay::Ssd1309_128x64,
     RuntimeDisplay::Ch1116g_128x64, RuntimeDisplay::Sh1106_128x64,
-    RuntimeDisplay::St7789_284x76,
     RuntimeDisplay::St7796s_480x320, RuntimeDisplay::Ssd1322_256x64,
     RuntimeDisplay::Gc9a01_240x240, RuntimeDisplay::St7920_128x64};
 constexpr RuntimeInput kInputs[] = {
@@ -153,9 +152,13 @@ const char* audioLabel(AudioOutputKind kind) {
 
 bool displayPhysicallyValidated(BoardId board, RuntimeDisplay display) {
   if (display == RuntimeDisplay::None) return true;
-  return board == BoardId::BoardM0 &&
-         (display == RuntimeDisplay::Ssd1306_128x64 ||
-          display == RuntimeDisplay::Ssd1309_128x64);
+  // Owner-confirmed panels on the current boards only. L0 ST7796S and M0
+  // SSD1322 have partial/pending physical HIL and stay "untested"; evidence
+  // from another board is not inherited.
+  return (board == BoardId::BoardS0 &&
+          display == RuntimeDisplay::Ssd1306_128x64) ||
+         (board == BoardId::BoardDIN0 &&
+          display == RuntimeDisplay::Ssd1306_128x32);
 }
 
 bool inputPhysicallyValidated(BoardId board, RuntimeInput input) {
@@ -186,7 +189,6 @@ const char* runtimeDisplayWebLabel(RuntimeDisplay display) {
     case RuntimeDisplay::None: return "Brak";
     case RuntimeDisplay::Ssd1306_128x64: return "SSD1306_128X64";
     case RuntimeDisplay::Ssd1309_128x64: return "SSD1309_128X64";
-    case RuntimeDisplay::St7789_284x76: return "ST7789_284X76";
     case RuntimeDisplay::St7796s_480x320: return "ST7796S_480X320";
     case RuntimeDisplay::Ssd1306_128x32: return "SSD1306_128X32";
     case RuntimeDisplay::Sh1106_128x64: return "SH1106_128X64";
@@ -354,7 +356,6 @@ const char* runtimeDisplayWebValue(RuntimeDisplay display) {
     case RuntimeDisplay::None: return "none";
     case RuntimeDisplay::Ssd1306_128x64: return "ssd1306_128x64";
     case RuntimeDisplay::Ssd1309_128x64: return "ssd1309_128x64";
-    case RuntimeDisplay::St7789_284x76: return "st7789_284x76";
     case RuntimeDisplay::St7796s_480x320: return "st7796s_480x320";
     case RuntimeDisplay::Ssd1306_128x32: return "ssd1306_128x32";
     case RuntimeDisplay::Sh1106_128x64: return "sh1106_128x64";

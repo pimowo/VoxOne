@@ -51,6 +51,9 @@ struct LinkHarness {
 
 int main() {
   assert(btUserToAbsolute(0) == 0 && btUserToAbsolute(100) == 127);
+  assert(btEffectiveUserVolume(false, 37) == 37);
+  assert(btEffectiveUserVolume(true, 0) == 100);
+  assert(btUserToAbsolute(btEffectiveUserVolume(true, 0)) == 127);
   assert(btAbsoluteToUser(0) == 0 && btAbsoluteToUser(127) == 100);
   assert(btUserToAbsolute(255) == 127 && btAbsoluteToUser(255) == 100);
   const uint8_t expectedAbsolute[] =

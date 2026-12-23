@@ -29,6 +29,20 @@ $root=(Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 Set-Location -LiteralPath $root
 $work=Join-Path $root '.pio/verify'
 [void][System.IO.Directory]::CreateDirectory($work)
+$headlessHarness=Join-Path $root 'test/voxone_update_headless.py'
+if(-not [string]::IsNullOrWhiteSpace($env:VOXONE_HEADLESS_HARNESS)) {
+ $headlessHarness=(Resolve-Path -LiteralPath $env:VOXONE_HEADLESS_HARNESS -ErrorAction Stop).Path
+ if(-not (Test-Path -LiteralPath $headlessHarness -PathType Leaf)) {
+  throw "Isolated headless harness is not a file: $headlessHarness"
+ }
+ if([string]::IsNullOrWhiteSpace($env:VOXONE_HEADLESS_HARNESS_SHA256)) {
+  throw 'VOXONE_HEADLESS_HARNESS_SHA256 is required with VOXONE_HEADLESS_HARNESS'
+ }
+ $headlessHarnessHash=(Get-FileHash -LiteralPath $headlessHarness -Algorithm SHA256).Hash.ToLowerInvariant()
+ if($headlessHarnessHash -ne $env:VOXONE_HEADLESS_HARNESS_SHA256.Trim().ToLowerInvariant()) {
+  throw "Isolated headless harness SHA-256 mismatch: $headlessHarnessHash"
+ }
+}
 function Resolve-RomTestPython {
  $resolver=@'
 import importlib.util
@@ -155,6 +169,7 @@ function Assert-WebAssets {
  Write-Host '  nine gzip assets and manifest match web-src'
 }
 $nativeSources=@{
+ micro_hifi_native=@('src/core/display_scroll.cpp')
  button_handler_native=@('src/core/button_handler.cpp')
  dlna_client_native=@('src/network/dlna_client.cpp')
  ui_menu_native=@('src/core/ui_menu.cpp')
@@ -178,6 +193,9 @@ $nativeSources=@{
  display_scroll_persistence_native=@('src/core/display_scroll.cpp')
  display_scroll_api_native=@('src/core/display_scroll.cpp')
  display_scroll_runtime_config_native=@('src/core/display_scroll.cpp')
+ m0_storage_transaction_native=@('src/core/first_boot_transaction.cpp','src/core/security_settings.cpp','src/hardware/runtime_hardware_config.cpp','src/hardware/hardware_descriptor.cpp')
+ m0_storage_manifest_native=@('src/core/www_asset_integrity.cpp')
+ m0_storage_diagnostics_native=@('src/core/security_access_policy.cpp')
  first_boot_transaction_native=@('src/core/first_boot_transaction.cpp','src/core/security_settings.cpp','src/hardware/runtime_hardware_config.cpp')
  first_boot_spiffs_transaction_native=@('src/core/first_boot_transaction.cpp','src/core/security_settings.cpp','src/hardware/runtime_hardware_config.cpp')
   factory_reset_native=@('src/core/factory_reset.cpp','src/core/security_recovery.cpp')
@@ -216,26 +234,66 @@ Invoke-Step 'Display boot branding assets' {
  & $Python (Join-Path $root 'tools/generate_display_boot_branding.py') '--check'
  if($LASTEXITCODE -ne 0) { throw 'Display boot branding assets are stale' }
 }
+Invoke-Step 'M0 storage playlist diagnostics' {
+ $m0DiagnosticsArgs=@('--cxx',$Cxx)
+ if(-not $onWindows) { $m0DiagnosticsArgs+='--sanitize' }
+ & $Python (Join-Path $root 'test/m0_storage_playlist_execution.py') @m0DiagnosticsArgs
+ if($LASTEXITCODE -ne 0) { throw 'M0 playlist diagnostics failed' }
+ & $Python (Join-Path $root 'test/m0_storage_io_execution.py') @m0DiagnosticsArgs
+ if($LASTEXITCODE -ne 0) { throw 'M0 storage stdio/scanner diagnostics failed' }
+ & $Python (Join-Path $root 'test/m0_storage_backend_execution.py') @m0DiagnosticsArgs
+ if($LASTEXITCODE -ne 0) { throw 'M0 storage backend diagnostics failed' }
+ & $Python (Join-Path $root 'test/m0_storage_backend_execution.py') @m0DiagnosticsArgs '--read32'
+ if($LASTEXITCODE -ne 0) { throw 'M0 experimental read32 backend diagnostics failed' }
+ & $Python (Join-Path $root 'test/m0_hil_readonly_execution.py') @m0DiagnosticsArgs
+ if($LASTEXITCODE -ne 0) { throw 'M0 read-only HIL measurement failed' }
+}
+Invoke-Step 'M0 isolated repair guards' {
+ & $Python (Join-Path $root 'test/m0_playlist_repair_guards.py')
+ if($LASTEXITCODE -ne 0) { throw 'M0 repair authorization/write guards failed' }
+ if(-not [string]::IsNullOrWhiteSpace($env:VOXONE_M0_REPAIR_FIXTURES)) {
+  & $Python (Join-Path $root 'test/m0_playlist_repair_execution.py') '--fixtures' $env:VOXONE_M0_REPAIR_FIXTURES '--output' (Join-Path $work 'm0-repair-spiffs')
+  if($LASTEXITCODE -ne 0) { throw 'M0 repair real-SPIFFS transaction failed' }
+ } else { Write-Host 'SKIP optional M0 real-dump transaction (VOXONE_M0_REPAIR_FIXTURES unset)' }
+}
+Invoke-Step 'FIRST BOOT HTTP restart' {
+ & $Python (Join-Path $root 'test/first_boot_http_execution.py') '--cxx' $Cxx
+ if($LASTEXITCODE -ne 0) { throw 'FIRST BOOT HTTP restart regression failed' }
+}
+Invoke-Step 'SSD1322 source renderer' {
+ & $Python (Join-Path $root 'test/ssd1322_render_execution.py') '--cxx' $Cxx
+ if($LASTEXITCODE -ne 0) { throw 'SSD1322 renderer regression failed' }
+}
+Invoke-Step 'Recovery KEY GPIO configuration' {
+ & $Python (Join-Path $root 'test/security_recovery_gpio_execution.py') '--cxx' $Cxx
+ if($LASTEXITCODE -ne 0) { throw 'Recovery KEY GPIO configuration regression failed' }
+}
 Invoke-Step 'Native tests' {
+ & $Python (Join-Path $root 'test/m0_pcm_vu_execution.py') '--cxx' $Cxx
+ if($LASTEXITCODE -ne 0) { throw 'M0 PCM stereo VU execution failed' }
  if($tests.Count -eq 0) { throw 'No native tests found' }
  foreach($test in $tests) {
   $name=$test.BaseName
   $sources=@($test.FullName)
   if($nativeSources.ContainsKey($name)) { $sources+=@($nativeSources[$name] | ForEach-Object { Join-Path $root $_ }) }
-  $variants=if($name -eq 'security_http_adapter_native') { @('','L0','M0','S0','DIN0','SECURITY-TEST') } elseif($name -eq 'ap_ui_display_binding_native' -or $name -eq 'ap_ui_www_binding_native' -or $name -eq 'config_backup_native' -or $name -eq 'ec11_direction_native' -or $name -eq 'first_boot_core_native' -or $name -eq 'first_boot_runtime_snapshot_native' -or $name -eq 'first_boot_spiffs_transaction_native' -or $name -eq 'first_boot_transaction_native' -or $name -eq 'hardware_descriptor_native' -or $name -eq 'runtime_hardware_config_native' -or $name -eq 'runtime_hardware_web_native' -or $name -eq 'runtime_display_activation_native' -or $name -eq 'security_recovery_ap_native' -or $name -eq 'security_recovery_display_native' -or $name -eq 'security_recovery_key_native' -or $name -eq 'security_recovery_session_native' -or $name -eq 'security_recovery_state_native') { @('L0','M0','S0','DIN0') } elseif($name -eq 'build_identity_native') { @('L0','M0','S0','DIN0','CLEAN','DIRTY') } elseif($name -eq 'config_backup_web_native' -or $name -eq 'config_restore_transaction_native') { @('L0') } else { @('') }
+  $variants=if($name -eq 'security_http_adapter_native') { @('','L0','M0','S0','DIN0','SECURITY-TEST','M0-STORAGE-DIAG') } elseif($name -eq 'ap_ui_display_binding_native' -or $name -eq 'ap_ui_www_binding_native' -or $name -eq 'config_backup_native' -or $name -eq 'ec11_direction_native' -or $name -eq 'first_boot_core_native' -or $name -eq 'first_boot_runtime_snapshot_native' -or $name -eq 'first_boot_spiffs_transaction_native' -or $name -eq 'first_boot_transaction_native' -or $name -eq 'hardware_descriptor_native' -or $name -eq 'runtime_hardware_config_native' -or $name -eq 'runtime_hardware_web_native' -or $name -eq 'runtime_display_activation_native' -or $name -eq 'security_recovery_ap_native' -or $name -eq 'security_recovery_display_native' -or $name -eq 'security_recovery_key_native' -or $name -eq 'security_recovery_session_native' -or $name -eq 'security_recovery_state_native') { @('L0','M0','S0','DIN0') } elseif($name -eq 'build_identity_native') { @('L0','M0','S0','DIN0','CLEAN','DIRTY') } elseif($name -eq 'config_backup_web_native' -or $name -eq 'config_restore_transaction_native') { @('L0') } else { @('') }
   foreach($variant in $variants) {
    $label=if($variant) { "$name-$variant" } else { $name }
    $exe=Join-Path $work ($label+$(if($onWindows) { '.exe' } else { '' }))
    $compileLog=Join-Path $work ($label+'.compile.log')
    $compileArgs=@('-std=c++11','-O2','-Wall','-Wextra','-Werror','-Wno-unused-parameter')
+   if($name -eq 'folder_playback_runtime_native') { $compileArgs+=@('-I',(Join-Path $root 'test/fakes/folder_playback_runtime')) }
+   if($name -eq 'media_play_mode_persistence_native' -or $name -eq 'dlna_server_preference_native') { $compileArgs+=@('-I',(Join-Path $root 'test/fakes/media_play_mode')) }
    if($name -eq 'display_backend_failure_native') { $compileArgs+='-DVOXONE_PROFILE_M0=1' }
   if($name -eq 'ap_ui_www_binding_native' -or $name -eq 'asynctcp_lifecycle_native' -or $name -eq 'asyncweb_lock_native' -or $name -eq 'bt_audio_mute_crosscore_native' -or $name -eq 'bt_link_single_owner_native' -or $name -eq 'config_runtime_snapshot_native' -or $name -eq 'display_scroll_runtime_config_native' -or $name -eq 'first_boot_runtime_snapshot_native' -or $name -eq 'first_boot_transaction_native' -or $name -eq 'sntp_server_lifetime_native' -or $name -eq 'ui_menu_dlna_race_native' -or $name -eq 'websocket_client_lifetime_native' -or $name -eq 'websocket_queue_lifecycle_native') { $compileArgs+='-pthread' }
    if($variant) {
     if($variant -eq 'CLEAN' -or $variant -eq 'DIRTY') { $compileArgs+=@("-DBUILD_ID_TEST_$variant=1",'-DVOXONE_PROFILE_M0=1') }
+    elseif($variant -eq 'M0-STORAGE-DIAG') { $compileArgs+=@('-DVOXONE_PROFILE_M0=1','-DVOXONE_M0_STORAGE_DIAGNOSTICS=1','-pthread') }
     elseif($variant -eq 'SECURITY-TEST') { $compileArgs+=@('-DVOXONE_PROFILE_M0=1','-DVOXONE_BUILD_IS_PRODUCTION_FIRMWARE=0','-DVOXONE_SECURITY_HTTP_ENFORCEMENT_TEST=1') }
     else { $compileArgs+="-DVOXONE_PROFILE_$variant=1" }
     $sourcesForVariant=if($name -eq 'build_identity_native' -or $name -eq 'config_backup_native' -or $name -eq 'first_boot_spiffs_transaction_native' -or $name -eq 'first_boot_transaction_native' -or $name -eq 'hardware_descriptor_native' -or $name -eq 'runtime_hardware_config_native' -or $name -eq 'runtime_hardware_web_native' -or $name -eq 'runtime_display_activation_native' -or $name -eq 'security_recovery_display_native') { $sources+@(Join-Path $root 'src/hardware/hardware_descriptor.cpp') } else { $sources }
    } else { $sourcesForVariant=$sources }
+   if($name.StartsWith('m0_storage_')) { $compileArgs+=@('-DVOXONE_PROFILE_M0=1','-DVOXONE_M0_STORAGE_DIAGNOSTICS=1','-pthread') }
    $compileArgs+=@('-o',$exe)+$sourcesForVariant
    $oldPreference=$ErrorActionPreference
    $ErrorActionPreference='Continue'
@@ -251,6 +309,8 @@ Invoke-Step 'Native tests' {
  & $Python (Join-Path $root 'test/radio_transport_native.py') '--strict' 2>&1 | ForEach-Object { Write-Host $_ }
  if($LASTEXITCODE -ne 0) { throw 'Radio transport strict test failed' }
  Write-Host '  PASS radio_transport_native strict'
+ & $Python (Join-Path $root 'test/radio_header_execution_native.py') '--cxx' $Cxx 2>&1 | ForEach-Object { Write-Host $_ }
+ if($LASTEXITCODE -ne 0) { throw 'Radio HTTP header execution failed' }
  & $Python (Join-Path $root 'test/hls_ts_transport_native.py') 2>&1 | ForEach-Object { Write-Host $_ }
  if($LASTEXITCODE -ne 0) { throw 'HLS TS production transport test failed' }
  Write-Host '  PASS hls_ts_transport_native'
@@ -258,20 +318,36 @@ Invoke-Step 'Native tests' {
  if($LASTEXITCODE -ne 0) { throw 'WebSocket configuration execution failed' }
  & $Python (Join-Path $root 'test/player_queue_execution_native.py') '--cxx' $Cxx 2>&1 | ForEach-Object { Write-Host $_ }
  if($LASTEXITCODE -ne 0) { throw 'Player command execution failed' }
+ & $Python (Join-Path $root 'test/audio_seek_cancel_execution_native.py') '--cxx' $Cxx 2>&1 | ForEach-Object { Write-Host $_ }
+ if($LASTEXITCODE -ne 0) { throw 'Audio seek cancellation execution failed' }
+ & $Python (Join-Path $root 'test/player_pause_scheduler_execution_native.py') '--cxx' $Cxx 2>&1 | ForEach-Object { Write-Host $_ }
+ if($LASTEXITCODE -ne 0) { throw 'Player PAUSE scheduling execution failed' }
  & $Python (Join-Path $root 'test/audio_parameter_execution_native.py') '--cxx' $Cxx 2>&1 | ForEach-Object { Write-Host $_ }
  if($LASTEXITCODE -ne 0) { throw 'Audio parameter execution failed' }
+ & $Python (Join-Path $root 'test/source_media_pcm_start_execution_native.py') '--cxx' $Cxx 2>&1 | ForEach-Object { Write-Host $_ }
+ if($LASTEXITCODE -ne 0) { throw 'Source media PCM start execution failed' }
  Write-Host "  $($tests.Count) native tests passed"
 }
 if(-not $onWindows) {
  Invoke-Step 'Native sanitizers' {
+  & $Python (Join-Path $root 'test/m0_pcm_vu_execution.py') '--cxx' $Cxx '--sanitize'
+  if($LASTEXITCODE -ne 0) { throw 'M0 PCM stereo VU sanitizers failed' }
   $sanitizerArgs=@('-std=c++11','-O1','-g','-fsanitize=address,undefined','-fno-omit-frame-pointer','-Wall','-Wextra','-Werror','-Wno-unused-parameter')
   $widgetBlockersExe=Join-Path $work 'code_audit_widget_blockers_sanitized'
+  & $Python (Join-Path $root 'test/radio_header_execution_native.py') '--cxx' $Cxx '--sanitize' 2>&1 | ForEach-Object { Write-Host $_ }
+  if($LASTEXITCODE -ne 0) { throw 'Radio HTTP header execution sanitizers failed' }
   & $Python (Join-Path $root 'test/web_config_execution_native.py') '--cxx' $Cxx '--sanitize' 2>&1 | ForEach-Object { Write-Host $_ }
   if($LASTEXITCODE -ne 0) { throw 'WebSocket configuration execution sanitizers failed' }
   & $Python (Join-Path $root 'test/player_queue_execution_native.py') '--cxx' $Cxx '--sanitize' 2>&1 | ForEach-Object { Write-Host $_ }
   if($LASTEXITCODE -ne 0) { throw 'Player command execution sanitizers failed' }
+  & $Python (Join-Path $root 'test/audio_seek_cancel_execution_native.py') '--cxx' $Cxx '--sanitize' 2>&1 | ForEach-Object { Write-Host $_ }
+  if($LASTEXITCODE -ne 0) { throw 'Audio seek cancellation sanitizers failed' }
+  & $Python (Join-Path $root 'test/player_pause_scheduler_execution_native.py') '--cxx' $Cxx '--sanitize' 2>&1 | ForEach-Object { Write-Host $_ }
+  if($LASTEXITCODE -ne 0) { throw 'Player PAUSE scheduling sanitizers failed' }
   & $Python (Join-Path $root 'test/audio_parameter_execution_native.py') '--cxx' $Cxx '--sanitize' 2>&1 | ForEach-Object { Write-Host $_ }
   if($LASTEXITCODE -ne 0) { throw 'Audio parameter execution sanitizers failed' }
+  & $Python (Join-Path $root 'test/source_media_pcm_start_execution_native.py') '--cxx' $Cxx '--sanitize' 2>&1 | ForEach-Object { Write-Host $_ }
+  if($LASTEXITCODE -ne 0) { throw 'Source media PCM start sanitizers failed' }
   & $Cxx @sanitizerArgs '-o' $widgetBlockersExe `
     (Join-Path $root 'test/code_audit_widget_blockers_native.cpp')
   if($LASTEXITCODE -ne 0) { throw 'Sanitized code-audit widget blockers compile failed' }
@@ -607,12 +683,43 @@ if(-not $onWindows) {
  }
 }
 Invoke-Step 'Web Update headless' {
- & $Python (Join-Path $root 'test/voxone_update_headless.py')
- if($LASTEXITCODE -ne 0) { throw 'Existing Chrome test failed' }
+ $headlessHash=(Get-FileHash -LiteralPath $headlessHarness -Algorithm SHA256).Hash.ToLowerInvariant()
+ Write-Host "  harness: $headlessHarness"
+ Write-Host "  harness SHA-256: $headlessHash"
+ $headlessSource=[System.IO.File]::ReadAllText($headlessHarness)
+ $rootSource='ROOT = Path(__file__).resolve().parents[1]'
+ $rootRuntime='ROOT = Path(os.environ["VOXONE_HEADLESS_PROJECT_ROOT"]).resolve(strict=True)'
+ if(([regex]::Matches($headlessSource,[regex]::Escape($rootSource))).Count -ne 1) {
+  throw 'Headless runtime staging requires exactly one project-root assignment'
+ }
+ $headlessSource=$headlessSource.Replace($rootSource,$rootRuntime)
+ $replacementSource='    html = re.sub(r''<script src="/variables.js"></script>'', MOCK, html, count=1)'
+ $replacementRuntime='    html = re.sub(r''<script src="/variables.js"></script>'', lambda _match: MOCK, html, count=1)'
+ $legacyCount=([regex]::Matches($headlessSource,[regex]::Escape($replacementSource))).Count
+ $compatibleCount=([regex]::Matches($headlessSource,[regex]::Escape($replacementRuntime))).Count
+ if($legacyCount -eq 1 -and $compatibleCount -eq 0) {
+  $headlessSource=$headlessSource.Replace($replacementSource,$replacementRuntime)
+ } elseif($legacyCount -ne 0 -or $compatibleCount -ne 1) {
+  throw 'Headless runtime staging found an ambiguous variables.js substitution'
+ }
+ $headlessRuntimeDir=Join-Path $work 'headless-runtime'
+ [void][System.IO.Directory]::CreateDirectory($headlessRuntimeDir)
+ $headlessRuntime=Join-Path $headlessRuntimeDir 'voxone_update_headless.py'
+ [System.IO.File]::WriteAllText($headlessRuntime,$headlessSource,[System.Text.UTF8Encoding]::new($false))
+ $headlessRuntimeHash=(Get-FileHash -LiteralPath $headlessRuntime -Algorithm SHA256).Hash.ToLowerInvariant()
+ Write-Host "  staged runtime harness SHA-256: $headlessRuntimeHash"
+ $previousProjectRoot=$env:VOXONE_HEADLESS_PROJECT_ROOT
+ try {
+  $env:VOXONE_HEADLESS_PROJECT_ROOT=$root
+  & $Python $headlessRuntime
+  if($LASTEXITCODE -ne 0) { throw 'Existing Chrome test failed' }
+ } finally {
+  $env:VOXONE_HEADLESS_PROJECT_ROOT=$previousProjectRoot
+ }
 }
 Invoke-Step 'HIL diagnostics' {
- foreach($testName in @('hil_credentials_test.py','m0_flash_backup_test.py','rom_flash_recovery_test.py','security_enforce_hil_test.py','spiffs_usb_recovery_test.py','uart_rx_logger_test.py','www_asset_manifest_test.py')) {
-  if($testName -eq 'rom_flash_recovery_test.py') {
+ foreach($testName in @('hil_credentials_test.py','m0_flash_backup_test.py','esptool_verify_image_test.py','rom_flash_recovery_test.py','security_enforce_hil_test.py','spiffs_usb_recovery_test.py','uart_rx_logger_test.py','www_asset_manifest_test.py')) {
+  if($testName -in @('rom_flash_recovery_test.py','esptool_verify_image_test.py')) {
    $romTestPython=Resolve-RomTestPython
    & $romTestPython -E -s (Join-Path $root "test/$testName") 2>&1 | ForEach-Object { Write-Host $_ }
   } else {
@@ -665,10 +772,6 @@ foreach($target in @('l0','m0','s0','din0')) {
    Free=$appPartitionSize-$firmwareSize
   }
  }
-}
-Invoke-Step 'SSD1322 source renderer clean checkout' {
- & $Python (Join-Path $root 'test/ssd1322_render_execution.py') '--cxx' $Cxx
- if($LASTEXITCODE -ne 0) { throw 'SSD1322 renderer regression failed' }
 }
 Invoke-Step 'Full image validation regression' {
  $previousBuildDir=$env:VOXONE_FULL_IMAGE_BUILD_DIR

@@ -4,12 +4,14 @@
 namespace {
 constexpr char kNamespace[] = "voxui";
 constexpr char kKey[] = "timeouts";
-constexpr uint8_t kSchemaVersion = 1;
+constexpr uint8_t kSchemaVersion = 2;
 
 struct UiTimeoutRecord {
   uint8_t version;
   UiTimeoutSettings settings;
 };
+static_assert(sizeof(UiTimeoutRecord) == 4,
+              "Timeout NVS record must remain byte compatible");
 
 UiTimeoutSettings currentSettings{};
 bool loaded = false;
@@ -26,16 +28,16 @@ bool uiTimeoutReadPersistent(UiTimeoutSettings& settings, bool& found) {
   const esp_err_t result = nvs_get_blob(handle, kKey, &record, &size);
   nvs_close(handle);
   if (result == ESP_ERR_NVS_NOT_FOUND) return true;
-  if (result != ESP_OK || size != sizeof(record) || record.version != kSchemaVersion ||
-      record.settings.stationListSeconds > 120 ||
-      record.settings.btTransportSeconds > 120) return false;
-  settings = record.settings;
+  if (result != ESP_OK ||
+      !decodeUiTimeoutRecord(reinterpret_cast<const uint8_t*>(&record),
+                             size, settings)) return false;
   found = true;
   return true;
 }
 
 bool uiTimeoutWritePersistent(const UiTimeoutSettings& settings) {
-  if (settings.stationListSeconds > 120 || settings.btTransportSeconds > 120) return false;
+  if (settings.stationListSeconds > 120 || settings.btTransportSeconds > 120 ||
+      settings.menuSeconds > 120) return false;
   nvs_handle_t handle;
   if (nvs_open(kNamespace, NVS_READWRITE, &handle) != ESP_OK) return false;
   const UiTimeoutRecord record{kSchemaVersion, settings};

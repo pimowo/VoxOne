@@ -3,6 +3,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "source_catalog.h"
 #include <string.h>
 
 #include "source_media_url.h"
@@ -17,19 +18,34 @@ constexpr size_t kPlayUrlCommandCapacity = 1536;
 
 enum class Source : uint8_t { HomeAssistant, Dlna, Local };
 
+constexpr bool returnToPreviousAllowed(Source, bool) {
+  // HA, DLNA and SD retain the consciously selected SourceId after STOP/EOF.
+  return false;
+}
+constexpr bool activeSourceAllowsMedia(Source source, SourceId active) {
+  return (source == Source::HomeAssistant && active == SourceId::HomeAssistant) ||
+         (source == Source::Dlna && active == SourceId::Dlna) ||
+         (source == Source::Local && active == SourceId::Local);
+}
+
 struct Request {
   const char* url = "";
   const char* title = "";
   const char* artist = "";
   Source source = Source::HomeAssistant;
   bool returnToPrevious = false;
+  uint32_t requestId = 0;
+  uint32_t resumeSamples = 0;
+  uint32_t resumeSampleRate = 0;
 
   Request() = default;
   Request(const char* requestUrl, const char* requestTitle,
           const char* requestArtist, Source requestSource,
-          bool shouldReturn = false)
+          bool shouldReturn = false, uint32_t id = 0,
+          uint32_t samples = 0, uint32_t sampleRate = 0)
       : url(requestUrl), title(requestTitle), artist(requestArtist),
-        source(requestSource), returnToPrevious(shouldReturn) {}
+        source(requestSource), returnToPrevious(shouldReturn), requestId(id),
+        resumeSamples(samples), resumeSampleRate(sampleRate) {}
 };
 
 // Parsing and protocol adapters may use bounded stack storage, while the

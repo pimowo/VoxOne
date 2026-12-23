@@ -114,14 +114,22 @@ inline DisplayAudioInfo selectDisplayAudioInfo(const DisplaySourceView& source,
     if (current) {
       info.radioBitrate = radioBitrate;
       info.radioFormat = radioFormat;
+      if (pcm.sampleRate && (!radioBitrate || !info.codec[0])) {
+        info.custom = true;
+        if (radioBitrate)
+          snprintf(info.top, sizeof(info.top), "%u", radioBitrate);
+        else
+          formatDisplaySampleRate(info.top, sizeof(info.top), pcm.sampleRate,
+                                  false);
+        snprintf(info.bottom, sizeof(info.bottom), "%.4s",
+                 info.codec[0] ? info.codec : "kHz");
+      }
     }
-  } else if (source.kind == DisplaySourceKind::HomeAssistant) {
-    info.custom = true;
-    snprintf(info.top, sizeof(info.top), "N/A");
   }
   if (source.kind == DisplaySourceKind::HomeAssistant ||
       source.kind == DisplaySourceKind::Dlna ||
       source.kind == DisplaySourceKind::Local) {
+    info.custom = true;
     const bool current = sourceMediaActive &&
                          source.playback == DisplayPlaybackState::Playing;
     info.streamState = current ? DisplayAudioInfo::ValueState::Known
@@ -132,6 +140,16 @@ inline DisplayAudioInfo selectDisplayAudioInfo(const DisplaySourceView& source,
     info.codecState = displayAudioValueState(info.codec[0] != '\0', current);
     info.bitrateState = displayAudioValueState(pcm.bitrate != 0, current);
     info.sampleRateState = displayAudioValueState(pcm.sampleRate != 0, current);
+    if (displayAudioValueKnown(info.bitrateState))
+      snprintf(info.top, sizeof(info.top), "%lu",
+               static_cast<unsigned long>(info.bitrateKbps));
+    else if (displayAudioValueKnown(info.sampleRateState))
+      formatDisplaySampleRate(info.top, sizeof(info.top), info.sampleRate,
+                              false);
+    if (displayAudioValueKnown(info.codecState))
+      snprintf(info.bottom, sizeof(info.bottom), "%.4s", info.codec);
+    else if (displayAudioValueKnown(info.sampleRateState))
+      snprintf(info.bottom, sizeof(info.bottom), "kHz");
   }
   return info;
 }
@@ -159,14 +177,6 @@ inline void formatDisplayAudioInfo(char* output, size_t capacity,
       output[0] = '\0';
     return;
   }
-  if (source.kind == DisplaySourceKind::HomeAssistant) {
-    snprintf(output, capacity, "N/A");
-    return;
-  }
-  if (source.kind != DisplaySourceKind::Radio) {
-    output[0] = '\0';
-    return;
-  }
   const bool codecKnown = displayAudioValueKnown(info.codecState);
   const bool bitrateKnown = displayAudioValueKnown(info.bitrateState);
   if (codecKnown && bitrateKnown)
@@ -177,6 +187,8 @@ inline void formatDisplayAudioInfo(char* output, size_t capacity,
   else if (bitrateKnown)
     snprintf(output, capacity, "%lu",
              static_cast<unsigned long>(info.bitrateKbps));
+  else if (displayAudioValueKnown(info.sampleRateState))
+    formatDisplaySampleRate(output, capacity, info.sampleRate);
   else
     output[0] = '\0';
 }

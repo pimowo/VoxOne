@@ -16,6 +16,10 @@ inline uint8_t btAbsoluteToUser(uint8_t absolute) {
   return static_cast<uint8_t>(lroundf(100.0f * powf(absolute / 127.0f, 1.0f / 0.85f)));
 }
 
+inline uint8_t btEffectiveUserVolume(bool lineOutEnabled, uint8_t user) {
+  return lineOutEnabled ? 100 : user;
+}
+
 enum class BtVolumeDecision : uint8_t {
   Ignored,
   SnapshotAccepted,

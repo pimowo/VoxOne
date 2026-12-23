@@ -25,7 +25,9 @@ int main() {
   bt.playback = BtPlayback::Playing;
   bt.sampleRate = 44100;
   SourceUpdate update = source.observe(bt);
-  assert(update.activeChanged && update.reason == SourceChangeReason::BtConnect);
+  assert(update.btConnected && !update.activeChanged);
+  update = source.select(ActiveSource::Bluetooth, bt);
+  assert(update.activeChanged && update.reason == SourceChangeReason::Manual);
   source.displayView(view);
   assert(view.playback == DisplayPlaybackState::Playing);
   assert(source.bluetoothAudioOutputAllowed());
@@ -61,14 +63,14 @@ int main() {
   bt.connected = false;
   bt.playback = BtPlayback::Stopped;
   update = source.observe(bt);
-  assert(update.activeChanged && update.reason == SourceChangeReason::BtDisconnect);
+  assert(update.btDisconnected && !update.activeChanged);
   source.displayView(view);
-  assert(source.active() == ActiveSource::Radio);
-  assert(view.playback == DisplayPlaybackState::Stopped);
+  assert(source.active() == ActiveSource::Bluetooth);
+  assert(view.playback == DisplayPlaybackState::None);
   assert(mute.active());
 
-  update = source.cycle(bt);  // Manual BT selection without a phone.
-  assert(update.activeChanged && source.active() == ActiveSource::Bluetooth);
+  update = source.select(ActiveSource::Bluetooth, bt);  // Already selected.
+  assert(!update.activeChanged && source.active() == ActiveSource::Bluetooth);
   source.displayView(view);
   assert(view.playback == DisplayPlaybackState::None);
   assert(!source.bluetoothAudioOutputAllowed());
@@ -84,18 +86,17 @@ int main() {
   assert(view.playback == DisplayPlaybackState::Playing);
   assert(source.bluetoothAudioOutputAllowed());
 
-  // With RADIO intent STOP, a lost backend returns to RADIO in STOP,
-  // retains user MUTE, and keeps the logical DAC output muted.
+  // With RADIO intent STOP, a lost backend keeps BT selected and the DAC silent.
   bt.runtimeAvailable = false;
   update = source.observe(bt);
-  assert(update.activeChanged && update.reason == SourceChangeReason::BtOffline);
-  assert(source.active() == ActiveSource::Radio);
+  assert(!update.activeChanged);
+  assert(source.active() == ActiveSource::Bluetooth);
   source.displayView(view);
-  assert(view.playback == DisplayPlaybackState::Stopped);
+  assert(view.playback == DisplayPlaybackState::None);
   assert(!source.bluetoothAudioOutputAllowed() && mute.active());
   assert(!dacXsmtHigh(dacPlaybackForSource(false, false, false,
                                          BtPlayback::Stopped), false));
-  assert(!source.cycle(bt).activeChanged);  // Unavailable BT is skipped.
+  assert(source.cycle(bt).activeChanged);
   assert(source.active() == ActiveSource::Radio);
 
   // Runtime OFF follows the same intent-based fallback.
@@ -106,13 +107,15 @@ int main() {
   connectedBt.runtimeAvailable = true;
   connectedBt.connected = true;
   connectedBt.playback = BtPlayback::Playing;
-  assert(disabledSource.observe(runtime.effectiveLinkState(connectedBt)).activeChanged);
+  assert(!disabledSource.observe(runtime.effectiveLinkState(connectedBt)).activeChanged);
+  assert(disabledSource.select(ActiveSource::Bluetooth,
+                               runtime.effectiveLinkState(connectedBt)).activeChanged);
   runtime.setEnabled(false);
   update = disabledSource.observe(runtime.effectiveLinkState(connectedBt));
-  assert(update.activeChanged && update.reason == SourceChangeReason::BtOffline);
+  assert(!update.activeChanged);
   disabledSource.displayView(view);
-  assert(disabledSource.active() == ActiveSource::Radio);
-  assert(view.playback == DisplayPlaybackState::Stopped && mute.active());
+  assert(disabledSource.active() == ActiveSource::Bluetooth);
+  assert(view.playback == DisplayPlaybackState::None && mute.active());
   assert(!dacXsmtHigh(dacPlaybackForSource(false, false, false,
                                          BtPlayback::Stopped), false));
 }

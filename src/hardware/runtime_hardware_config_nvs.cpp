@@ -1,3 +1,4 @@
+#include "../core/m0_storage_diagnostics.h"
 #include "runtime_hardware_config.h"
 
 #include <nvs.h>
@@ -14,13 +15,13 @@ class NvsRuntimeHardwareStorage : public RuntimeHardwareStorage {
                                         size_t& size) override {
     size = 0;
     nvs_handle_t handle;
-    const esp_err_t opened = nvs_open(kNamespace, NVS_READONLY, &handle);
+    const esp_err_t opened = M0_NVS("nvs_open", nvs_open(kNamespace, NVS_READONLY, &handle));
     if (opened == ESP_ERR_NVS_NOT_FOUND)
       return RuntimeHardwareStorageReadStatus::Missing;
     if (opened != ESP_OK) return RuntimeHardwareStorageReadStatus::Error;
 
     size_t storedSize = 0;
-    esp_err_t result = nvs_get_blob(handle, kRecordKey, nullptr, &storedSize);
+    esp_err_t result = M0_NVS("nvs_get_blob", nvs_get_blob(handle, kRecordKey, nullptr, &storedSize));
     if (result == ESP_ERR_NVS_NOT_FOUND) {
       nvs_close(handle);
       return RuntimeHardwareStorageReadStatus::Missing;
@@ -34,7 +35,7 @@ class NvsRuntimeHardwareStorage : public RuntimeHardwareStorage {
       nvs_close(handle);
       return RuntimeHardwareStorageReadStatus::Found;
     }
-    result = nvs_get_blob(handle, kRecordKey, output, &storedSize);
+    result = M0_NVS("nvs_get_blob", nvs_get_blob(handle, kRecordKey, output, &storedSize));
     nvs_close(handle);
     size = storedSize;
     return result == ESP_OK ? RuntimeHardwareStorageReadStatus::Found
@@ -43,10 +44,10 @@ class NvsRuntimeHardwareStorage : public RuntimeHardwareStorage {
 
   bool write(const uint8_t* input, size_t size) override {
     nvs_handle_t handle;
-    if (nvs_open(kNamespace, NVS_READWRITE, &handle) != ESP_OK) return false;
+    if (M0_NVS("nvs_open", nvs_open(kNamespace, NVS_READWRITE, &handle)) != ESP_OK) return false;
     const bool saved =
-        nvs_set_blob(handle, kRecordKey, input, size) == ESP_OK &&
-        nvs_commit(handle) == ESP_OK;
+        M0_NVS("nvs_set_blob", nvs_set_blob(handle, kRecordKey, input, size)) == ESP_OK &&
+        M0_NVS("nvs_commit", nvs_commit(handle)) == ESP_OK;
     nvs_close(handle);
     return saved;
   }
@@ -83,12 +84,12 @@ bool writeRuntimeHardwarePersistent(const RuntimeHardwareConfig& config) {
 
 bool eraseRuntimeHardwarePersistent() {
   nvs_handle_t handle;
-  const esp_err_t opened = nvs_open(kNamespace, NVS_READWRITE, &handle);
+  const esp_err_t opened = M0_NVS("nvs_open", nvs_open(kNamespace, NVS_READWRITE, &handle));
   if (opened == ESP_ERR_NVS_NOT_FOUND) return true;
   if (opened != ESP_OK) return false;
-  const esp_err_t erased = nvs_erase_key(handle, kRecordKey);
+  const esp_err_t erased = M0_NVS("nvs_erase_key", nvs_erase_key(handle, kRecordKey));
   const bool result = (erased == ESP_OK || erased == ESP_ERR_NVS_NOT_FOUND) &&
-                      nvs_commit(handle) == ESP_OK;
+                      M0_NVS("nvs_commit", nvs_commit(handle)) == ESP_OK;
   nvs_close(handle);
   return result;
 }

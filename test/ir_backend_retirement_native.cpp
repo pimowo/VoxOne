@@ -83,6 +83,15 @@ int main() {
                               "\"irtlp\"", "\"getcontrols\""}) {
     absent(commands, command);
   }
+  // The capability list reports IR only from an implemented receiver backend,
+  // never from the reserved GPIO alone.
+  const auto descriptorHeader = readFile("src/hardware/hardware_descriptor.h");
+  assert(descriptorHeader.find("constexpr bool kIrReceiverImplemented = false;") !=
+         std::string::npos);
+  assert(serverCode.find("{boardCapabilities.supportsIrReceiver(), \"IR\"}") !=
+         std::string::npos);
+  absent(serverCode, "supportsIr,");
+  absent(serverCode, "irSignalReserved");
   for (const char* token : {"irRecordEnable", "irToWs", "irValsToWs",
                             "GETCONTROLS", "group_ir", "\\\"ircode\\\"",
                             "\\\"irvals\\\"", "\\\"irtl\\\""}) {

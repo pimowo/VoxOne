@@ -2,8 +2,10 @@
 
 #include <cassert>
 #include <fstream>
+#include <initializer_list>
 #include <iterator>
 #include <string>
+#include <sys/stat.h>
 
 namespace {
 std::string readFile(const char* path) {
@@ -34,14 +36,34 @@ int main() {
   }
 
   for (const char* token : {
-           "NEXTION_RX", "NEXTION_TX",
-           "LCD_RS", "LCD_E", "LCD_D4", "LCD_D5", "LCD_D6", "LCD_D7",
            "ENC2_BTNL", "ENC2_BTNB", "ENC2_BTNR",
            "ENC2_INTERNALPULLUP", "ENC2_HALFQUARD",
-           "VS1053_CS", "VS1053_DCS", "VS1053_DREQ", "VS1053_RST",
-           "VS_HSPI", "IR_PIN", "IR_TIMEOUT", "IR_BUFSIZE", "ESP_S3C3"}) {
+           "IR_PIN", "IR_TIMEOUT", "IR_BUFSIZE", "ESP_S3C3"}) {
     assert(!contains(activeSurface, token));
   }
+
+  // Retired touch input and dead legacy control macros stay absent from the
+  // option surface and from their former use sites.
+  std::string useSites = activeSurface;
+  for (const char* path : {"src/core/controls.cpp", "src/core/controls.h",
+                           "src/main.cpp", "src/core/config.cpp",
+                           "src/core/config.h", "src/core/commandhandler.cpp",
+                           "src/core/netserver.cpp", "src/core/player.cpp",
+                           "src/core/display.cpp",
+                           "src/displays/displayGC9A01A.cpp"}) {
+    useSites += readFile(path);
+  }
+  for (const char* token : {
+           "touchscreen", "TouchScreen", "TS_MODEL", "TS_HSPI", "XPT2046",
+           "GT911", "group_touch", "flipTS", "touchLoop", "touchEvent",
+           "LIGHT_SENSOR", "AUTOBACKLIGHT", "WAKE_PIN", "doSleepW",
+           "MUTE_PIN", "MUTE_VAL", "MUTE_LOCK", "ROTATE_90"}) {
+    assert(!contains(useSites, token));
+  }
+  assert(!std::ifstream("src/core/touchscreen.cpp").good());
+  assert(!std::ifstream("src/core/touchscreen.h").good());
+  struct stat touchTree;
+  assert(stat("src/GT911_Touchscreen", &touchTree) != 0);
 
   for (const char* token : {"VOXONE_PROFILE_L0", "BOARD_HAS_PSRAM",
                             "ARDUINO_ESP32_DEV", "ARDUINO_ESP32S3_DEV",

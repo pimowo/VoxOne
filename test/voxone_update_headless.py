@@ -7,9 +7,11 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,15 +23,118 @@ from www_asset_manifest import (  # noqa: E402
 )
 
 
+def diagnostic_page(html: str) -> str:
+    # Observe only: never change timers, application state or assertion results.
+    progress = r'''<script>
+console.info('VOXONE_HARNESS document-start');
+document.addEventListener('DOMContentLoaded', () =>
+  console.info('VOXONE_HARNESS dom-content-loaded'), {once:true});
+window.addEventListener('load', () =>
+  console.info('VOXONE_HARNESS window-load'), {once:true});
+const harnessObserver = new MutationObserver(() => {
+  const result = document.querySelector('output[id$="headless-result"]');
+  if (result && /^(PASS|FAIL)/.test(result.textContent)) {
+    console.info('VOXONE_HARNESS assertion-result ' + result.textContent);
+    harnessObserver.disconnect();
+  }
+});
+harnessObserver.observe(document.documentElement,
+  {childList:true, subtree:true, characterData:true});
+</script>'''
+    if '</head>' not in html:
+        raise ValueError('Cannot instrument test document: missing head')
+    return html.replace('</head>', progress + '</head>', 1)
+
+
+def stop_chrome_tree(process):
+    if os.name == 'posix':
+        # A new session belongs exclusively to this invocation, not the user's
+        # browser. Also reap children left behind after a normal browser exit.
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            pass
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    elif process.poll() is None:
+        subprocess.run(['taskkill', '/PID', str(process.pid), '/T', '/F'],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       timeout=5, check=False)
+        if process.poll() is None:
+            process.kill()
+    process.wait(timeout=5)
+
+
 def run_chrome(command: list[str], output_dir: Path, label: str):
-    stdout_path = output_dir / f"{label}.stdout"
-    stderr_path = output_dir / f"{label}.stderr"
-    with stdout_path.open("wb") as stdout, stderr_path.open("wb") as stderr:
-        result = subprocess.run(
-            command, stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr,
-            timeout=CHROME_PROCESS_TIMEOUT_SECONDS)
-    result.stdout = stdout_path.read_text(encoding="utf-8", errors="replace")
-    result.stderr = stderr_path.read_text(encoding="utf-8", errors="replace")
+    # Keep evidence outside TemporaryDirectory even when Chromium times out.
+    evidence = Path(os.environ['VOXONE_CHROME_LOG_DIR'])
+    for page in output_dir.glob('*.html'):
+        shutil.copy2(page, evidence / page.name)
+    stdout_path = evidence / f'{label}.stdout'
+    stderr_path = evidence / f'{label}.stderr'
+    command = [command[0], '--enable-logging=stderr', *command[1:]]
+    metadata = {'command': command, 'timeoutSeconds': CHROME_PROCESS_TIMEOUT_SECONDS}
+    started = time.monotonic()
+    print(f'RUN Chromium {label}; evidence: {evidence}', flush=True)
+    process = None
+    timed_out = False
+    assertion_result = None
+    try:
+        with stdout_path.open('wb') as stdout, stderr_path.open('wb') as stderr:
+            process = subprocess.Popen(
+                command, stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr,
+                start_new_session=os.name == 'posix')
+            metadata['pid'] = process.pid
+            try:
+                deadline = time.monotonic() + CHROME_PROCESS_TIMEOUT_SECONDS
+                while process.poll() is None:
+                    diagnostic = stderr_path.read_text(
+                        encoding='utf-8', errors='replace')
+                    match = re.search(
+                        r'VOXONE_HARNESS assertion-result (PASS|FAIL:[^"\r\n]*)',
+                        diagnostic)
+                    if match:
+                        assertion_result = match.group(1)
+                        break
+                    if time.monotonic() >= deadline:
+                        timed_out = True
+                        break
+                    time.sleep(0.05)
+            finally:
+                metadata['exitCodeBeforeCleanup'] = process.poll()
+                stop_chrome_tree(process)
+    finally:
+        metadata['elapsedSeconds'] = round(time.monotonic() - started, 3)
+        metadata['timedOut'] = timed_out
+        metadata['assertionResult'] = assertion_result
+        metadata['exitCode'] = process.returncode if process else None
+        (evidence / f'{label}.json').write_text(json.dumps(metadata, indent=2))
+    result = subprocess.CompletedProcess(
+        command, metadata['exitCodeBeforeCleanup'],
+        stdout_path.read_text(encoding='utf-8', errors='replace'),
+        stderr_path.read_text(encoding='utf-8', errors='replace'))
+    if timed_out:
+        if 'VOXONE_HARNESS assertion-result' in result.stderr:
+            phase = 'after assertion result / DOM dump or browser shutdown'
+        elif 'VOXONE_HARNESS window-load' in result.stderr:
+            phase = 'after load / JavaScript assertions or DOM dump'
+        elif 'VOXONE_HARNESS document-start' in result.stderr:
+            phase = 'document loading / JavaScript execution'
+        else:
+            phase = 'startup or navigation before document-start (unresolved)'
+        raise RuntimeError(f'Chromium {label} TIMEOUT: {phase}; evidence: {evidence}')
+    if assertion_result is None and result.returncode:
+        raise RuntimeError(f'Chromium {label} PROCESS ERROR {result.returncode}; evidence: {evidence}')
+    if assertion_result is None:
+        raise RuntimeError(f'Chromium {label} exited before assertion result; evidence: {evidence}')
+    result.assertion_result = assertion_result
+    print(f'Chromium {label} assertions completed in {metadata["elapsedSeconds"]} s', flush=True)
     return result
 
 
@@ -137,11 +242,16 @@ window.hardwarePostResponses = [];
 window.haSettings = {name:'Salon VoxOne', maximumBytes:32};
 window.haSettingsRequests = [];
 window.timeRequests = 0;
+// Current profiles: no power-module output, so only SOFT_STANDBY is offered.
+window.powerSettings = {mode:'soft_standby', availableModes:['soft_standby'],
+  standby:false, buttonPin:42, relayAvailable:false, btDisconnect:'not_required'};
+window.powerRequests = [];
 window.configBackupRequests = 0;
 window.configDownloadedName = '';
 window.configRestoreRequests = [];
 window.configRestoreResponses = [];
 window.deviceReadinessBootId = 'boot-before-update';
+window.deviceReadinessOverride = null;
 window.securityStateRequests = 0;
 window.securityStateResponses = [];
 window.securityRequests = [];
@@ -241,7 +351,7 @@ function restConfigFetch(url, options) {
   if (typeof value !== 'string') return reply(400, {error:'missing_' + field});
   if (path === '/api/ha' ?
       new TextEncoder().encode(value).length > 32 || /[\u0000-\u001f\u007f]/u.test(value) :
-      !['default','yamaha'].includes(value))
+      !['default','spectrum'].includes(value))
     return reply(400, {error:'invalid_' + field});
   if (restConfigQueueFull) return reply(503, {error:'configuration_busy'});
   if (path === '/api/ha') haSettingsRequests.push(request);
@@ -281,8 +391,6 @@ window.hardwareSnapshot = {
       {value:'ssd1309_128x64',label:'SSD1309_128X64',note:'',status:'supported',statusLabel:'DOSTĘPNE',selectable:true,current:true},
       {value:'ch1116_128x64',label:'CH1116G_128X64',note:'',status:'untested',statusLabel:'DO TESTU',selectable:true,current:false},
       {value:'sh1106_128x64',label:'SH1106_128X64',note:'',status:'untested',statusLabel:'DO TESTU',selectable:true,current:false},
-      {value:'st7290_128x64_tbd',label:'ST7290_128X64 (?)',note:'Kontroler do potwierdzenia',status:'planned',statusLabel:'PLANOWANE',selectable:false,current:false},
-      {value:'st7789v_320x240',label:'ST7789V_320X240',note:'',status:'planned',statusLabel:'PLANOWANE',selectable:false,current:false},
       {value:'ssd1322_256x64',label:'SSD1322_256X64',note:'',status:'planned',statusLabel:'PLANOWANE',selectable:false,current:false},
       {value:'st7796s_480x320',label:'ST7796S_480X320',note:'',status:'planned',statusLabel:'PLANOWANE',selectable:false,current:false},
       {value:'gc9a01_240x240',label:'GC9A01_240X240',note:'',status:'planned',statusLabel:'PLANOWANE',selectable:false,current:false}
@@ -381,7 +489,8 @@ window.fetch = (url, options = {}) => {
   }
   if (String(url).startsWith('/api/ready?'))
     return Promise.resolve({ok:true,status:200,json:() => Promise.resolve({
-      ready:true, bootId:window.deviceReadinessBootId
+      ...(window.deviceReadinessOverride ||
+        {ready:true, bootId:window.deviceReadinessBootId})
     })});
   if (url === '/api/config/backup') {
     window.configBackupRequests++;
@@ -413,6 +522,12 @@ window.fetch = (url, options = {}) => {
       owner:restConfigOwner(),status:'pending',plan:['pending','saved']});
     restConfigTrace.push({path:'/api/hardware',method:'POST',status:202,body:{id,status:'pending'}});
     return Promise.resolve(securityResponse(202, {id,status:'pending'}));
+  }
+  if (url === '/api/power') {
+    if ((options.method || 'GET') === 'GET')
+      return Promise.resolve({ok:true, status:200, json:() => Promise.resolve(window.powerSettings)});
+    window.powerRequests.push(Object.fromEntries(new URLSearchParams(options.body || '')));
+    return Promise.resolve(securityResponse(400, {error:'unavailable_mode'}));
   }
   if (url === '/api/time') {
     window.timeRequests++;
@@ -455,7 +570,7 @@ async function checkRestConfigProtocol(check) {
   const read = id => fetch('/api/config/operation?id=' + id);
   try {
     for (const path of ['/api/ha','/api/display/theme']) {
-      const value = path === '/api/ha' ? 'Contract name' : 'yamaha';
+      const value = path === '/api/ha' ? 'Contract name' : 'spectrum';
       const before = path === '/api/ha' ? haSettings.name : window.tftTheme;
       const accepted = await post(path, value);
       const job = await accepted.json();
@@ -570,7 +685,14 @@ CHECK = r"""
 setTimeout(async () => {
   const result = document.getElementById('headless-result');
   const get = id => document.getElementById(id);
-  const check = (ok, message) => { if (!ok) throw Error(message); };
+  let checkCount = 0;
+  const check = (ok, message) => {
+    checkCount++;
+    if (checkCount % 20 === 0) {
+      console.info('VOXONE_HARNESS check ' + checkCount + ' ' + message);
+    }
+    if (!ok) throw Error(message);
+  };
   try {
     check(location.hash === '#status', 'startup tab');
     const settleSecurity = async () => {
@@ -978,28 +1100,21 @@ setTimeout(async () => {
     lineOutToggle.dispatchEvent(new Event('change'));
     check(btTestSocket.sent.at(-1) === 'lineoutenabled=1', 'LINE OUT enable command');
     btTestSocket.receiveVolume(27, true, true, 80);
-    check(!get('line-out-volume-control').hidden &&
+    check(get('line-out-volume-control').hidden && lineOutSlider.disabled &&
       [...document.querySelectorAll('.volume-slider')].slice(0, 2).every(slider => slider.disabled),
-      'LINE OUT shows fixed slider and disables standard volume');
-    lineOutSlider.value = '85';
-    lineOutSlider.dispatchEvent(new Event('input'));
-    lineOutSlider.dispatchEvent(new Event('change'));
-    check(btTestSocket.sent.at(-1) === 'lineoutvolume=85', 'LINE OUT fixed level command');
-    btTestSocket.receiveVolume(27, true, true, 85);
-    check(get('line-out-volume-value').textContent === '85%', 'LINE OUT level ack');
+      'LINE OUT hides retired level and disables standard volume');
     const maximumVolumeSlider = get('maximum-volume-slider');
     maximumVolumeSlider.value = '60';
     maximumVolumeSlider.dispatchEvent(new Event('input'));
-    check(lineOutSlider.max === '60' && lineOutSlider.value === '60' &&
-      get('line-out-volume-value').textContent === '60%',
-      'global maximum immediately caps the LINE OUT slider preview');
+    check(lineOutSlider.disabled && get('line-out-volume-control').hidden,
+      'global maximum remains the only LINE OUT level setting');
     maximumVolumeSlider.dispatchEvent(new Event('change'));
     check(btTestSocket.sent.at(-1) === 'maximumvolume=60',
       'global maximum command preserves the shared LINE OUT limit');
     btTestSocket.receiveVolume(27, true, true, 60, 60);
     check(lineOutSlider.max === '60' && lineOutSlider.value === '60',
-      'LINE OUT fixed level is capped by global maximum');
-    const activeSourceFor = {WEB:'radio', BT:'bt', HA:'ha', DLNA:'dlna', AUX:'aux', SD:'local'};
+      'legacy LINE status mirrors the shared maximum');
+    const activeSourceFor = {WEB:'radio', BT:'bt', HA:'ha', DLNA:'dlna', SD:'local'};
     const sourceSnapshot = (source, availableSources, online, fields = {}) => ({
       source, activeSource:activeSourceFor[source], availableSources,
       name:'Radio', metadata:'', artist:'', title:'',
@@ -1009,7 +1124,7 @@ setTimeout(async () => {
     });
     const selector = get('source-selector');
     check(selector.querySelectorAll('button').length === 0, 'source waits for snapshot');
-    btTestSocket.receive(sourceSnapshot('WEB', ['radio','bt','ha','dlna','aux','local'], true, {
+    btTestSocket.receive(sourceSnapshot('WEB', ['radio','bt','ha','dlna','local'], true, {
       name:'Radio A', metadata:'Artysta - Utwór', artist:'Artysta', title:'Utwór',
       playback:'STOP', transport:'stopped', volume100:41, muted:false
     }));
@@ -1037,12 +1152,11 @@ setTimeout(async () => {
       get('status-track').textContent === 'Powiadomienie' &&
       get('source').textContent === 'HA', 'HA snapshot is accepted');
     btTestSocket.receive(sourceSnapshot('AUX', ['radio','bt'], true, {
-      name:'AUX', playback:'PLAY', transport:'playing', codec:'', bitrate:0
+      activeSource:'aux', name:'AUX', playback:'PLAY', transport:'playing', codec:'', bitrate:0
     }));
-    check(get('status-name-label').textContent === 'ŹRÓDŁO' &&
-      get('current-station-name').textContent === 'AUX' &&
-      get('source').textContent === 'AUX', 'future AUX snapshot is accepted');
-    btTestSocket.receive(sourceSnapshot('WEB', ['radio','bt','ha','dlna','aux','local'], true, {
+    check(get('current-station-name').textContent === 'Home Assistant' &&
+      get('source').textContent === 'HA', 'retired AUX snapshot is rejected');
+    btTestSocket.receive(sourceSnapshot('WEB', ['radio','bt','ha','dlna','local'], true, {
       name:'Radio A', metadata:'Artysta - Utwór', artist:'Artysta', title:'Utwór',
       playback:'STOP', transport:'stopped', volume100:41, muted:false
     }));
@@ -1062,10 +1176,9 @@ setTimeout(async () => {
     check(sourceButton('radio').textContent === 'WEB (RADIO)' &&
       sourceButton('ha').textContent === 'HOME ASSISTANT' &&
       sourceButton('dlna').textContent === 'DLNA' &&
-      sourceButton('aux').textContent === 'AUX' &&
       sourceButton('local').textContent === 'SD / LOCAL',
       'all source labels are rendered');
-    for (const source of ['ha', 'dlna', 'aux', 'local']) {
+    for (const source of ['ha', 'dlna', 'local']) {
       sourceButton(source).click();
       check(btTestSocket.sent.at(-1) === 'source=' + source,
         'manual ' + source.toUpperCase() + ' command');
@@ -1074,10 +1187,10 @@ setTimeout(async () => {
       const sourceName = source === 'ha' ? 'HA' :
         source === 'local' ? 'SD' : source.toUpperCase();
       btTestSocket.receive(sourceSnapshot(sourceName,
-        ['radio','bt','ha','dlna','aux','local'], true));
+        ['radio','bt','ha','dlna','local'], true));
     }
     btTestSocket.receive(sourceSnapshot('WEB',
-      ['radio','bt','ha','dlna','aux','local'], true));
+      ['radio','bt','ha','dlna','local'], true));
     check(!sourceButton('bt').disabled, 'BT available without phone connection');
     sourceButton('bt').click();
     check(btTestSocket.sent.at(-1) === 'source=bt', 'manual BT command');
@@ -1101,13 +1214,17 @@ setTimeout(async () => {
       btConnected:true, playback:'PAUZA', transport:'paused'
     }));
     check(get('playback-state').textContent === 'PAUZA' &&
-      !get('status-artist').textContent.includes('BT Artysta') &&
-      !get('status-track').textContent.includes('BT Utwór'), 'BT pause and metadata clear');
+      get('status-artist').textContent === '' &&
+      get('status-track').textContent === '', 'BT pause and metadata clear');
     btTestSocket.receive(sourceSnapshot('BT', ['radio','bt'], true, {
-      name:'Bluetooth', codec:'', bitrate:0, btConnected:false, playback:'', transport:'unavailable'
+      name:'Bluetooth', codec:'', bitrate:0, btConnected:false, playback:'',
+      transport:'unavailable', artist:'VoxOneBT MAIN', title:''
     }));
     check(get('bt-disconnected').hidden === false && get('playback-state').textContent === 'Brak połączenia',
       'BT phone disconnect snapshot');
+    check(get('current-station-name').textContent === 'Bluetooth' &&
+      get('status-artist').textContent === 'VoxOneBT MAIN' &&
+      get('status-track').textContent === '', 'BT disconnected uses local name and empty title');
     sourceButton('radio').click();
     check(btTestSocket.sent.at(-1) === 'source=radio', 'manual RADIO command');
     btTestSocket.receive(sourceSnapshot('WEB', ['radio','bt'], true));
@@ -1119,9 +1236,10 @@ setTimeout(async () => {
       'live volume and mute update');
     btTestSocket.receive(sourceSnapshot('WEB', ['radio','bt'], false));
     check(sourceButton('bt').disabled && sourceButton('bt').textContent.includes('offline'), 'BT offline shown');
-    btTestSocket.receive(sourceSnapshot('WEB', ['radio','ha','dlna'], false));
+    btTestSocket.receive(sourceSnapshot('WEB', ['radio','ha','dlna','aux','spdif'], false));
     check(selector.querySelectorAll('button').length === 3 && !sourceButton('bt') &&
-      !sourceButton('aux'), 'source selector renders only backend availableSources');
+      !sourceButton('aux') && !sourceButton('spdif'),
+      'source selector renders only known backend availableSources; retired AUX/SPDIF are ignored');
     btTestSocket.receive(sourceSnapshot('WEB', [], false));
     check(selector.querySelectorAll('button').length === 0 &&
       selector.textContent.includes('Brak dostępnych źródeł'),
@@ -1298,19 +1416,34 @@ setTimeout(async () => {
     location.hash = '#settings';
     window.dispatchEvent(new Event('hashchange'));
     await settleSecurity();
+    check(!get('display-settings-card').hidden && !get('tft-theme-form').hidden &&
+      !get('tft-theme').disabled &&
+      [...get('tft-theme').options].map(option => option.value).join(',') ===
+        'default,spectrum',
+      'ST7796S settings expose Default and Spectrum choices without Yamaha');
     await checkRestConfigForms({
       submit(kind) {
         if (kind === 'ha') get('ha-name').value = 'Kuchnia';
-        else get('tft-theme').value = 'yamaha';
+        else get('tft-theme').value = 'spectrum';
         get(kind === 'ha' ? 'ha-settings-form' : 'tft-theme-form')
           .dispatchEvent(new Event('submit', {cancelable:true}));
       },
       feedback:kind => get(kind === 'ha' ? 'ha-name-feedback' : 'tft-theme-status').textContent,
       error:kind => get(kind === 'ha' ? 'ha-name-feedback' : 'tft-theme-status').dataset.kind === 'error'
     }, check, settleSecurity);
+    check(restConfigDurable['/api/display/theme'] === 'spectrum',
+      'Spectrum theme is confirmed as durably saved');
+    window.tftTheme = restConfigDurable['/api/display/theme'];
+    window.dispatchEvent(new Event('hashchange'));
+    await settleSecurity();
+    check(get('tft-theme').value === 'spectrum' &&
+      !get('tft-theme-form').hidden,
+      'saved Spectrum selection is restored when settings are reopened');
     window.tftThemeSupported = false;
     window.dispatchEvent(new Event('hashchange'));
     await settleSecurity();
+    check(get('tft-theme-form').hidden,
+      'non-ST7796S display does not expose the TFT theme chooser');
     location.hash = restOriginalHash;
     window.dispatchEvent(new Event('hashchange'));
     await settleSecurity();
@@ -1319,8 +1452,9 @@ setTimeout(async () => {
     const settingsColumns = [...settingsLayout.querySelectorAll(':scope > .settings-column')];
     check(settingsColumns.length === 2 &&
       settingsColumns[0].querySelectorAll(':scope > .card').length === 3 &&
-      settingsColumns[1].querySelectorAll(':scope > .card').length === 3,
-      'settings cards use balanced independent columns');
+      settingsColumns[1].querySelectorAll(':scope > .card').length === 4 &&
+      settingsColumns[1].querySelector('#bt-name-card'),
+      'settings cards keep independent columns and include Bluetooth settings');
     check(get('network-profiles').querySelector('.is-active')?.querySelector('strong')?.textContent === 'HomeNet' &&
       get('network-profiles').querySelector('.is-active')?.getAttribute('aria-current') === 'true',
       'active Wi-Fi profile is identified without exposing credentials');
@@ -1328,7 +1462,7 @@ setTimeout(async () => {
       networkCard.textContent.includes('Edycja i włączanie profili nie są obecnie obsługiwane'),
       'network card keeps Wi-Fi profiles read-only');
     btTestSocket.onmessage({data:JSON.stringify({canFlip:1,flip:0,canBrightness:1,br:72,
-      canVu:0,stationListTimeout:15,canBtTransport:0})});
+      canVu:0,stationListTimeout:15,menuTimeout:10,canBtTransport:0})});
     check(!get('display-settings-card').hidden && !get('brightness-control').hidden &&
       get('brightness-slider').value === '72' && get('brightness-value').textContent === '72%' &&
       get('brightness-unavailable').hidden,
@@ -1337,13 +1471,16 @@ setTimeout(async () => {
     get('brightness-slider').dispatchEvent(new Event('change'));
     get('station-list-timeout').value = '20';
     get('station-list-timeout').dispatchEvent(new Event('change'));
+    get('menu-timeout').value = '25';
+    get('menu-timeout').dispatchEvent(new Event('change'));
     get('flip-screen-toggle').checked = true;
     get('flip-screen-toggle').dispatchEvent(new Event('change'));
     check(btTestSocket.sent.some(item => item === 'dim=64') &&
       btTestSocket.sent.some(item => item === 'stationlisttimeout=20') &&
+      btTestSocket.sent.some(item => item === 'menutimeout=25') &&
       btTestSocket.sent.some(item => item === 'flipscreen=1'),
       'existing display settings keep their WebSocket commands');
-    btTestSocket.onmessage({data:JSON.stringify({flip:1,br:64,stationListTimeout:20})});
+    btTestSocket.onmessage({data:JSON.stringify({flip:1,br:64,stationListTimeout:20,menuTimeout:25})});
     btTestSocket.onmessage({data:JSON.stringify({canVu:1,vu:1})});
     check(!get('vu-meter-control').hidden && get('vu-meter-toggle').checked &&
       get('vu-meter-value').textContent === 'ON',
@@ -1614,6 +1751,15 @@ setTimeout(async () => {
     check(get('system-bt-firmware').textContent === '0.6.1-dev', 'system BT firmware');
     location.hash = '#system';
     window.dispatchEvent(new Event('hashchange'));
+    for (let turn = 0; turn < 5; ++turn) await new Promise(resolve => setTimeout(resolve, 0));
+    const powerOptions = Object.fromEntries([...get('power-mode').options]
+      .map(option => [option.value, !option.hidden && !option.disabled]));
+    check(powerOptions.soft_standby === true && powerOptions.hard_power === false &&
+      powerOptions.mute_only === false, 'power modes limited to availableModes');
+    check(get('power-mode').value === 'soft_standby' && !get('power-mode').disabled,
+      'power mode loaded as SOFT_STANDBY');
+    check(get('power-mode-save').disabled && window.powerRequests.length === 0,
+      'power mode unchanged and not submitted');
     check(btTestSocket.sent.some(item => item === 'getsystem=1'), 'system snapshot request');
     check(btTestSocket.sent.some(item => item === 'getrssi=1'), 'system RSSI request');
     btTestSocket.onmessage({data:JSON.stringify({ipaddr:'192.0.2.13',
@@ -1656,6 +1802,19 @@ setTimeout(async () => {
       {type:'application/octet-stream'}));
     get('update-firmware-file').files = firmwareTransfer.files;
     get('update-firmware-file').dispatchEvent(new Event('change'));
+    window.deviceReadinessOverride = {ready:false,bootId:'pending-m0',ota:{
+      imageState:'pending_verify',health:'rollback_unavailable',
+      firmwareUpdateReason:'running_image_not_valid',lastFailure:'configuration'}};
+    const blockedTransportCount = updateTransportRequests.length;
+    get('update-firmware-button').click();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    check(updateTransportRequests.length === blockedTransportCount &&
+      get('update-progress').hidden && !get('update-firmware-button').disabled &&
+      ['running_image_not_valid','rollback_unavailable','pending_verify',
+       'poprzedni błąd: configuration'].every(value =>
+        get('update-status').textContent.includes(value)),
+      'pending_verify without rollback blocks upload and shows the actual OTA reasons');
+    window.deviceReadinessOverride = null;
     updateTransportOutcomes.push({event:'error'});
     get('update-firmware-button').click();
     await new Promise(resolve => setTimeout(resolve, 0));
@@ -2301,6 +2460,8 @@ setTimeout(async () => {
 
 
 def main():
+    os.environ['VOXONE_CHROME_LOG_DIR'] = tempfile.mkdtemp(prefix='voxone-chrome-logs-')
+    print('Chromium evidence: ' + os.environ['VOXONE_CHROME_LOG_DIR'], flush=True)
     chrome = resolve_chrome()
     html = (ROOT / "web-src/voxone.html").read_text(encoding="utf-8")
     css = (ROOT / "web-src/voxone.css").read_text(encoding="utf-8")
@@ -2549,13 +2710,13 @@ def main():
         "</body>", WIFI_RECOVERY_CHECK + "</body>", 1)
     with tempfile.TemporaryDirectory(prefix="voxone-web-test-", ignore_cleanup_errors=True) as temporary:
         page = Path(temporary) / "test.html"
-        page.write_text(html, encoding="utf-8")
+        page.write_text(diagnostic_page(html), encoding="utf-8")
         command = [str(chrome), "--headless", "--disable-gpu",
                    "--disable-features=Vulkan",
                    "--disable-extensions", "--no-first-run",
                    "--no-default-browser-check", "--allow-file-access-from-files",
                    "--user-data-dir=" + str(Path(temporary) / "profile"),
-                   "--virtual-time-budget=2500", "--dump-dom", page.as_uri()]
+                   page.as_uri()]
         result = run_chrome(command, Path(temporary), "desktop")
         mobile_command = [
             str(chrome), "--headless", "--disable-gpu",
@@ -2564,44 +2725,43 @@ def main():
             "--no-default-browser-check", "--allow-file-access-from-files",
             "--window-size=390,844",
             "--user-data-dir=" + str(Path(temporary) / "mobile-profile"),
-            "--virtual-time-budget=2500", "--dump-dom", page.as_uri()
+            page.as_uri()
         ]
         mobile_result = run_chrome(
             mobile_command, Path(temporary), "mobile")
         recovery_page = Path(temporary) / "recovery-test.html"
-        recovery_page.write_text(recovery_test_html, encoding="utf-8")
+        recovery_page.write_text(diagnostic_page(recovery_test_html), encoding="utf-8")
         recovery_command = [
             str(chrome), "--headless", "--disable-gpu",
             "--disable-features=Vulkan",
             "--disable-extensions", "--no-first-run",
             "--no-default-browser-check", "--allow-file-access-from-files",
             "--user-data-dir=" + str(Path(temporary) / "recovery-profile"),
-            "--virtual-time-budget=1500", "--dump-dom", recovery_page.as_uri()
+            recovery_page.as_uri()
         ]
         recovery_result = run_chrome(
             recovery_command, Path(temporary), "recovery")
         wifi_recovery_page = Path(temporary) / "wifi-recovery-test.html"
-        wifi_recovery_page.write_text(wifi_recovery_test_html, encoding="utf-8")
+        wifi_recovery_page.write_text(diagnostic_page(wifi_recovery_test_html), encoding="utf-8")
         wifi_recovery_command = [
             str(chrome), "--headless", "--disable-gpu",
             "--disable-features=Vulkan",
             "--disable-extensions", "--no-first-run",
             "--no-default-browser-check", "--allow-file-access-from-files",
             "--user-data-dir=" + str(Path(temporary) / "wifi-recovery-profile"),
-            "--virtual-time-budget=1500", "--dump-dom",
             wifi_recovery_page.as_uri()
         ]
         wifi_recovery_result = run_chrome(
             wifi_recovery_command, Path(temporary), "wifi-recovery")
         first_boot_page = Path(temporary) / "first-boot-test.html"
-        first_boot_page.write_text(first_boot_test_html, encoding="utf-8")
+        first_boot_page.write_text(diagnostic_page(first_boot_test_html), encoding="utf-8")
         first_boot_command = [
             str(chrome), "--headless", "--disable-gpu",
             "--disable-features=Vulkan",
             "--disable-extensions", "--no-first-run",
             "--no-default-browser-check", "--allow-file-access-from-files",
             "--user-data-dir=" + str(Path(temporary) / "first-boot-profile"),
-            "--virtual-time-budget=2500", "--dump-dom", first_boot_page.as_uri()
+            first_boot_page.as_uri()
         ]
         first_boot_result = run_chrome(
             first_boot_command, Path(temporary), "first-boot")
@@ -2612,58 +2772,36 @@ def main():
             "--no-default-browser-check", "--allow-file-access-from-files",
             "--window-size=390,844",
             "--user-data-dir=" + str(Path(temporary) / "first-boot-mobile-profile"),
-            "--virtual-time-budget=2500", "--dump-dom", first_boot_page.as_uri()
+            first_boot_page.as_uri()
         ]
         first_boot_mobile_result = run_chrome(
             first_boot_mobile_command, Path(temporary), "first-boot-mobile")
-    match = re.search(r'<output id="headless-result">([^<]+)</output>', result.stdout)
-    outcome = match.group(1) if match else "FAIL: Chrome did not return the test result"
+    outcome = result.assertion_result
     print(outcome)
     if outcome != "PASS":
         print(result.stderr[-2000:])
         raise SystemExit(1)
-    mobile_match = re.search(
-        r'<output id="headless-result">([^<]+)</output>', mobile_result.stdout)
-    mobile_outcome = mobile_match.group(1) if mobile_match else \
-        "FAIL: Chrome did not return the mobile test result"
+    mobile_outcome = mobile_result.assertion_result
     print("Mobile " + mobile_outcome)
     if mobile_outcome != "PASS":
         print(mobile_result.stderr[-2000:])
         raise SystemExit(1)
-    recovery_match = re.search(
-        r'<output id="recovery-headless-result">([^<]+)</output>',
-        recovery_result.stdout)
-    recovery_outcome = recovery_match.group(1) if recovery_match else \
-        "FAIL: Chrome did not return the recovery result"
+    recovery_outcome = recovery_result.assertion_result
     print("Recovery " + recovery_outcome)
     if recovery_outcome != "PASS":
         print(recovery_result.stderr[-2000:])
         raise SystemExit(1)
-    wifi_recovery_match = re.search(
-        r'<output id="wifi-recovery-headless-result">([^<]+)</output>',
-        wifi_recovery_result.stdout)
-    wifi_recovery_outcome = wifi_recovery_match.group(1) \
-        if wifi_recovery_match else \
-        "FAIL: Chrome did not return the Wi-Fi recovery result"
+    wifi_recovery_outcome = wifi_recovery_result.assertion_result
     print("Wi-Fi recovery " + wifi_recovery_outcome)
     if wifi_recovery_outcome != "PASS":
         print(wifi_recovery_result.stderr[-2000:])
         raise SystemExit(1)
-    first_boot_match = re.search(
-        r'<output id="first-boot-headless-result">([^<]+)</output>',
-        first_boot_result.stdout)
-    first_boot_outcome = first_boot_match.group(1) if first_boot_match else \
-        "FAIL: Chrome did not return the first-boot result"
+    first_boot_outcome = first_boot_result.assertion_result
     print("First boot " + first_boot_outcome)
     if first_boot_outcome != "PASS":
         print(first_boot_result.stderr[-2000:])
         raise SystemExit(1)
-    first_boot_mobile_match = re.search(
-        r'<output id="first-boot-headless-result">([^<]+)</output>',
-        first_boot_mobile_result.stdout)
-    first_boot_mobile_outcome = first_boot_mobile_match.group(1) \
-        if first_boot_mobile_match else \
-        "FAIL: Chrome did not return the mobile first-boot result"
+    first_boot_mobile_outcome = first_boot_mobile_result.assertion_result
     print("First boot mobile viewport " + first_boot_mobile_outcome)
     if first_boot_mobile_outcome != "PASS":
         print(first_boot_mobile_result.stderr[-2000:])
@@ -2694,7 +2832,7 @@ globalThis.HTMLAnchorElement = class {click() {}};
 let haSettingsSaving = false, tftThemeSaving = false;
 const state = {connection:'connected',canTftTheme:true,haName:'Old',tftTheme:'default'};
 const haNameInput = {value:'Kuchnia'};
-const tftThemeSelect = {value:'yamaha'};
+const tftThemeSelect = {value:'spectrum'};
 const tftThemeStatus = {textContent:'',dataset:{}};
 let feedback = '', feedbackError = false;
 function renderHaSettings() {}

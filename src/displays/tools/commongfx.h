@@ -10,9 +10,6 @@
 #elif VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_OLED_128X64 || \
     VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_OLED_256X64
   #include "../fonts/voxone_boot_logo_oled_128x64.h"
-#elif VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7789_284X76
-  #include "boot_branding_codec.h"
-  #include "../fonts/voxone_boot_logo_st7789_284x76.h"
 #elif VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7796_480X320
   #include "boot_branding_codec.h"
   #include "../fonts/voxone_boot_logo_st7796_480x320.h"
@@ -89,13 +86,7 @@ class DspCore: public yoDisplay {
     #else
       inline void loop(bool force=false){}
       inline void drawLogo(uint16_t top){
-#if VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7789_284X76
-        (void)top;
-        using namespace voxone::display_boot_branding::st7789;
-        _drawBootLogoRle(kBootLogoRle565, kBootLogoRle565Size,
-                         kBootLogoLeft, kBootLogoTop,
-                         kBootLogoWidth, kBootLogoPixelCount);
-#elif VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7796_480X320
+#if VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7796_480X320
         (void)top;
         using namespace voxone::display_boot_branding::st7796;
         _drawBootLogoRle(kBootLogoRle565, kBootLogoRle565Size,
@@ -143,8 +134,7 @@ class DspCore: public yoDisplay {
       _clipping = false;
     }
   private:
-#if VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7789_284X76 || \
-    VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7796_480X320 || \
+#if VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7796_480X320 || \
     VOXONE_MULTI_DISPLAY_HAS_ST7796
     inline void _drawBootLogoRle(const uint8_t* encoded, size_t encodedSize,
                                  int16_t left, int16_t top, uint16_t logoWidth,

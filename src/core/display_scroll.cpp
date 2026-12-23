@@ -675,8 +675,6 @@ ScrollRendererProfile scrollProfile(
   switch (profile) {
     case display_profile::ProfileId::Oled128x64:
       return ScrollRendererProfile::Oled128x64;
-    case display_profile::ProfileId::St7789_284x76:
-      return ScrollRendererProfile::St7789_284x76;
     case display_profile::ProfileId::St7796_480x320:
       return ScrollRendererProfile::St7796_480x320;
     case display_profile::ProfileId::Oled256x64:

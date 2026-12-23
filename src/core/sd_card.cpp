@@ -151,7 +151,8 @@ bool ejected() {
   return false;
 }
 
-Status browse(const char* path, BrowseListing& listing) {
+Status browse(const char* path, BrowseListing& listing,
+              size_t startingIndex) {
   memset(&listing, 0, sizeof(listing));
   if (!supported()) return Status::Unsupported;
   if (!sd_path::valid(path)) return Status::InvalidPath;
@@ -165,6 +166,7 @@ Status browse(const char* path, BrowseListing& listing) {
     return Status::NotDirectory;
   }
   strlcpy(listing.path, path, sizeof(listing.path));
+  listing.startingIndex = startingIndex;
   for (File item = directory.openNextFile(); item;
        item = directory.openNextFile()) {
     char itemPath[sd_path::kPathCapacity]{};
@@ -172,7 +174,11 @@ Status browse(const char* path, BrowseListing& listing) {
       item.close();
       continue;
     }
-    ++listing.total;
+    const size_t ordinal = listing.total++;
+    if (ordinal < startingIndex) {
+      item.close();
+      continue;
+    }
     if (listing.count >= kMaxBrowseItems) {
       listing.truncated = true;
       item.close();
@@ -189,6 +195,8 @@ Status browse(const char* path, BrowseListing& listing) {
     item.close();
   }
   directory.close();
+  listing.truncated = listing.startingIndex < listing.total &&
+                      listing.count < listing.total - listing.startingIndex;
   return Status::Ok;
 }
 
@@ -251,7 +259,7 @@ void prepareSharedBus() {}
 bool ensureMounted() { return false; }
 bool mounted() { return false; }
 bool ejected() { return true; }
-Status browse(const char*, BrowseListing& listing) {
+Status browse(const char*, BrowseListing& listing, size_t) {
   memset(&listing, 0, sizeof(listing));
   return Status::Unsupported;
 }

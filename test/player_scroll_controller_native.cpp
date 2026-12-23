@@ -36,8 +36,8 @@ static PlayerScrollRowMetrics row(bool present, uint16_t viewportPixels,
 
 static void configure(PlayerScrollController& controller, bool enabled = true,
                       uint16_t pauseMs = 0) {
-  controller.configure(ScrollRendererProfile::St7789_284x76,
-                       ScrollSettings{enabled, ScrollSpeed::Normal, pauseMs},
+  controller.configure(ScrollRendererProfile::Oled128x64,
+                       ScrollSettings{enabled, ScrollSpeed::Slow, pauseMs},
                        ScrollSettingsSource::UserSettings);
 }
 
@@ -118,7 +118,7 @@ int main() {
   expectRender(controller.tick(0), 1, 0);
   expectRender(controller.tick(1), 2, 0);
   assert(controller.activeRow() == 2);
-  expectRender(controller.tick(9), 2, 1);
+  expectRender(controller.tick(35), 2, 1);
 
   const PlayerScrollRowMetrics nonScrolling[3] = {
       row(true, 10, 10, 13, 1), row(true, 10, 9, 12, 2),
@@ -139,17 +139,17 @@ int main() {
   assert(controller.setRows(shortCycles, 3));
   controller.enter(0);
   drainEntryResets(controller, 0, 3);
-  expectRender(controller.tick(9), 0, 1);
-  expectRender(controller.tick(18), 0, 0, true);
-  expectNone(controller.tick(19));
+  expectRender(controller.tick(35), 0, 1);
+  expectRender(controller.tick(70), 0, 0, true);
+  expectNone(controller.tick(71));
   assert(controller.activeRow() == 1);
-  expectRender(controller.tick(28), 1, 1);
-  expectRender(controller.tick(37), 1, 0, true);
-  expectNone(controller.tick(38));
+  expectRender(controller.tick(106), 1, 1);
+  expectRender(controller.tick(141), 1, 0, true);
+  expectNone(controller.tick(142));
   assert(controller.activeRow() == 2);
-  expectRender(controller.tick(47), 2, 1);
-  expectRender(controller.tick(56), 2, 0, true);
-  expectNone(controller.tick(57));
+  expectRender(controller.tick(177), 2, 1);
+  expectRender(controller.tick(212), 2, 0, true);
+  expectNone(controller.tick(213));
   assert(controller.activeRow() == 0);
 
   // Waiting starts at enter(); pause zero adds no intentional delay beyond
@@ -167,8 +167,8 @@ int main() {
   assert(controller.setRows(longRows, 1));
   controller.enter(100);
   expectRender(controller.tick(100), 0, 0);
-  expectNone(controller.tick(108));
-  expectRender(controller.tick(109), 0, 1);
+  expectNone(controller.tick(134));
+  expectRender(controller.tick(135), 0, 1);
 
   // Metadata changes reset the changed moving row and yield fairly. Changes
   // during Waiting follow the same rule.
@@ -178,11 +178,11 @@ int main() {
   assert(controller.setRows(changing, 3));
   controller.enter(0);
   drainEntryResets(controller, 0, 3);
-  expectRender(controller.tick(9), 0, 1);
+  expectRender(controller.tick(35), 0, 1);
   changing[0].contentRevision++;
   assert(controller.setRows(changing, 3));
-  expectRender(controller.tick(10), 0, 0);
-  expectNone(controller.tick(11));
+  expectRender(controller.tick(36), 0, 0);
+  expectNone(controller.tick(37));
   assert(controller.activeRow() == 1);
 
   configure(controller, true, 1000);
@@ -203,12 +203,12 @@ int main() {
   assert(controller.setRows(shortCycles, 2));
   controller.enter(0);
   drainEntryResets(controller, 0, 2);
-  expectRender(controller.tick(9), 0, 1);
+  expectRender(controller.tick(35), 0, 1);
   PlayerScrollRowMetrics geometry[2] = {shortCycles[0], shortCycles[1]};
   geometry[0].viewportPixels = 2;  // The same text now fits.
   assert(controller.setRows(geometry, 2));
-  expectRender(controller.tick(10), 0, 0);
-  expectNone(controller.tick(11));
+  expectRender(controller.tick(36), 0, 0);
+  expectNone(controller.tick(37));
   assert(controller.activeRow() == 1);
 
   // leave() is inert and enter() always creates a fresh cycle and full pause.
@@ -242,10 +242,10 @@ int main() {
   assert(controller.setRows(boundary, 1));
   controller.enter(0);
   expectRender(controller.tick(0), 0, 0);
-  expectRender(controller.tick(9), 0, 1);
+  expectRender(controller.tick(35), 0, 1);
   assert(!controller.setRows(nullptr, 1));
   assert(controller.rowCount() == 0);
-  expectNone(controller.tick(10));
+  expectNone(controller.tick(36));
   const PlayerScrollRowMetrics fourRows[4] = {
       longRows[0], longRows[1], longRows[2], longRows[0]};
   assert(!controller.setRows(fourRows, 4));

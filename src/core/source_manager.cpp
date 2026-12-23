@@ -3,11 +3,15 @@
 #include <Arduino.h>
 #include "source_manager_state.h"
 #include "config.h"
+#include "local_pcm_vu_policy.h"
+#include "audio_visual_core.h"
 #include "network.h"
 #include "system_operation_state.h"
 #include "display.h"
 #include "netserver.h"
 #include "player.h"
+#include "folder_playback_runtime.h"
+#include "power_manager.h"
 #include "serialcli.h"
 #include "../hardware/hardware_descriptor.h"
 
@@ -20,6 +24,7 @@ std::atomic<uint8_t> pendingSourceRequest{0};
 std::atomic<uint8_t> pendingSourceChangedEvent{0};
 
 struct DisplayText {
+  char btName[97];
   char peerName[97];
   char artist[193];
   char title[193];
@@ -30,7 +35,6 @@ const char* sourceName(ActiveSource source) {
   if (source == ActiveSource::Bluetooth) return "BT";
   if (source == ActiveSource::SOURCE_HA) return "HA";
   if (source == ActiveSource::SOURCE_DLNA) return "DLNA";
-  if (source == ActiveSource::Aux) return "AUX";
   if (source == ActiveSource::SOURCE_LOCAL) return "LOCAL";
   return "WEB";
 }
@@ -39,7 +43,6 @@ SourceId sourceId(ActiveSource source) {
   if (source == ActiveSource::Bluetooth) return SourceId::Bluetooth;
   if (source == ActiveSource::SOURCE_HA) return SourceId::HomeAssistant;
   if (source == ActiveSource::SOURCE_DLNA) return SourceId::Dlna;
-  if (source == ActiveSource::Aux) return SourceId::Aux;
   if (source == ActiveSource::SOURCE_LOCAL) return SourceId::Local;
   return SourceId::Web;
 }
@@ -48,7 +51,6 @@ ActiveSource activeSource(SourceId source) {
   if (source == SourceId::Bluetooth) return ActiveSource::Bluetooth;
   if (source == SourceId::HomeAssistant) return ActiveSource::SOURCE_HA;
   if (source == SourceId::Dlna) return ActiveSource::SOURCE_DLNA;
-  if (source == SourceId::Aux) return ActiveSource::Aux;
   if (source == SourceId::Local) return ActiveSource::SOURCE_LOCAL;
   return ActiveSource::Radio;
 }
@@ -107,8 +109,7 @@ uint8_t sourceManagerSourceMask() {
   const auto& capabilities = voxone::hardware::hardwareCapabilities();
   return sourceMaskForCapabilities(
       capabilities.supportsVoxOneBt, capabilities.supportsHa,
-      capabilities.supportsDlna, capabilities.supportsAux,
-      capabilities.supportsSdCard);
+      capabilities.supportsDlna, capabilities.supportsSdCard);
 }
 
 bool sourceManagerSourceAvailable(SourceId source) {
@@ -116,7 +117,8 @@ bool sourceManagerSourceAvailable(SourceId source) {
 }
 
 bool sourceManagerRequestSource(SourceId source) {
-  if (systemUpdateAudioBlocked() || !sourceManagerSourceAvailable(source))
+  if (systemUpdateAudioBlocked() || !powerManager.controlCommandsAllowed() ||
+      !sourceManagerSourceAvailable(source))
     return false;
   pendingSourceRequest.store(
       static_cast<uint8_t>(source) + 1U, std::memory_order_release);
@@ -130,6 +132,25 @@ void sourceManagerServiceRequests() {
   const SourceId source = static_cast<SourceId>(request - 1U);
   if (!sourceManagerSelectSource(source))
     netserver.requestOnChange(WEBSTATUS, 0);
+}
+
+void sourceManagerDiscardPendingRequests() {
+  pendingSourceRequest.store(0, std::memory_order_release);
+}
+
+void sourceManagerResetForStartup() {
+  sourceManagerDiscardPendingRequests();
+  pendingSourceChangedEvent.store(0, std::memory_order_release);
+  const StartupSourceChoice choice = config.startupSource();
+  const bool valid = choice.valid && sourceManagerSourceAvailable(choice.source);
+  const SourceId selected = valid ? choice.source : SourceId::Web;
+  portENTER_CRITICAL(&sourceMux);
+  const SourceUpdate update = sourceState.resetForStartup(activeSource(selected));
+  portEXIT_CRITICAL(&sourceMux);
+  publishSourceChanged(update, activeSource(selected));
+  refreshDisplay(update);
+  netserver.requestOnChange(WEBSTATUS, 0);
+  if (!valid) player.setError("Nieprawidlowe zrodlo startowe");
 }
 
 bool sourceManagerTakeEvent(SourceManagerEvent& event) {
@@ -217,6 +238,30 @@ void sourceManagerEndMedia() {
                    finished == ActiveSource::SOURCE_LOCAL ? "local" : "ha");
 }
 
+void sourceManagerPauseMedia() {
+  portENTER_CRITICAL(&sourceMux);
+  const SourceUpdate update = sourceState.pauseMedia();
+  portEXIT_CRITICAL(&sourceMux);
+  refreshDisplay(update);
+  netserver.requestOnChange(WEBSTATUS, 0);
+}
+
+void sourceManagerRestorePausedMedia(SourceId source) {
+  portENTER_CRITICAL(&sourceMux);
+  const SourceUpdate update = sourceState.restorePausedMedia(activeSource(source));
+  portEXIT_CRITICAL(&sourceMux);
+  refreshDisplay(update);
+  if (update.titleChanged) netserver.requestOnChange(WEBSTATUS, 0);
+}
+
+void sourceManagerClearPausedMedia() {
+  portENTER_CRITICAL(&sourceMux);
+  const SourceUpdate update = sourceState.clearPausedMedia();
+  portEXIT_CRITICAL(&sourceMux);
+  refreshDisplay(update);
+  if (update.titleChanged) netserver.requestOnChange(WEBSTATUS, 0);
+}
+
 void sourceManagerReturnAfterUserMediaStop(SourceId previous) {
   // A user STOP is stronger than return_to_previous: clear the media source
   // immediately and restore the source that owned playback before HA/DLNA/SD.
@@ -272,9 +317,8 @@ bool sendBluetoothUserVolume(uint8_t user) {
 bool tryApplyConfiguredBluetoothVolume() {
   if (systemUpdateAudioBlocked()) return false;
   const auto runtime = config.runtimeSnapshot();
-  const uint8_t configured = runtime.lineOutEnabled
-                                 ? runtime.lineOutVolume
-                                 : player.outputSnapshot().userVolume;
+  const uint8_t configured = btEffectiveUserVolume(
+      runtime.lineOutEnabled, player.outputSnapshot().userVolume);
   portENTER_CRITICAL(&sourceMux);
   const bool available = sourceState.canControlBluetooth();
   portEXIT_CRITICAL(&sourceMux);
@@ -300,15 +344,15 @@ void sourceManagerLoop() {
   stopOnSourceChange(update, sourceMediaAtChange);
   const bool sessionCapable = btLink.volumeSessionCapable();
   portENTER_CRITICAL(&sourceMux);
-  volumeSessionGate.setAuthorized(sessionCapable && !update.btDisconnected);
+  const bool sessionConnected = sourceState.bluetoothPhysicallyConnected();
+  volumeSessionGate.setAuthorized(sessionCapable && sessionConnected);
   portEXIT_CRITICAL(&sourceMux);
   BtVolumeSessionEvent volumeEvent;
   while (btLink.takeVolumeSessionEvent(volumeEvent)) {
-    if (!sessionCapable || update.btDisconnected) continue;
+    if (!sessionCapable || !sessionConnected) continue;
     const auto runtime = config.runtimeSnapshot();
-    const uint8_t currentUser = runtime.lineOutEnabled
-                                    ? runtime.lineOutVolume
-                                    : player.outputSnapshot().userVolume;
+    const uint8_t currentUser = btEffectiveUserVolume(
+        runtime.lineOutEnabled, player.outputSnapshot().userVolume);
     uint8_t peerUser = currentUser;
     portENTER_CRITICAL(&sourceMux);
     const BtVolumeDecision decision = volumeSessionGate.receive(
@@ -317,7 +361,7 @@ void sourceManagerLoop() {
     portEXIT_CRITICAL(&sourceMux);
     if (decision == BtVolumeDecision::PeerVolumeAccepted) {
       if (runtime.lineOutEnabled)
-        sendBluetoothUserVolume(runtime.lineOutVolume);
+        sendBluetoothUserVolume(btEffectiveUserVolume(true, peerUser));
       else
         player.setUserVol(peerUser);
     }
@@ -366,6 +410,13 @@ bool bluetoothAudioOutputAllowed() {
   return allowed && player.localAudioAvailable();
 }
 
+bool bluetoothSessionAuthorized() {
+  portENTER_CRITICAL(&sourceMux);
+  const bool allowed = sourceState.bluetoothSessionAuthorized();
+  portEXIT_CRITICAL(&sourceMux);
+  return allowed;
+}
+
 bool bluetoothPhysicallyConnected() {
   portENTER_CRITICAL(&sourceMux);
   const bool connected = sourceState.bluetoothPhysicallyConnected();
@@ -375,7 +426,10 @@ bool bluetoothPhysicallyConnected() {
 
 SourceVuView sourceManagerDisplayVu(uint16_t dimension) {
   SourceVuView view{};
-  if (systemUpdateAudioBlocked() || dimension == 0) return view;
+  if (systemUpdateAudioBlocked() || dimension == 0) {
+    voxone::audio_visual::displayVu().reset();
+    return view;
+  }
   if (dimension > 100) dimension = 100;
 
   bool bluetoothActive = false;
@@ -397,55 +451,53 @@ SourceVuView sourceManagerDisplayVu(uint16_t dimension) {
   portEXIT_CRITICAL(&sourceMux);
 
   if (bluetoothActive) {
-    return sourceVuView(
-        bluetoothConnected, bluetoothPlaying,
-        btVuDataFresh(millis(), lastDataMs),
-        btVuScalePeak(vuLeft, dimension), btVuScalePeak(vuRight, dimension));
+#if defined(VOXONE_PROFILE_S0)
+    if (!config.audioVuMeterEnabled()) {
+      voxone::audio_visual::displayVu().reset();
+      return view;
+    }
+#endif
+    const uint32_t now = millis();
+    const bool fresh = btVuDataFresh(now, lastDataMs);
+    uint8_t left = 0, right = 0;
+    voxone::audio_visual::displayVu().update(
+        bluetoothConnected && bluetoothPlaying, fresh,
+        voxone::audio_visual::Stream::Bluetooth, vuLeft, vuRight, now,
+        left, right);
+    return sourceVuView(bluetoothConnected, bluetoothPlaying, fresh,
+                        static_cast<uint8_t>(left * dimension / 100),
+                        static_cast<uint8_t>(right * dimension / 100));
   }
 
-  if (active == ActiveSource::Aux) return view;
-  const bool localVuAvailable = config.audioVuMeterEnabled() &&
-                                config.vuThresholdSnapshot() != 0;
-  const bool localPlaying = player.isRunning();
-  if (!localVuAvailable || !localPlaying)
+  const bool localVuAvailable = voxone::vu::localPcmVuActive(
+      config.audioVuMeterEnabled(), voxone::vu::fixedM0Ssd1322Vu());
+  const bool localPlaying = player.status() == PLAYING && player.isRunning();
+  if (!localVuAvailable || !localPlaying) {
+    voxone::audio_visual::displayVu().reset();
     return sourceVuView(localVuAvailable, localPlaying, false);
-
-  const SourceVuResult result = sourceVuSelect(
-      false, true, player.get_VUlevel(dimension), false, 0, 0, 0, millis(),
-      dimension);
-  return sourceVuView(true, true, true,
-                      static_cast<uint8_t>(result.levels >> 8),
-                      static_cast<uint8_t>(result.levels));
+  }
+  const uint32_t now = millis();
+  uint16_t rawLeft = 0, rawRight = 0;
+  const bool fresh = voxone::audio_visual::tap(
+      voxone::audio_visual::Stream::Local).peak(now, rawLeft, rawRight);
+  uint8_t left = 0, right = 0;
+  voxone::audio_visual::displayVu().update(
+      true, fresh, voxone::audio_visual::Stream::Local,
+      rawLeft, rawRight, now, left, right);
+  return sourceVuView(true, true, fresh,
+                      static_cast<uint8_t>(left * dimension / 100),
+                      static_cast<uint8_t>(right * dimension / 100));
 }
 
 #if VOXONE_BT_I2S_RX_ENABLED
 uint16_t sourceManagerGetVuLevel(uint16_t dimension, bool& playing) {
-  if (systemUpdateAudioBlocked()) { playing = false; return 0; }
-  bool bluetoothActive = false;
-  bool bluetoothPlaying = false;
-  uint16_t vuLeft = 0;
-  uint16_t vuRight = 0;
-  uint32_t lastDataMs = 0;
-  portENTER_CRITICAL(&sourceMux);
-  bluetoothActive = sourceState.active() == ActiveSource::Bluetooth;
-  bluetoothPlaying = player.localAudioAvailable() &&
-                     sourceState.bluetoothPlaying();
-  sourceState.bluetoothRawVu(vuLeft, vuRight, lastDataMs);
-  portEXIT_CRITICAL(&sourceMux);
+  if (dimension > 100) dimension = 100;
+  const SourceVuView display = sourceManagerDisplayVu(dimension);
+  playing = display.playing && sourceVuValueKnown(display.state);
+  const uint8_t left = playing ? dimension - display.left : dimension;
+  const uint8_t right = playing ? dimension - display.right : dimension;
+  return static_cast<uint16_t>((left << 8) | right);
 
-  if (!bluetoothActive) {
-    const uint16_t legacy = player.get_VUlevel(dimension);
-    const SourceVuResult result = sourceVuSelect(
-        false, player.isRunning(), legacy, false, 0, 0, 0, millis(), dimension);
-    playing = result.playing;
-    return result.levels;
-  }
-
-  const SourceVuResult result = sourceVuSelect(
-      true, player.isRunning(), 0, bluetoothPlaying, vuLeft, vuRight,
-      lastDataMs, millis(), dimension);
-  playing = result.playing;
-  return result.levels;
 }
 #endif
 
@@ -508,41 +560,55 @@ void sourceManagerApplyConfiguredBluetoothVolume() {
   configuredBtVolumePending.store(true, std::memory_order_release);
 }
 
-void sourceManagerTransport(BtTransportInput input) {
-  if (systemUpdateAudioBlocked()) return;
+bool sourceManagerTransport(BtTransportInput input) {
+  if (systemUpdateAudioBlocked() || !powerManager.controlCommandsAllowed())
+    return false;
   DisplaySourceView source{};
   portENTER_CRITICAL(&sourceMux);
   sourceState.displayView(source);
   const BtTransportAction action = btTransportAction(input, source);
   portEXIT_CRITICAL(&sourceMux);
   switch (action) {
-    case BtTransportAction::Previous: btLink.prev(); break;
-    case BtTransportAction::Next: btLink.next(); break;
-    case BtTransportAction::Play: btLink.play(); break;
-    case BtTransportAction::Pause: btLink.pause(); break;
-    case BtTransportAction::None: break;
+    case BtTransportAction::Previous: return btLink.prev();
+    case BtTransportAction::Next: return btLink.next();
+    case BtTransportAction::Play: return btLink.play();
+    case BtTransportAction::Pause: return btLink.pause();
+    case BtTransportAction::Stop: return btLink.stop();
+    case BtTransportAction::None: return false;
   }
+  return false;
 }
 
 #endif
 
 bool sourceManagerSelectSource(ActiveSource source) {
-  if (systemUpdateAudioBlocked() ||
+  if (systemUpdateAudioBlocked() || !powerManager.controlCommandsAllowed() ||
       !sourceManagerSourceAvailable(sourceId(source))) return false;
   BtSourceSnapshot bt{};
 #if VOXONE_HAS_BT && VOXONE_PIN_MAP_COMPLETE
   bt = btLink.sourceSnapshot();
 #endif
   const bool sourceMediaAtChange = player.sourceMediaBusy();
+  const SourceId previousSource = sourceManagerActiveSource();
   portENTER_CRITICAL(&sourceMux);
   const SourceUpdate update = sourceState.select(source, bt);
   portEXIT_CRITICAL(&sourceMux);
+  // Capture the paused/playhead PCM position before Player can consume STOP
+  // and reset its per-session counters.
+  if (update.activeChanged)
+    voxone::folder_playback::sourceChanged(previousSource);
   if (update.activeChanged && sourceMediaAtChange) {
     player.suppressSourceMediaReturn();
-    player.sendCommand({PR_STOP, 0});
+    player.sendCommand({PR_STOP, 0}, false);
     if (source == ActiveSource::Radio && sourceManagerRadioPlayIntent())
       player.sendCommand({PR_RADIO_RESUME, config.lastStation()});
   }
+#if VOXONE_HAS_BT && VOXONE_PIN_MAP_COMPLETE
+  if (update.activeChanged && previousSource == SourceId::Bluetooth)
+    btLink.cancelControl();
+#endif
+  if (update.activeChanged)
+    voxone::folder_playback::sourceEntered(sourceId(source));
   applyManualSourceChange(update, source, sourceMediaAtChange);
 #if VOXONE_HAS_BT && VOXONE_PIN_MAP_COMPLETE
   if (update.activeChanged && source == ActiveSource::Bluetooth)
@@ -564,25 +630,55 @@ void sourceManagerWebSnapshot(SourceWebSnapshot& snapshot) {
   snapshot.connected = view.connected;
   snapshot.playback = view.playback;
   snapshot.sampleRate = view.sampleRate;
+  voxone::utf8::copy(snapshot.btName, sizeof(snapshot.btName), view.btName);
   voxone::utf8::copy(snapshot.peerName, sizeof(snapshot.peerName),
                      view.peerName);
   voxone::utf8::copy(snapshot.artist, sizeof(snapshot.artist), view.artist);
   voxone::utf8::copy(snapshot.title, sizeof(snapshot.title), view.title);
   portEXIT_CRITICAL(&sourceMux);
+  const SourceId mediaSource = snapshot.kind == DisplaySourceKind::Dlna
+      ? SourceId::Dlna : snapshot.kind == DisplaySourceKind::Local
+          ? SourceId::Local : SourceId::Web;
+  if (mediaSource != SourceId::Web) {
+    const char* error = voxone::folder_playback::errorMessage(mediaSource);
+    if (error[0]) {
+      snapshot.playback = DisplayPlaybackState::Error;
+      voxone::utf8::copy(snapshot.peerName, sizeof(snapshot.peerName), error);
+      snapshot.artist[0] = snapshot.title[0] = '\0';
+      snapshot.sampleRate = 0;
+    }
+  }
 }
 
 bool getDisplaySourceView(DisplaySourceView& view) {
   const bool playing = player.isRunning();
   portENTER_CRITICAL(&sourceMux);
   sourceState.displayView(view, playing, player.localAudioAvailable());
+  voxone::utf8::copy(displayText.btName, sizeof(displayText.btName),
+                     view.btName);
   voxone::utf8::copy(displayText.peerName, sizeof(displayText.peerName),
                      view.peerName);
   voxone::utf8::copy(displayText.artist, sizeof(displayText.artist),
                      view.artist);
   voxone::utf8::copy(displayText.title, sizeof(displayText.title), view.title);
+  view.btName = displayText.btName;
   view.peerName = displayText.peerName;
   view.artist = displayText.artist;
   view.title = displayText.title;
   portEXIT_CRITICAL(&sourceMux);
+  const SourceId mediaSource = view.kind == DisplaySourceKind::Dlna
+      ? SourceId::Dlna : view.kind == DisplaySourceKind::Local
+          ? SourceId::Local : SourceId::Web;
+  if (mediaSource != SourceId::Web) {
+    const char* error = voxone::folder_playback::errorMessage(mediaSource);
+    if (error[0]) {
+      view.playback = DisplayPlaybackState::Error;
+      voxone::utf8::copy(displayText.peerName, sizeof(displayText.peerName),
+                         error);
+      view.peerName = displayText.peerName;
+      view.artist = view.title = "";
+      view.sampleRate = 0;
+    }
+  }
   return true;
 }

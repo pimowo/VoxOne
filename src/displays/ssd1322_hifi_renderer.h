@@ -120,8 +120,8 @@ inline void drawTop(Gfx& gfx, const PlayerDisplayView& view,
   centeredText(gfx, 101, 2, 52, volume, palette.foreground,
                palette.background);
 
-  drawBluetooth(gfx, 167, 2,
-                view.btConnected ? palette.foreground : palette.dim);
+  if (view.btConnected)
+    drawBluetooth(gfx, 167, 2, palette.foreground);
   text(gfx, 190, 2, "WIFI", palette.secondary, palette.background);
   drawWifi(gfx, 226, 1, view.wifiLevel, palette);
 }

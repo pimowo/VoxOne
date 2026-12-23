@@ -28,7 +28,9 @@ enum playerRequestType_e : uint8_t {
   PR_UPDATE_STOP = 12,
   PR_RADIO_NETWORK_OFFLINE = 13,
   PR_RADIO_NETWORK_ONLINE = 14,
-  PR_STATION_REFRESH = 15
+  PR_STATION_REFRESH = 15,
+  PR_SOURCE_PAUSE = 16,
+  PR_SOURCE_RESUME = 17
 };
 enum playerStopPayload_e : int {
   PR_STOP_KEEP_STATION = 0,
@@ -77,10 +79,14 @@ class Player: public Audio {
     bool _sourceMediaReturnToPrevious = false;
     bool _sourceMediaReturnPending = false;
     bool _localAudioAvailable = false;
+    std::atomic<bool> _sourceMediaPaused{false};
+    std::atomic<bool> _sourceMediaPcmStarted{false};
+    SourceId _sourceMediaSource = SourceId::HomeAssistant;
+    char _sourceMediaTitle[voxone::source_media::kMetadataCapacity]{};
+    char _sourceMediaArtist[voxone::source_media::kMetadataCapacity]{};
     uint32_t _sdPresenceCheckMs = 0;
     bool _pcmOutputPending = false;
     bool _shutdownSuspended = false;
-    bool _shutdownResumeRadio = false;
     //char        _plError[PLERR_LN];
   private:
     void _stop(bool alreadyStopped = false,
@@ -127,7 +133,8 @@ class Player: public Audio {
     void setError();
     void setError(const char *e);
     //bool hasError() { return strlen(_plError)>0; }
-    bool sendCommand(playerRequestParams_t request);
+    bool sendCommand(playerRequestParams_t request,
+                     bool stopFolderPlayback = true);
     uint32_t rejectedCommands() const { return _rejectedCommands.load(); }
     // Playlist committers call this while still holding PlaylistGuard, making
     // the latest committed request authoritative without blocking its task.
@@ -149,6 +156,7 @@ class Player: public Audio {
     bool prev();
     bool next();
     bool toggle();
+    bool pauseSourceMedia();
     void stepVol(bool up);
     void setVol(uint8_t volume);
     void setUserVol(uint8_t user);

@@ -436,7 +436,12 @@ bool runtimeKeySuppressedUntilRelease = false;
 
 KeyState detectBootKeyAtStartup() {
   const auto keyPin = hardware::currentHardware().localInput.key;
+#if defined(VOXONE_PROFILE_M0) || defined(VOXONE_PROFILE_DIN0)
+  // Unconnected M0/DIN0 KEY must not request Recovery without grounding.
+  pinMode(keyPin, INPUT_PULLUP);
+#else
   pinMode(keyPin, INPUT);
+#endif
 
   BootKeyDetector detector;
   const uint32_t startedMs = millis();
@@ -589,6 +594,10 @@ class RuntimeApPlatform : public RecoveryApPlatform {
   void handleFactory(const RecoveryHttpRequest& parsed) {
     if(!parseRecoveryCsrfForm(request_+parsed.bodyOffset,parsed.bodyLength,csrf_)) { sendResponse(403,"Forbidden","text/plain; charset=utf-8",kForbiddenBody); return; }
     if(beginRecoveryCommit().to!=RecoveryState::Committing) { sendResponse(500,"Internal Server Error","text/plain; charset=utf-8",kInternalBody); return; }
+    // SECURITY Recovery owns the runtime before btLink.begin(). Use the
+    // bounded UART handshake here and never erase MAIN first if the separate
+    // module has not confirmed that its bond list is empty.
+    if(!factory_reset::clearDeviceBluetoothBonds()) { finishOperation(false,""); return; }
     const auto result=factory_reset::performDeviceFactoryReset();
     finishOperation(result==factory_reset::Result::Applied,"<!doctype html><html lang=\"pl\"><meta charset=\"utf-8\"><title>VoxOne</title><p>Ustawienia fabryczne przywrócone. VoxOne uruchamia FIRST BOOT.</p></html>");
   }

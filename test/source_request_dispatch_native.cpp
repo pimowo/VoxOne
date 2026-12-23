@@ -65,9 +65,13 @@ int main() {
 
   const std::string sourceMenu =
       readFile("src/core/source_menu_controller.cpp");
-  assert(sourceMenu.find("sourceManagerRequestSource(uiMenu.selectedSource())") !=
+  assert(sourceMenu.find("sourceManagerRequestSource(selected)") !=
          std::string::npos);
-  assert(sourceMenu.find("sourceManagerSelectSource(uiMenu.selectedSource())") ==
+  assert(sourceMenu.find("sourceManagerSourceAvailable(selected)") !=
+         std::string::npos);
+  assert(sourceMenu.find("uiMenu.sourceSelectionValid()") !=
+         std::string::npos);
+  assert(sourceMenu.find("sourceManagerSelectSource(selected)") ==
          std::string::npos);
 
   const std::string main = readFile("src/main.cpp");

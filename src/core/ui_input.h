@@ -42,6 +42,43 @@ enum class UiInputControl : uint8_t {
   PowerButton,
 };
 
+inline bool menuLongCloses(UiInputControl control, bool sourceOrBrowser) {
+  (void)sourceOrBrowser;
+  return control == UiInputControl::PowerButton;
+}
+
+enum class PowerInputAction : uint8_t {
+  None,
+  Wake,
+  Home,
+  ToggleMute,
+  OpenMenu,
+  Shutdown,
+  ContextLong,
+};
+
+inline PowerInputAction resolvePowerInput(UiInputEvent event, displayMode_e mode,
+                                          bool standby, bool menuVisible,
+                                          bool hasLocalDisplay) {
+  if (event == UiInputEvent::Ok) {
+    if (standby) return PowerInputAction::Wake;
+    if (menuVisible || mode == MENU || mode == STATIONS ||
+        mode == BT_TRANSPORT)
+      return PowerInputAction::Home;
+    return PowerInputAction::ToggleMute;
+  }
+  if (standby) return PowerInputAction::None;
+  if (event == UiInputEvent::Double)
+    return mode == PLAYER && !menuVisible && hasLocalDisplay
+               ? PowerInputAction::OpenMenu : PowerInputAction::None;
+  if (event == UiInputEvent::Long) {
+    if (mode == PLAYER && !menuVisible) return PowerInputAction::Shutdown;
+    return hasLocalDisplay ? PowerInputAction::ContextLong
+                           : PowerInputAction::None;
+  }
+  return PowerInputAction::None;
+}
+
 inline UiInputEvent uiInputEvent(EncoderInput input) {
   switch (input) {
     case EncoderInput::CounterClockwise: return UiInputEvent::Left;
@@ -150,11 +187,12 @@ inline UiInputDecision resolveUiInput(const UiInputContext& context,
       return uiInputDecision(event == UiInputEvent::Left
                                  ? UiInputAction::VolumeDown
                                  : UiInputAction::VolumeUp);
-    const bool encoderRotation =
-        control == UiInputControl::EncoderRotation;
+    // Three direction switches express the same LEFT/RIGHT intent as an EC11
+    // turn. Only a turn while the EC11 key is held is the alternate gesture.
+    const bool rotationLike = control != UiInputControl::EncoderGesture;
     const bool navigationControl =
-        (encoderRotation && context.lineOutEnabled) ||
-        context.encoderUiReversed == encoderRotation;
+        context.lineOutEnabled ||
+        context.encoderUiReversed == rotationLike;
     if (!navigationControl)
       return uiInputDecision(event == UiInputEvent::Left
                                  ? UiInputAction::VolumeDown
@@ -236,5 +274,6 @@ inline UiInputDecision resolveUiInput(const UiInputContext& context,
 void dispatchUiInput(UiInputEvent event, int8_t steps = 1,
                      UiInputControl control =
                          UiInputControl::EncoderRotation);
+void dispatchPowerInput(UiInputEvent event);
 
 #endif

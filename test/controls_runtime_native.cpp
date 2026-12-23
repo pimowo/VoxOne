@@ -23,9 +23,6 @@ void assertMissing(const std::string& text, const char* token) {
 }  // namespace
 
 int main() {
-  static_assert(EVT_ENCBTNB == 3, "primary encoder event changed");
-  static_assert(EVT_BTNMODE == 7, "legacy event IDs must remain stable");
-
   const std::string implementation = readFile("src/core/controls.cpp");
   const std::string interface = readFile("src/core/controls.h");
   const std::string events = readFile("src/core/core_utils.h");
@@ -38,12 +35,11 @@ int main() {
   assert(implementation.find("encoder.readEncoder_ISR()") != std::string::npos);
   assert(implementation.find("dispatchUiInput(uiInputEvent(encoderDelta > 0") !=
          std::string::npos);
-  assert(implementation.find("case EVT_ENCBTNB") != std::string::npos);
-  assert(implementation.find("void onBtnClick(int id)") != std::string::npos);
-  assert(implementation.find("void onBtnDoubleClick(int id)") !=
-         std::string::npos);
-  assert(implementation.find("void onBtnLongPressStart(int id)") !=
-         std::string::npos);
+  assertMissing(implementation, "ISPUSHBUTTONS");
+  assertMissing(implementation, "onBtn");
+  assertMissing(implementation, "EVT_BTN");
+  assertMissing(interface, "onBtn");
+  assertMissing(events, "controlEvt_e");
   assert(uiInput.find("ui_menu::MenuId::SOURCE") !=
          std::string::npos);
   assert(uiInput.find("source_menu::entered()") != std::string::npos);
@@ -56,7 +52,7 @@ int main() {
   assertMissing(isrStart, "display.mode()");
   const std::string encoderLoop = implementation.substr(
       implementation.find("void encoder1Loop()"),
-      implementation.find("void onBtnLongPressStart") -
+      implementation.find("void setEncAcceleration") -
           implementation.find("void encoder1Loop()"));
   assertMissing(encoderLoop, "display.mode()");
   assertMissing(encoderLoop, "player.");

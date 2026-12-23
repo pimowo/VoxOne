@@ -10,7 +10,7 @@
 // using their technical backend compile gates.
 #define VOXONE_DISPLAY_PROFILE_NONE 0
 #define VOXONE_DISPLAY_PROFILE_OLED_128X64 1
-#define VOXONE_DISPLAY_PROFILE_ST7789_284X76 2
+// Profile value 2 is retired and must not be reused.
 #define VOXONE_DISPLAY_PROFILE_ST7796_480X320 3
 #define VOXONE_DISPLAY_PROFILE_OLED_128X32 4
 #define VOXONE_DISPLAY_PROFILE_OLED_256X64 5
@@ -38,7 +38,7 @@
 #define VOXONE_DISPLAY_CONTROLLER_NONE 0
 #define VOXONE_DISPLAY_CONTROLLER_SSD1306 1
 #define VOXONE_DISPLAY_CONTROLLER_SSD1309 2
-#define VOXONE_DISPLAY_CONTROLLER_ST7789 3
+// Controller value 3 is retired and must not be reused.
 #define VOXONE_DISPLAY_CONTROLLER_ST7796 4
 #define VOXONE_DISPLAY_CONTROLLER_SH1106 5
 #define VOXONE_DISPLAY_CONTROLLER_CH1116G 6
@@ -56,7 +56,6 @@ namespace display_profile {
 enum class ProfileId : uint8_t {
   None = VOXONE_DISPLAY_PROFILE_NONE,
   Oled128x64 = VOXONE_DISPLAY_PROFILE_OLED_128X64,
-  St7789_284x76 = VOXONE_DISPLAY_PROFILE_ST7789_284X76,
   St7796_480x320 = VOXONE_DISPLAY_PROFILE_ST7796_480X320,
   Oled128x32 = VOXONE_DISPLAY_PROFILE_OLED_128X32,
   Oled256x64 = VOXONE_DISPLAY_PROFILE_OLED_256X64,
@@ -68,7 +67,6 @@ enum class ControllerId : uint8_t {
   None = VOXONE_DISPLAY_CONTROLLER_NONE,
   Ssd1306 = VOXONE_DISPLAY_CONTROLLER_SSD1306,
   Ssd1309 = VOXONE_DISPLAY_CONTROLLER_SSD1309,
-  St7789 = VOXONE_DISPLAY_CONTROLLER_ST7789,
   St7796 = VOXONE_DISPLAY_CONTROLLER_ST7796,
   Sh1106 = VOXONE_DISPLAY_CONTROLLER_SH1106,
   Ch1116g = VOXONE_DISPLAY_CONTROLLER_CH1116G,
@@ -91,7 +89,6 @@ constexpr ProfileId profileFor(hardware::DisplayKind kind) {
        kind == hardware::DisplayKind::Ssd1309_128x64 ||
        kind == hardware::DisplayKind::Sh1106_128x64 ||
        kind == hardware::DisplayKind::Ch1116g_128x64) ? ProfileId::Oled128x64 :
-      kind == hardware::DisplayKind::St7789_284x76 ? ProfileId::St7789_284x76 :
       kind == hardware::DisplayKind::St7796_480x320 ?
           ProfileId::St7796_480x320 :
       kind == hardware::DisplayKind::St7920_128x64 ? ProfileId::St7920_128x64 :
@@ -106,7 +103,6 @@ constexpr ControllerId controllerFor(hardware::DisplayKind kind) {
       kind == hardware::DisplayKind::Ssd1309_128x64 ? ControllerId::Ssd1309 :
       kind == hardware::DisplayKind::Sh1106_128x64 ? ControllerId::Sh1106 :
       kind == hardware::DisplayKind::Ch1116g_128x64 ? ControllerId::Ch1116g :
-      kind == hardware::DisplayKind::St7789_284x76 ? ControllerId::St7789 :
       kind == hardware::DisplayKind::St7796_480x320 ? ControllerId::St7796 :
       kind == hardware::DisplayKind::St7920_128x64 ? ControllerId::St7920 :
       kind == hardware::DisplayKind::Ssd1322_256x64 ? ControllerId::Ssd1322 :
@@ -117,7 +113,6 @@ constexpr Descriptor descriptor(ProfileId id) {
   return id == ProfileId::None ? Descriptor{id, 0, 0, false} :
       id == ProfileId::Oled128x32 ? Descriptor{id, 128, 32, true} :
       id == ProfileId::Oled128x64 ? Descriptor{id, 128, 64, true} :
-      id == ProfileId::St7789_284x76 ? Descriptor{id, 284, 76, false} :
       id == ProfileId::St7796_480x320 ? Descriptor{id, 480, 320, false} :
       id == ProfileId::Oled256x64 ? Descriptor{id, 256, 64, true} :
       id == ProfileId::St7920_128x64 ? Descriptor{id, 128, 64, true} :

@@ -18,16 +18,10 @@ STORE YOUR SETTINGS IN THE *** myoptions.h *** FILE.
 #endif
 #define DSP_DUMMY       0     // without display
 #define DSP_SSD1306     2     // 128x64   0.96' https://aliexpress.com/item/1005001621806398.html
-#define DSP_ST7789      4     // 320x240  2.4'  https://aliexpress.com/item/32960241206.html 
-#define DSP_SH1106      5     // 128x64   1.3'  https://aliexpress.com/item/32683094040.html
-#define DSP_SSD1305     10    // 128x64   2.4'  SSD1305 and SSD1309 SPI https://aliexpress.com/item/32950307344.html
-#define DSP_SSD1305I2C  16    // 128x64   2.4'  SSD1305 and SSD1309 I2C https://aliexpress.com/item/32950307344.html
 #define DSP_ST7796      19    // 480x320  3.5'  https://aliexpress.com/item/1005004632953455.html?sku_id=12000029911293172
 #define DSP_GC9A01A     20    // 240x240  1.28' https://aliexpress.com/item/1005004069703494.html?sku_id=12000029869654615
 #define DSP_SSD1322     23    // 256x64   2.8'  https://aliexpress.com/item/1005003480981568.html
 #define DSP_ST7920      24    // 128x64   2.6'  https://aliexpress.com/item/32699482638.html
-#define DSP_ST7789_76   25    // 284x76   2.25' https://aliexpress.com/item/1005009016973081.html
-#define DSP_CUSTOM      101   // your display
 
 #ifndef DSP_MODEL
   #define DSP_MODEL  DSP_DUMMY
@@ -94,31 +88,7 @@ STORE YOUR SETTINGS IN THE *** myoptions.h *** FILE.
   #define ENC_HALFQUARD         false
 #endif
 
-/*        BUTTONS                 */
-#ifndef BTN_LEFT
-  #define BTN_LEFT              255
-#endif
-#ifndef BTN_CENTER
-  #define BTN_CENTER            255
-#endif
-#ifndef BTN_RIGHT
-  #define BTN_RIGHT             255
-#endif
-#ifndef BTN_UP
-  #define BTN_UP            255
-#endif
-#ifndef BTN_DOWN
-  #define BTN_DOWN             255
-#endif
-#ifndef BTN_MODE
-  #define BTN_MODE             255
-#endif
-#ifndef BTN_INTERNALPULLUP
-  #define BTN_INTERNALPULLUP    true
-#endif
-#ifndef BTN_LONGPRESS_LOOP_DELAY
-  #define BTN_LONGPRESS_LOOP_DELAY    200   // delay between calling DuringLongPress event
-#endif
+/*        LOCAL INPUT GESTURE TIMING                 */
 #ifndef BTN_CLICK_TICKS
   #define BTN_CLICK_TICKS    300
 #endif
@@ -161,41 +131,11 @@ STORE YOUR SETTINGS IN THE *** myoptions.h *** FILE.
     #define REAL_LEDBUILTIN LED_BUILTIN
 #endif
 /*        Other settings. You can overwrite them in the myoptions.h file        */
-#ifndef MUTE_PIN
-  #define MUTE_PIN      255   // MUTE Pin
-#endif
-#ifndef MUTE_VAL
-  #define MUTE_VAL      HIGH  // Write this to MUTE_PIN when player is stopped
-#endif
-#ifndef MUTE_LOCK
-  #define MUTE_LOCK      false  // for vs1053 Shield rev2 - lock MUTE_PIN to !MUTE_VAL
-#endif
 #ifndef BRIGHTNESS_PIN
   #define BRIGHTNESS_PIN 255   // BRIGHTNESS Pin
 #endif
 #ifndef PLAYER_FORCE_MONO
   #define PLAYER_FORCE_MONO      false  // mono option - false stereo, true mono
-#endif
-#ifndef I2S_INTERNAL
-  #define I2S_INTERNAL      false  // If true - use esp32 internal DAC
-#endif
-#ifndef ROTATE_90
-  #define ROTATE_90         false  // Optional 90 degree rotation for square displays
-#endif
-#ifndef WAKE_PIN
-  #define WAKE_PIN      255   // Wake Pin (for manual wakeup from sleep mode. can match with BTN_XXXX or ENC_BTNB. must be one of: 0,2,4,12,13,14,15,25,26,27,32,33,34,35,36,39)
-#endif
-#ifndef LIGHT_SENSOR
-  #define LIGHT_SENSOR  255   // Light sensor
-#endif
-#ifndef AUTOBACKLIGHT
-  #ifndef AUTOBACKLIGHT_MAX
-    #define AUTOBACKLIGHT_MAX          2500
-  #endif
-  #ifndef AUTOBACKLIGHT_MIN
-    #define AUTOBACKLIGHT_MIN          12
-  #endif
-  #define AUTOBACKLIGHT(x) ({uint16_t _lh=(x>AUTOBACKLIGHT_MAX?AUTOBACKLIGHT_MAX:x); map(_lh, AUTOBACKLIGHT_MAX, 0, AUTOBACKLIGHT_MIN, 100);})  // autobacklight function
 #endif
 #ifndef DSP_INVERT_TITLE
   #define DSP_INVERT_TITLE  true   // Invert title colors for displays ?

@@ -83,6 +83,11 @@ class Jamis_SSD1322 : public Adafruit_GFX {
     
     SPIClass    *spi;
     uint8_t     *buffer;
+#if defined(VOXONE_PROFILE_M0) && VOXONE_PROFILE_M0
+    // M0 only: compare packed pixels after rendering, then send changed rows.
+    uint8_t      previousFrame_[256 * 64 / 2]{};
+    bool         previousFrameValid_ = false;
+#endif
     int8_t       mosiPin    ,  clkPin    ,  dcPin    ,  csPin, rstPin;
 #if defined(SPI_HAS_TRANSACTION)
     SPISettings  spiSettings;

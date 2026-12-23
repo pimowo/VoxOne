@@ -46,17 +46,12 @@ int main() {
   char emptyInfo[20];
   formatDisplayAudioInfo(emptyInfo, sizeof(emptyInfo), view, 128, BF_AAC);
   assert(emptyInfo[0] == '\0');
-  view.kind = DisplaySourceKind::Aux;
-  unimplemented = selectDisplayAudioInfo(view, 128, BF_AAC);
-  assert(!unimplemented.bluetooth && unimplemented.radioBitrate == 0);
-  formatDisplayAudioInfo(emptyInfo, sizeof(emptyInfo), view, 128, BF_AAC);
-  assert(emptyInfo[0] == '\0');
   view.kind = DisplaySourceKind::HomeAssistant;
   unimplemented = selectDisplayAudioInfo(view, 128, BF_AAC);
   assert(unimplemented.custom && !unimplemented.bluetooth &&
-         std::strcmp(unimplemented.top, "N/A") == 0);
+         unimplemented.top[0] == '\0');
   formatDisplayAudioInfo(emptyInfo, sizeof(emptyInfo), view, 128, BF_AAC);
-  assert(std::strcmp(emptyInfo, "N/A") == 0);
+  assert(emptyInfo[0] == '\0');
   sources.displayView(view, true);
   expectRadio(view, 999, BF_FLAC, "FLAC 999");
   expectRadio(view, 1000, BF_FLAC, "FLAC 1000");
@@ -79,20 +74,24 @@ int main() {
   bt.connected = true;
   bt.playback = BtPlayback::Playing;
   bt.sampleRate = 44100;
-  SourceUpdate update = sources.observe(bt);  // RADIO -> BT.
+  bt.sampleRateFresh = true;
+  SourceUpdate update = sources.observe(bt);
+  assert(update.btConnected && !update.activeChanged);
+  update = sources.select(ActiveSource::Bluetooth, bt);
   assert(update.activeChanged && update.audioInfoChanged);
   sources.displayView(view, true);
   assert(view.kind == DisplaySourceKind::Bluetooth);
   assert(view.sampleRate == 44100);
   expectBluetooth(view, "44.1", "44.1 kHz");
   view.playback = DisplayPlaybackState::Paused;
+  view.sampleRate = 0;
   DisplayAudioInfo pausedBt = selectDisplayAudioInfo(view, 0, BF_UNKNOWN);
   assert(pausedBt.streamState == DisplayAudioInfo::ValueState::Known);
-  assert(pausedBt.sampleRateState == DisplayAudioInfo::ValueState::Known);
+  assert(pausedBt.sampleRateState == DisplayAudioInfo::ValueState::Unavailable);
   view.playback = DisplayPlaybackState::Stopped;
   DisplayAudioInfo stoppedBt = selectDisplayAudioInfo(view, 0, BF_UNKNOWN);
   assert(stoppedBt.streamState == DisplayAudioInfo::ValueState::Stale);
-  assert(stoppedBt.sampleRateState == DisplayAudioInfo::ValueState::Stale);
+  assert(stoppedBt.sampleRateState == DisplayAudioInfo::ValueState::Unavailable);
   char stoppedBtText[20];
   formatDisplayAudioInfo(stoppedBtText, sizeof(stoppedBtText), view, 0,
                          BF_UNKNOWN);
@@ -128,8 +127,12 @@ int main() {
 
   bt.connected = false;
   bt.sampleRate = 0;
-  update = sources.observe(bt);  // BT disconnect -> RADIO.
-  assert(update.activeChanged && update.audioInfoChanged);
+  update = sources.observe(bt);  // BT remains selected after disconnect.
+  assert(!update.activeChanged && update.audioInfoChanged);
+  sources.displayView(view, true);
+  assert(view.kind == DisplaySourceKind::Bluetooth && view.sampleRate == 0);
+  update = sources.select(ActiveSource::Radio, bt);
+  assert(update.activeChanged);
   sources.displayView(view, true);
   expectRadio(view, 128, BF_AAC, "AAC 128");
 
@@ -146,6 +149,37 @@ int main() {
   char details[40];
   formatDisplayAudioDetails(details, sizeof(details), dlna);
   assert(std::strcmp(details, "FLAC 918 kbps") == 0);
+  formatDisplayAudioInfo(details, sizeof(details), view, 0, BF_UNKNOWN,
+                         dlnaPcm, true);
+  assert(std::strcmp(details, "FLAC 918") == 0);
+  const AudioPcmTelemetry rateOnly{DecodedAudioCodec::None, 0, 48000,
+                                   100, 4096};
+  const DisplayAudioInfo rateFallback = selectDisplayAudioInfo(
+      view, 0, BF_UNKNOWN, rateOnly, true);
+  assert(std::strcmp(rateFallback.top, "48") == 0 &&
+         std::strcmp(rateFallback.bottom, "kHz") == 0);
+  formatDisplayAudioInfo(details, sizeof(details), view, 0, BF_UNKNOWN,
+                         rateOnly, true);
+  assert(std::strcmp(details, "48 kHz") == 0);
+  assert(std::strcmp(dlna.top, "918") == 0 &&
+         std::strcmp(dlna.bottom, "FLAC") == 0);
+  view.kind = DisplaySourceKind::HomeAssistant;
+  DisplayAudioInfo ha = selectDisplayAudioInfo(view, 0, BF_UNKNOWN,
+                                               dlnaPcm, true);
+  assert(std::strcmp(ha.top, "918") == 0 &&
+         std::strcmp(ha.bottom, "FLAC") == 0);
+  formatDisplayAudioInfo(details, sizeof(details), view, 0, BF_UNKNOWN,
+                         dlnaPcm, true);
+  assert(std::strcmp(details, "FLAC 918") == 0);
+  view.kind = DisplaySourceKind::Local;
+  DisplayAudioInfo sd = selectDisplayAudioInfo(view, 0, BF_UNKNOWN,
+                                               dlnaPcm, true);
+  assert(std::strcmp(sd.top, "918") == 0 &&
+         std::strcmp(sd.bottom, "FLAC") == 0);
+  formatDisplayAudioInfo(details, sizeof(details), view, 0, BF_UNKNOWN,
+                         dlnaPcm, true);
+  assert(std::strcmp(details, "FLAC 918") == 0);
+  view.kind = DisplaySourceKind::Dlna;
 
   view.playback = DisplayPlaybackState::Stopped;
   dlna = selectDisplayAudioInfo(view, 0, BF_UNKNOWN, dlnaPcm, false);
@@ -155,6 +189,9 @@ int main() {
   assert(dlna.streamState == DisplayAudioInfo::ValueState::Stale);
   formatDisplayAudioDetails(details, sizeof(details), dlna);
   assert(details[0] == '\0');
+  formatDisplayAudioInfo(details, sizeof(details), view, 0, BF_UNKNOWN,
+                         dlnaPcm, false);
+  assert(details[0] == '\0');
 
   dlna = selectDisplayAudioInfo(view, 0, BF_UNKNOWN, AudioPcmTelemetry{},
                                 false);
@@ -162,12 +199,4 @@ int main() {
   assert(dlna.codecState == DisplayAudioInfo::ValueState::Unavailable);
   assert(dlna.bitrateState == DisplayAudioInfo::ValueState::Unavailable);
   assert(dlna.sampleRateState == DisplayAudioInfo::ValueState::Unavailable);
-
-  view.kind = DisplaySourceKind::Aux;
-  DisplayAudioInfo aux = selectDisplayAudioInfo(
-      view, 320, BF_MP3, dlnaPcm, true);
-  assert(aux.codecState == DisplayAudioInfo::ValueState::Unavailable);
-  assert(aux.bitrateState == DisplayAudioInfo::ValueState::Unavailable);
-  assert(aux.sampleRateState == DisplayAudioInfo::ValueState::Unavailable);
-  assert(aux.streamState == DisplayAudioInfo::ValueState::Unavailable);
 }

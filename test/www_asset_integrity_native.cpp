@@ -1,3 +1,5 @@
+#include "../src/core/wifi_config_atomic.h"
+#include "../src/core/m0_storage_diagnostics.h"
 #include "../src/core/www_asset_integrity.h"
 #include "../src/core/www_readiness.h"
 
@@ -15,6 +17,7 @@
 
 namespace {
 using Bytes = std::vector<uint8_t>;
+static size_t readStop = SIZE_MAX;
 
 Bytes readFile(const std::string& path) {
   std::ifstream input(path, std::ios::binary);
@@ -54,7 +57,8 @@ class MemoryFile : public voxone::www_integrity::AssetFile {
             std::size_t& bytesRead) override {
     bytesRead = 0;
     if (!bytes_ || path_ == failPath_) return false;
-    const std::size_t left = bytes_->size() - position_;
+    if (position_ >= readStop) return false;
+    const std::size_t left = std::min(bytes_->size() - position_, readStop - position_);
     const std::size_t count = left < capacity ? left : capacity;
     if (!count) return true;
     std::copy(bytes_->begin() + position_, bytes_->begin() + position_ + count,
@@ -127,6 +131,55 @@ int main() {
   assert(ready.filesChecked == voxone::kCurrentWwwAssetCount);
   assert(ready.bytesChecked > 0);
   assert(elapsed < 5000);
+
+#if defined(VOXONE_M0_STORAGE_DIAGNOSTICS) && VOXONE_M0_STORAGE_DIAGNOSTICS
+  using voxone::storage_diag::snapshot;
+  assert(snapshot().headerBytes == 64);
+  assert(snapshot().manifestSize == files.at(voxone::kWwwAssetManifestPath).size());
+  assert(snapshot().headerChecks == 0);
+  assert(std::string(snapshot().manifestStage) == "ready");
+  // Each header predicate is exercised using the production verifier.
+  for (const auto& field : std::vector<std::pair<size_t, unsigned>>{
+      {0,0}, {4,1}, {6,2}, {16,3}, {18,4}, {60,5}, {14,6}, {10,7}, {20,8}}) {
+    auto broken = files;
+    auto& bytes = broken[voxone::kWwwAssetManifestPath];
+    bytes[field.first] ^= 0x40;
+    assert(verify(broken).status == Status::ManifestInvalid);
+    assert(snapshot().headerChecks & (1U << field.second));
+    assert(std::string(snapshot().manifestStage) == "header-decode-or-file-size");
+  }
+  auto truncated = files;
+  truncated[voxone::kWwwAssetManifestPath].resize(12);
+  assert(verify(truncated).status == Status::ManifestInvalid);
+  assert(snapshot().headerBytes == 0 && snapshot().manifestSize == 12);
+  assert(std::string(snapshot().manifestStage) == "header-read");
+  assert(verify(files, true, voxone::kWwwAssetManifestPath).status == Status::ReadError);
+  assert(snapshot().headerBytes == 0 && snapshot().headerChecks == 0);
+  readStop = 11;
+  assert(verify(files).status == Status::ReadError);
+  assert(snapshot().headerBytes == 11);
+  readStop = SIZE_MAX;
+  auto badPath = files;
+  badPath[voxone::kWwwAssetManifestPath][65] ^= 1;
+  assert(verify(badPath).status == Status::ManifestInvalid);
+  assert(std::string(snapshot().manifestStage) == "record-path");
+  auto badRecords = files;
+  badRecords[voxone::kWwwAssetManifestPath][64+68] ^= 1;
+  assert(verify(badRecords).status == Status::ManifestInvalid);
+  assert(std::string(snapshot().manifestStage) == "records-crc");
+  auto badSet = files;
+  auto& setBytes = badSet[voxone::kWwwAssetManifestPath];
+  setBytes[24] ^= 1;
+  uint32_t crc = voxone::wifi_config_atomic::recordCrc32(setBytes.data(), 60);
+  for (unsigned i=0;i<4;++i) setBytes[60+i] = static_cast<uint8_t>(crc >> (i*8));
+  assert(verify(badSet).status == Status::ManifestInvalid);
+  assert(std::string(snapshot().manifestStage) == "asset-set-hash-compare");
+  auto wrongLength = files;
+  wrongLength[voxone::kWwwAssetManifestPath].pop_back();
+  assert(verify(wrongLength).status == Status::ManifestInvalid);
+  assert(snapshot().headerChecks == 0);
+  assert(snapshot().manifestSize + 1 == snapshot().declaredSize);
+#endif
 
   auto missing = files;
   missing.erase(voxone::kCurrentWwwAssetPaths[2]);

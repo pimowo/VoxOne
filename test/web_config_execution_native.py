@@ -51,7 +51,7 @@ static bool sessionValid=true;
 static uint32_t generation=1;
 static std::vector<std::string> writes, replies, commands;
 static std::string currentCommand;
-static unsigned nextCount=0, prevCount=0;
+static unsigned nextCount=0, prevCount=0, pauseCount=0;
 static bool transportAccepted=true;
 static bool commit() {
   assert(!callback); // A regression that persists from onWsMessage aborts here.
@@ -127,7 +127,11 @@ static bool securityWebSocketText(uint32_t,const char* p){
 static void scheduleOverloadRejection(uint32_t){replies.push_back("overload");}
 struct AwsFrameInfo { bool final=true; size_t index=0,len=0; int opcode=WS_TEXT; };
 enum { VOLUME, BALANCE, EQUALIZER, GETSCREEN, GETSYSTEM, GETINDEX, NRSSI, WEBSTATUS,
-       RESETIDLE, CLEAR, PLAYER, SHOWVUMETER, DRAWVOL, PR_PLAY, PR_STOP };
+       RESETIDLE, CLEAR, PLAYER, MENU, SHOWVUMETER, DRAWVOL, PR_PLAY, PR_STOP };
+static int currentUiMode = PLAYER;
+static int armedMenuTimeout = -1;
+struct UiStateStub { int mode() const { return currentUiMode; } } uiState;
+static void armUiReturnTimeout(uint32_t seconds) { armedMenuTimeout = seconds; }
 enum { STARTUP_LAST=0, STARTUP_FIXED=1 };
 struct NetServer {
   char _wscmd[32]={},_wsval[128]={};
@@ -144,10 +148,13 @@ struct {void putRequest(int){} void flip(){} } display;
 static UiTimeoutSettings timeoutSettings;
 const UiTimeoutSettings& uiTimeoutConfig(){return timeoutSettings;}
 bool uiTimeoutSave(const UiTimeoutSettings& s){if(!commit())return false;timeoutSettings=s;return true;}
-enum class SourceId { HomeAssistant };
-static bool parseSourceId(const char*,SourceId&){return true;}
 static bool sourceManagerSourceAvailable(SourceId){return true;}
 static bool sourceManagerRequestSource(SourceId){return true;}
+static SourceId sourceManagerActiveSource(){return SourceId::Web;}
+namespace voxone { namespace folder_playback {
+enum class Command { Play };
+static bool command(SourceId,Command){return transportAccepted;}
+} }
 enum class WebTransportAction { RadioPrevious,RadioToggle,RadioNext };
 static WebTransportAction webTransportAction(bool,const char* s){return !strcmp(s,"prev")?WebTransportAction::RadioPrevious:WebTransportAction::RadioNext;}
 namespace voxone { namespace source_media {
@@ -159,6 +166,7 @@ struct Player {
   bool sendCommand(Request){return transportAccepted;}
   bool prev(){++prevCount;return transportAccepted;} bool next(){++nextCount;return transportAccepted;} bool toggle(){return transportAccepted;}
   bool requestSourceMedia(int){return transportAccepted;}
+  bool pauseSourceMedia(){++pauseCount;return transportAccepted;}
   void setUserVol(uint8_t){assert(!callback);}
   void setMuted(bool){assert(!callback);}
   void requestMaximumVolume(uint8_t){}
@@ -177,6 +185,7 @@ struct Config {
     bool lineOutEnabled=false,vumeter=false;
     uint8_t lineOutVolume=100,maximumVolume=100,reservedWeather[79]={};
   } store;
+  SourceId configuredStartup=SourceId::Web;
   struct Storage {
     bool dirty_=false;
     template<class T> void update(T& f,T v,bool force=false){dirty_|=force||f!=v;f=v;}
@@ -200,6 +209,7 @@ struct Config {
   bool setPowerMode(PowerMode);
   bool setBalance(int8_t);
   bool setStartupMode(uint8_t);
+  bool setStartupSource(SourceId source){configuredStartup=source;return commit();}
   bool setStartupFixedVolume(uint8_t);
   bool setEncoderUiReversed(bool){return commit();}
   bool setMaximumVolume(uint8_t){return commit();}
@@ -216,7 +226,17 @@ MIDDLE = r'''
 } config;
 CommandHandler cmd;
 // GET metadata only. No actuator API is exposed to this harness.
-struct PowerManager {bool standby(){return false;}} powerManager;
+struct PowerManager {
+  enum class BtStandbyOutcome { NotRequired };
+  bool asleep=false;
+  bool pendingWake=false;
+  bool standby(){return asleep;}
+  BtStandbyOutcome btStandbyOutcome() const { return BtStandbyOutcome::NotRequired; }
+  static const char* btStandbyOutcomeName(BtStandbyOutcome) { return "not_required"; }
+  bool requestWake(){if(!asleep)return false;pendingWake=true;return true;}
+  void serviceWake(){if(pendingWake){asleep=false;pendingWake=false;}}
+  bool controlCommandsAllowed() const {return !asleep;}
+} powerManager;
 // Execute the unmodified production NVS adapter with failure injection at
 // open/set/commit. This models the NVS API, not physical flash/power failure.
 using esp_err_t=int;
@@ -292,8 +312,10 @@ static void reset(){
   writes.clear();replies.clear();config=Config{};mutationHeld=false;
   securityBusy=false;sessionValid=true;generation=1;client=AsyncWebSocketClient{};
   storageOk=true;updateLocked=false;
+  powerManager=PowerManager{};
   restConfigOperations=decltype(restConfigOperations){};testNow=100;
   nvsFailure=0;nvsAttempts=0;nvsStored.clear();nvsStaged.clear();
+  pauseCount=0;transportAccepted=true;
   voxone::hardware::loadRuntimeHardwareConfig();
 }
 static void step(const char* name){currentCommand=name;netserver.serviceScrollSettings();}
@@ -304,17 +326,35 @@ static bool replyHas(const char* s){
 int main(){
   Queue tone{sizeof(QueuedToneCommand),4,{}},scroll{sizeof(QueuedScrollSettingsCommand),4,{}};
   toneCommandQueue=&tone;scrollSettingsCommandQueue=&scroll;
+  // Production WebSocket callback must pass PAUSE through its immediate
+  // dispatcher to CommandHandler; an allowlist entry alone is insufficient.
+  reset();send("pause=1");assert(pauseCount==1 && !replyHas("command_rejected"));
+  reset();transportAccepted=false;send("pause=1");
+  assert(pauseCount==1 && replyHas("command_rejected"));
   // Every ordinary setting goes through the actual callback and dispatcher.
   const char* settings[]={"balance=-4","startupmode=1","startupfixedvolume=42",
+    "startupsource=ha",
     "dim=60","encoderuireversed=1","stationlisttimeout=20","bttransporttimeout=30",
+    "menutimeout=25",
     "flipscreen=1","timeint=60","timeintrtc=24","hadiscovery=1",
-    "lineoutenabled=1","lineoutvolume=50","vumeter=1","maximumvolume=80"};
+    "lineoutenabled=1","vumeter=1","maximumvolume=80"};
   for(const char* s:settings){reset();send(s);assert(writes.empty());step(s);
     assert(writes.size()==1);assert(replyHas("\"saved\""));}
+  reset();send("startupsource=invalid");
+  assert(writes.empty() && tone.entries.empty());
+  reset();powerManager.asleep=true;send("wake=");
+  assert(powerManager.asleep && powerManager.pendingWake && writes.empty());
+  powerManager.serviceWake();
+  assert(!powerManager.asleep);
+  reset();currentUiMode=MENU;send("menutimeout=0");step("menutimeout=0");
+  assert(armedMenuTimeout==0 && timeoutSettings.menuSeconds==0);
+  currentUiMode=PLAYER;
   reset();send("vol100=42");send("mute=1");step("vol100");step("mute");
   assert(writes.empty());assert(replyHas("\"applied\""));
-  reset();assert(config.setLineOutEnabled(true));assert(config.setLineOutVolume(42));
+  reset();assert(config.setLineOutEnabled(true));assert(!config.setLineOutVolume(42));
   assert(config.setVuMeter(true));assert(writes.empty());assert(config._pendingConfigSave.value);
+  reset();send("lineoutvolume=42");step("lineoutvolume");
+  assert(writes.empty() && !replyHas("\"saved\""));
   reset();send("bass=3");send("balance=4");send("tone=-2,1,2");send("treble=5");
   assert(writes.empty());
   step("bass");step("balance");step("tone");step("treble");
@@ -327,8 +367,8 @@ int main(){
   assert(tone.entries.empty());mutationHeld=false;
   // NVS error follows actual Config::saveValue / setter return paths.
   for(const char* s:{"bass=2","balance=3","startupmode=1","startupfixedvolume=3",
-                     "stationlisttimeout=12","flipscreen=1","timeint=30",
-                     "lineoutenabled=1","lineoutvolume=42","vumeter=1"}){
+                     "stationlisttimeout=12","menutimeout=30","flipscreen=1","timeint=30",
+                     "lineoutenabled=1","vumeter=1"}){
     reset();storageOk=false;send(s);step(s);
     assert(replyHas("storage_failed"));assert(!replyHas("\"saved\""));
     assert(!replyHas("snapshot"));
@@ -428,8 +468,10 @@ int main(){
   step("bass");step("rest");step("scroll");step("balance");
   assert((writes==std::vector<std::string>{"bass","rest","scroll","balance"}));
   // Production power POST -> shared FIFO -> actual Config setter, never NVS in callback.
-  for(const char* mode:{"soft_standby","hard_power","mute_only"}) {
-    reset();post.parameter.data=mode;
+  // A legacy stored HARD_POWER byte (pre-normalization record) lets a
+  // SOFT_STANDBY save be observable; L0 has no power-module output.
+  for(const char* mode:{"soft_standby"}) {
+    reset();config.store.powerMode=MODE_HARD_POWER;post.parameter.data=mode;
     callback=true;handlePowerSettingsSave(&post);callback=false;
     assert(post.status==202 && writes.empty());
     get.parameter.data=restConfigOperations.find(1)->id;
@@ -439,11 +481,29 @@ int main(){
     assert(std::string(voxone::power_mode::apiName(config.store.powerMode))==mode);
     callback=true;handlePowerSettingsRead(&get);callback=false;
     assert(get.status==200 && get.body==std::string("{\"mode\":\"")+mode+
-      "\",\"standby\":false,\"buttonPin\":42,\"relayAvailable\":false}");
+      "\",\"availableModes\":[\"soft_standby\"],\"standby\":false,\"buttonPin\":42,"
+      "\"relayAvailable\":false,\"btDisconnect\":\"not_required\"}");
   }
-  reset();post.parameter.data="hard_power";storageOk=false;
+  // Modes without an implemented control path are rejected before the queue.
+  for(const char* mode:{"hard_power","mute_only"}) {
+    reset();post.parameter.data=mode;
+    callback=true;handlePowerSettingsSave(&post);callback=false;
+    assert(post.status==400 && post.body==R"({"error":"unavailable_mode"})");
+    assert(!restConfigOperations.find(1) && writes.empty());
+    assert(config.store.powerMode==MODE_SOFT_STANDBY);
+  }
+  reset();
+  assert(!config.setPowerMode(MODE_HARD_POWER) && !config.setPowerMode(MODE_MUTE_ONLY));
+  assert(!config.setPowerMode(static_cast<PowerMode>(99)));
+  assert(config.store.powerMode==MODE_SOFT_STANDBY && writes.empty() && !config._storage.dirty());
+  // A tampered queued value is re-validated by the real setter.
+  reset();post.parameter.data="soft_standby";handlePowerSettingsSave(&post);
+  std::strcpy(restConfigOperations.find(1)->value,"hard_power");step("power-unavailable-execution");
+  assert(writes.empty() && restConfigOperations.find(1)->status==voxone::rest_config::Status::Failed);
+  assert(config.store.powerMode==MODE_SOFT_STANDBY);
+  reset();config.store.powerMode=MODE_HARD_POWER;post.parameter.data="soft_standby";storageOk=false;
   handlePowerSettingsSave(&post);step("power-fail");
-  assert(config.store.powerMode==MODE_HARD_POWER && writes.size()==1);
+  assert(config.store.powerMode==MODE_SOFT_STANDBY && writes.size()==1);
   get.parameter.data=restConfigOperations.find(1)->id;handleConfigOperationRead(&get);
   assert(get.body.find("applied_but_not_persisted")!=std::string::npos);
   handlePowerSettingsSave(&post);step("power-fail-again");assert(writes.size()==2);
@@ -456,7 +516,9 @@ int main(){
   handlePowerSettingsSave(&post);assert(post.status==503);
   reset();post.has=false;handlePowerSettingsSave(&post);assert(post.status==400);post.has=true;
   reset();post.parameter.data="invalid";handlePowerSettingsSave(&post);assert(post.status==400 && writes.empty());
-  reset();post.parameter.data="mute_only";post.allowed=false;
+  // Value validation (invalid/unavailable) precedes owner capture, as before;
+  // the 403 path is exercised with an available mode.
+  reset();post.parameter.data="soft_standby";post.allowed=false;
   handlePowerSettingsSave(&post);assert(post.status==403 && tone.entries.empty());post.allowed=true;
   reset();sessionValid=false;handlePowerSettingsSave(&post);assert(post.status==401 && tone.entries.empty());
   reset();handlePowerSettingsSave(&post);sessionValid=false;step("power-expired");
@@ -466,14 +528,16 @@ int main(){
   get.parameter.data=restConfigOperations.find(1)->id;handleConfigOperationRead(&get);assert(get.status==404);
   reset();handlePowerSettingsSave(&post);testNow+=30000;step("power-timeout");
   assert(writes.empty() && restConfigOperations.find(1)->status==voxone::rest_config::Status::Cancelled);
-  reset();{AsyncWebServerRequest disconnected;disconnected.parameter.data="hard_power";
+  reset();config.store.powerMode=MODE_HARD_POWER;
+  {AsyncWebServerRequest disconnected;disconnected.parameter.data="soft_standby";
     handlePowerSettingsSave(&disconnected);assert(disconnected.status==202);}
   step("power-detached");assert(writes.size()==1);
   reset();handlePowerSettingsSave(&post);
   std::strcpy(restConfigOperations.find(1)->value,"invalid");step("power-invalid-execution");
   assert(writes.empty() && restConfigOperations.find(1)->status==voxone::rest_config::Status::Failed);
-  reset();send("bass=1");post.parameter.data="Mixed";handleHaSettingsSave(&post);
-  post.parameter.data="hard_power";handlePowerSettingsSave(&post);
+  reset();config.store.powerMode=MODE_HARD_POWER;
+  send("bass=1");post.parameter.data="Mixed";handleHaSettingsSave(&post);
+  post.parameter.data="soft_standby";handlePowerSettingsSave(&post);
   post.parameter.data="yamaha";handleDisplayThemeSave(&post);
   step("tone");step("ha");step("power");step("theme");
   assert((writes==std::vector<std::string>{"tone","ha","power","theme"}));
@@ -544,12 +608,24 @@ int main(){
   reset();handleHardwareConfigSave(&hw);
   restConfigOperations.find(1)->hardware.audio=static_cast<RuntimeAudioOutput>(255);
   step("hw-invalid-execution");assert(nvsAttempts==0 && restConfigOperations.find(1)->status==Status::Failed);
-  reset();send("bass=1");handleHardwareConfigSave(&hw);
-  post.parameter.data="hard_power";handlePowerSettingsSave(&post);
+  reset();config.store.powerMode=MODE_HARD_POWER;send("bass=1");handleHardwareConfigSave(&hw);
+  post.parameter.data="soft_standby";handlePowerSettingsSave(&post);
   hw.hardwareAudio.data="pcm5102a";handleHardwareConfigSave(&hw);
   step("tone");step("hardware-1");step("power");step("hardware-2");
   assert((writes==std::vector<std::string>{"tone","hardware-1","power","hardware-2"}));
   assert(runtimeHardwareConfig().audio==RuntimeAudioOutput::Pcm5102a);
+  powerManager.asleep=true;
+  assert(!cmd.exec("startupsource", "ha", 1, true));
+  assert(!cmd.exec("source", "ha", 1, false));
+  assert(!cmd.exec("ha_play", "http://ha.local/a.mp3", 1, false));
+  assert(cmd.exec("wake", "", 1, false));
+  assert(powerManager.asleep && powerManager.pendingWake);
+  powerManager.serviceWake();
+  assert(!powerManager.asleep);
+  assert(cmd.exec("startupsource", "dlna", 1, true));
+  assert(config.configuredStartup==SourceId::Dlna);
+  cmd.exec("startupsource", "invalid", 1, true);
+  assert(config.configuredStartup==SourceId::Dlna);
   std::cout<<"PASS production WS/REST handlers (HA/theme/power/hardware), FIFO, consumer and setters; fake RTOS/HTTP/NVS\n"
            <<"Result store bytes="<<sizeof(restConfigOperations)<<" queue item bytes="<<sizeof(QueuedToneCommand)<<"\n";
 }
@@ -567,7 +643,9 @@ def main():
     handler = (ROOT / "src/core/commandhandler.cpp").read_text()
     source = PREFIX + "template<typename T>\n" + extract_function(config_h, "bool saveValue(T *field") + MIDDLE
     hardware_nvs = (ROOT / "src/hardware/runtime_hardware_config_nvs.cpp").read_text()
-    source += hardware_nvs.replace('#include "runtime_hardware_config.h"', '').replace('#include <nvs.h>', '')
+    source += hardware_nvs.replace('#include "runtime_hardware_config.h"', '').replace('#include <nvs.h>', '').replace(
+        '#include "../core/m0_storage_diagnostics.h"',
+        '#include "src/core/m0_storage_diagnostics.h"')
     for name in ("bool Config::setPowerMode", "bool Config::setHaName", "bool Config::setTftTheme", "bool Config::setTone", "bool Config::setBalance", "bool Config::setStartupMode", "bool Config::setStartupFixedVolume",
                  "bool Config::setLineOutEnabled", "bool Config::setLineOutVolume", "bool Config::setVuMeter"):
         source += extract_function(config, name) + "\n"

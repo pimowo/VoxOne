@@ -3,7 +3,31 @@
 #if VOXONE_HAS_BT && VOXONE_PIN_MAP_COMPLETE && VOXONE_BT_I2S_RX_ENABLED
 
 #include <driver/i2s.h>
+#include <esp_err.h>
+#include <esp_heap_caps.h>
+#include <esp_private/gdma.h>
 #include <freertos/task.h>
+
+namespace {
+// IDF 4.4.7 i2s_dma_intr_init() discards the return from GDMA callback
+// registration. Capture it for the task installing I2S1 so ESP_OK from
+// i2s_driver_install() cannot turn a missing RX interrupt into READY audio.
+std::atomic<TaskHandle_t> btRxInstallOwner{nullptr};
+std::atomic<int> btRxCallbackError{ESP_OK};
+}
+extern "C" esp_err_t __real_gdma_register_rx_event_callbacks(
+    gdma_channel_handle_t, gdma_rx_event_callbacks_t*, void*);
+extern "C" esp_err_t __wrap_gdma_register_rx_event_callbacks(
+    gdma_channel_handle_t channel, gdma_rx_event_callbacks_t* callbacks,
+    void* userData) {
+  const esp_err_t result =
+      __real_gdma_register_rx_event_callbacks(channel, callbacks, userData);
+  if (result != ESP_OK &&
+      btRxInstallOwner.load(std::memory_order_acquire) ==
+          xTaskGetCurrentTaskHandle())
+    btRxCallbackError.store(result, std::memory_order_release);
+  return result;
+}
 
 #include "bt_manager.h"
 #include "bt_audio_route_state.h"
@@ -11,6 +35,7 @@
 #include "player.h"
 #include "serialcli.h"
 #include "system_operation_state.h"
+#include "audio_visual_core.h"
 #include "../hardware/hardware_descriptor.h"
 
 namespace {
@@ -24,6 +49,17 @@ constexpr uint32_t kTaskStopWaitMs = 100;
 constexpr uint32_t kTaskStackBytes = 4096;
 constexpr UBaseType_t kTaskPriority = 2;
 constexpr BaseType_t kTaskCore = 1;
+
+void reportRxMemory(const char* stage) {
+  serialCli.printf(
+      "##[BT-AUDIO]# I2S1 %s core=%d internal=%u dma=%u dmaLargest=%u psram=%u stackHwm=%u\n",
+      stage, xPortGetCoreID(),
+      static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
+      static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA)),
+      static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA)),
+      static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)),
+      static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)));
+}
 }  // namespace
 
 BtAudioInput btAudioInput;
@@ -64,7 +100,7 @@ bool BtAudioInput::acquirePlayerOutput() {
 }
 
 void BtAudioInput::route(bool bluetoothSelected, bool physicalStreamStarted,
-                         uint32_t radioRate) {
+                         uint32_t radioRate, bool localMediaActive) {
   if (systemUpdateAudioBlocked()) {
     routeEnabled_.store(false);
     radioReady_.store(false);
@@ -78,8 +114,9 @@ void BtAudioInput::route(bool bluetoothSelected, bool physicalStreamStarted,
   }
   const BtAudioRouteTarget target = btAudioRouteTarget(
       bluetoothSelected, physicalStreamStarted,
-      active_ && taskRunning_.load() &&
-          !stopRequested_.load(), sampleRate_, radioRate);
+      active_ && driverInstalled_.load() && taskRunning_.load() &&
+          !stopRequested_.load(), sampleRate_, radioRate,
+          localMediaActive);
   const uint32_t targetRate = target.outputRate;
   const bool desiredBt = target.btOutput;
   if (bluetoothSelected == bluetoothSelected_ &&
@@ -123,8 +160,9 @@ void BtAudioInput::route(bool bluetoothSelected, bool physicalStreamStarted,
   }
 }
 
-bool BtAudioInput::start(uint32_t rate, uint32_t nowMs) {
-  if (!taskStopped_) return false;
+bool BtAudioInput::installRx() {
+  const uint32_t rate = sampleRate_.load();
+  reportRxMemory("preinstall");
   i2s_config_t config{};
   config.mode = static_cast<i2s_mode_t>(I2S_MODE_SLAVE | I2S_MODE_RX);
   config.sample_rate = rate;
@@ -136,9 +174,31 @@ bool BtAudioInput::start(uint32_t rate, uint32_t nowMs) {
   config.dma_buf_len = 256;
   config.use_apll = false;
 
+  btRxCallbackError.store(ESP_OK, std::memory_order_relaxed);
+  btRxInstallOwner.store(xTaskGetCurrentTaskHandle(),
+                         std::memory_order_release);
   esp_err_t error = i2s_driver_install(kBtI2sPort, &config, 0, nullptr);
-  if (error != ESP_OK) {
-    serialCli.printf("##[BT-AUDIO]# I2S1 install failed err=%d\n", error);
+  btRxInstallOwner.store(nullptr, std::memory_order_release);
+  const auto callbackError =
+      static_cast<esp_err_t>(btRxCallbackError.exchange(ESP_OK));
+  serialCli.printf("##[BT-AUDIO]# I2S1 install result core=%d driver=%s(%d) gdma=%s(%d)\n",
+                   xPortGetCoreID(), esp_err_to_name(error), error,
+                   esp_err_to_name(callbackError), callbackError);
+  reportRxMemory("postinstall");
+  if (error != ESP_OK || callbackError != ESP_OK) {
+    // IDF 4.4.7 may report ESP_OK after callback registration failed.
+    if (error == ESP_OK) {
+      const esp_err_t cleanup = i2s_driver_uninstall(kBtI2sPort);
+      if (cleanup != ESP_OK) {
+        driverInstalled_.store(true);
+        serialCli.printf("##[BT-AUDIO]# I2S1 failed-start cleanup err=%s(%d)\n",
+                         esp_err_to_name(cleanup), cleanup);
+      }
+    }
+    readError_.store(callbackError != ESP_OK ? callbackError : error);
+    serialCli.printf("##[BT-AUDIO]# I2S1 install failed driver=%s(%d) gdma=%s(%d)\n",
+                     esp_err_to_name(error), error,
+                     esp_err_to_name(callbackError), callbackError);
     return false;
   }
 
@@ -151,14 +211,32 @@ bool BtAudioInput::start(uint32_t rate, uint32_t nowMs) {
   pins.data_in_num = btPins.din;
   error = i2s_set_pin(kBtI2sPort, &pins);
   if (error != ESP_OK) {
-    i2s_driver_uninstall(kBtI2sPort);
-    serialCli.printf("##[BT-AUDIO]# I2S1 pins failed err=%d\n", error);
+    const esp_err_t cleanup = i2s_driver_uninstall(kBtI2sPort);
+    if (cleanup != ESP_OK) {
+      driverInstalled_.store(true);
+      serialCli.printf("##[BT-AUDIO]# I2S1 failed-start cleanup err=%s(%d)\n",
+                       esp_err_to_name(cleanup), cleanup);
+    }
+    readError_.store(error);
+    serialCli.printf("##[BT-AUDIO]# I2S1 pins failed err=%s(%d)\n",
+                     esp_err_to_name(error), error);
     return false;
   }
+
+  driverInstalled_.store(true);
+  serialCli.printf("##[BT-AUDIO]# I2S1 RX started core=%d rate=%lu BCLK=%d WS=%d DATA=%d\n",
+                   xPortGetCoreID(), static_cast<unsigned long>(rate),
+                   btPins.bclk, btPins.ws, btPins.din);
+  return true;
+}
+
+bool BtAudioInput::start(uint32_t rate, uint32_t nowMs) {
+  if (!taskStopped_) return false;
 
   stopRequested_.store(false);
   clearPhysicalStream();
   readError_.store(0);
+  driverInstalled_.store(false);
   sampleRate_ = rate;
   lastReportMs_ = nowMs;
   lastReportBytes_ = 0;
@@ -171,17 +249,12 @@ bool BtAudioInput::start(uint32_t rate, uint32_t nowMs) {
   if (xTaskCreatePinnedToCore(readTask, "BtI2SRx", kTaskStackBytes, this,
                               kTaskPriority, nullptr, kTaskCore) != pdPASS) {
     taskRunning_.store(false);
-    i2s_stop(kBtI2sPort);
-    i2s_driver_uninstall(kBtI2sPort);
     serialCli.printf("##[BT-AUDIO]# I2S1 RX task creation failed\n");
     return false;
   }
   taskExitPending_ = true;
 
   active_ = true;
-  serialCli.printf("##[BT-AUDIO]# I2S1 RX started rate=%lu BCLK=%d WS=%d DATA=%d\n",
-                   static_cast<unsigned long>(rate), btPins.bclk,
-                   btPins.ws, btPins.din);
   return true;
 }
 
@@ -198,19 +271,24 @@ bool BtAudioInput::stop() {
     taskExitPending_ = false;
   }
   if (taskRunning_.load()) return false;
-  i2s_stop(kBtI2sPort);
-  const esp_err_t error = i2s_driver_uninstall(kBtI2sPort);
-  if (error != ESP_OK) {
-    if (!cleanupErrorReported_)
-      serialCli.printf("##[BT-AUDIO]# I2S1 cleanup failed err=%d\n", error);
-    cleanupErrorReported_ = true;
-    return false;
+  const bool hadDriver = driverInstalled_.load();
+  if (hadDriver) {
+    i2s_stop(kBtI2sPort);
+    const esp_err_t error = i2s_driver_uninstall(kBtI2sPort);
+    if (error != ESP_OK) {
+      if (!cleanupErrorReported_)
+        serialCli.printf("##[BT-AUDIO]# I2S1 cleanup failed err=%d\n", error);
+      cleanupErrorReported_ = true;
+      return false;
+    }
+    driverInstalled_.store(false);
   }
   cleanupErrorReported_ = false;
   active_ = false;
   sampleRate_ = 0;
   clearPhysicalStream();
-  serialCli.printf("##[BT-AUDIO]# I2S1 RX stopped\n");
+  serialCli.printf("##[BT-AUDIO]# I2S1 %s stopped\n",
+                   hadDriver ? "RX" : "RX task");
   return true;
 }
 
@@ -219,6 +297,12 @@ void BtAudioInput::readTask(void* context) {
 }
 
 void BtAudioInput::readContinuously() {
+  if (!installRx()) {
+    taskRunning_.store(false);
+    xSemaphoreGive(taskStopped_);
+    vTaskDelete(nullptr);
+    return;
+  }
   int16_t pcm[256];
   while (!stopRequested_.load()) {
     size_t bytesRead = 0;
@@ -245,6 +329,9 @@ void BtAudioInput::readContinuously() {
       if (magnitude > blockPeak) blockPeak = magnitude;
     }
     const uint32_t dataMs = millis();
+    voxone::audio_visual::tap(voxone::audio_visual::Stream::Bluetooth)
+        .pushInterleaved(pcm, bytesRead / (2 * sizeof(int16_t)), dataMs,
+                         sampleRate_.load(std::memory_order_relaxed));
     lastPcmMs_.store(dataMs, std::memory_order_relaxed);
     pcmSeen_.store(true, std::memory_order_release);
     portENTER_CRITICAL(&statsMux_);
@@ -321,11 +408,12 @@ void BtAudioInput::recordRetryFailure(uint32_t nowMs) {
 }
 
 void BtAudioInput::loop(const BtLinkState& link, bool bluetoothSelected,
-                        uint32_t radioRate, uint32_t nowMs) {
+                        uint32_t radioRate, uint32_t nowMs,
+                        bool localMediaActive) {
   const uint32_t desiredRate = btAudioDesiredRate(link);
   const bool streamStarted = desiredRate != 0 && physicalStreamStarted(nowMs);
   if (desiredRate == 0) {
-    route(bluetoothSelected, false, radioRate);
+    route(bluetoothSelected, false, radioRate, localMediaActive);
     stop();
     retryState_.reset();
     retryLimitReported_ = false;
@@ -333,11 +421,11 @@ void BtAudioInput::loop(const BtLinkState& link, bool bluetoothSelected,
     return;
   }
   if (active_ && stopRequested_.load() && !stop()) {
-    route(bluetoothSelected, streamStarted, radioRate);
+    route(bluetoothSelected, streamStarted, radioRate, localMediaActive);
     return;
   }
   if (active_ && sampleRate_ != desiredRate) {
-    route(false, false, radioRate);
+    route(false, false, radioRate, localMediaActive);
     if (!stop()) return;
     retryState_.reset();
     retryLimitReported_ = false;
@@ -346,12 +434,13 @@ void BtAudioInput::loop(const BtLinkState& link, bool bluetoothSelected,
     const int error = readError_.load();
     if (!stop()) return;
     if (error != 0)
-      serialCli.printf("##[BT-AUDIO]# I2S1 read failed err=%d\n", error);
+      serialCli.printf("##[BT-AUDIO]# I2S1 worker failed err=%s(%d)\n",
+                       esp_err_to_name(static_cast<esp_err_t>(error)), error);
     recordRetryFailure(nowMs);
   }
   if (!active_) {
     if (!retryState_.canAttempt(nowMs)) {
-      route(bluetoothSelected, false, radioRate);
+      route(bluetoothSelected, false, radioRate, localMediaActive);
       return;
     }
     if (!start(desiredRate, nowMs)) {
@@ -366,7 +455,7 @@ void BtAudioInput::loop(const BtLinkState& link, bool bluetoothSelected,
     retryState_.reset();
     retryLimitReported_ = false;
   }
-  route(bluetoothSelected, physicalStarted, radioRate);
+  route(bluetoothSelected, physicalStarted, radioRate, localMediaActive);
 
   if (active_ && nowMs - lastReportMs_ >= kReportIntervalMs) {
     Stats snapshot;

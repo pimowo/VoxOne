@@ -1,5 +1,12 @@
 # VoxOne — kierunki rozwoju produktu
 
+Ten dokument jest katalogiem koncepcji. Stan implementacji i fizycznej
+kwalifikacji sprawdzaj w [ARCHITECTURE.md](ARCHITECTURE.md) i [TODO.md](TODO.md).
+Nie traktuj wymienienia funkcji poniżej jako informacji, że jej brak w kodzie.
+Planowane etapy wersji 1.2.0 oraz 1.3.0+ są powiązane z aktywnymi zadaniami
+w [TODO.md](TODO.md); ich bieżący stan fizyczny opisuje
+[HIL_STATUS.md](HIL_STATUS.md). Dawne checkpointy: [HISTORY.md](HISTORY.md).
+
 Ten dokument opisuje oficjalny zakres planowanych funkcji i koncepcji dla
 przyszłych wersji VoxOne. Nie jest listą bieżących zadań implementacyjnych; ich
 kanoniczną listą pozostaje [`TODO.md`](TODO.md).
@@ -9,14 +16,15 @@ kanoniczną listą pozostaje [`TODO.md`](TODO.md).
 - L1, M1, S1 i DIN1 — przyszłe rewizje obecnych profili sprzętowych.
 - VoxOne XL — koncepcja większego wariantu urządzenia.
 - W5500 Ethernet — dedykowany kontroler sieci przewodowej na SPI3 profilu L0.
-- PCM1808 — posiadany moduł wejścia analogowego AUX przez zewnętrzny
-  przetwornik ADC.
 - Karta microSD — źródło Local Files na magistrali SPI współdzielonej z
   wyświetlaczem, z osobnym pinem CS.
-- Wyjście do zewnętrznej końcówki mocy klasy D.
+- Wyjście do zewnętrznej końcówki mocy klasy D — planowana funkcja nowej
+  generacji (opcja AMP_ENABLE), dziś nieobsługiwana; bez wyboru konkretnego
+  układu.
 - A2DP Transmitter — tryb TX w module VoxOneBT; urządzenie działa w danym
   momencie tylko jako odbiornik RX albo nadajnik TX.
-- Odbiornik IR — lokalne sterowanie radiem pilotem podczerwieni.
+- Odbiornik IR — lokalne sterowanie radiem pilotem podczerwieni; planowana
+  opcja nowej generacji (Tak/Brak, domyślnie Brak), dziś nieobsługiwana na MAIN.
 
 ## Audio i DSP
 
@@ -33,9 +41,8 @@ kanoniczną listą pozostaje [`TODO.md`](TODO.md).
 ## Sieć i źródła
 
 - Docelowa matryca źródeł: WEB Radio, Bluetooth, Home Assistant `SOURCE_HA` z
-  metadanymi, DLNA, AUX i Local Files.
+  metadanymi, DLNA i Local Files.
 - DLNA z wykorzystaniem `minidlna`, nawigacją folderów i gestami enkodera.
-- AUX przez PCM1808.
 - Local Files z karty microSD.
 - Multiroom synchronizowany przez Snapcast z serwerem działającym na OMV.
 - Lokalna konfiguracja Wi-Fi za pomocą enkodera i ekranu urządzenia.

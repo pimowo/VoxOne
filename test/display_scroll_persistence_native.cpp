@@ -97,14 +97,14 @@ void expectRendererDefaults(const ScrollSettingsLoadResult& result,
 
   const ResolvedScrollParameters oled = resolveScrollParameters(
       ScrollRendererProfile::Oled128x64, result.settings, result.source);
-  const ResolvedScrollParameters st7789 = resolveScrollParameters(
-      ScrollRendererProfile::St7789_284x76, result.settings, result.source);
+  const ResolvedScrollParameters oled256 = resolveScrollParameters(
+      ScrollRendererProfile::Oled256x64, result.settings, result.source);
   const ResolvedScrollParameters st7796 = resolveScrollParameters(
       ScrollRendererProfile::St7796_480x320, result.settings, result.source);
   assert(oled.enabled && oled.pauseMs == 5000 &&
          oled.stepPixels == 2 && oled.intervalMs == 35);
-  assert(st7789.enabled && st7789.pauseMs == 5000 &&
-         st7789.stepPixels == 1 && st7789.intervalMs == 9);
+  assert(oled256.enabled && oled256.pauseMs == 5000 &&
+         oled256.stepPixels == 2 && oled256.intervalMs == 25);
   assert(st7796.enabled && st7796.pauseMs == 2500 &&
          st7796.stepPixels == 2 && st7796.intervalMs == 50);
 }

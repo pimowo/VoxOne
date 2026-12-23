@@ -9,7 +9,7 @@
 #endif
 
 #ifndef I2CFREQ_HZ
-  #define I2CFREQ_HZ   4000000UL
+  #define I2CFREQ_HZ   400000UL
 #endif
 
 TwoWire I2CSSD1306 = TwoWire(0);

@@ -21,30 +21,6 @@
   #define DSP_OLED
   #include "displaySSD1306.h"
 
-#elif DSP_MODEL==DSP_ST7789
-  #define TIME_SIZE           52
-  #define PSFBUFFER
-  #include "displayST7789.h"
-
-#elif DSP_MODEL==DSP_ST7789_76
-  #define TIME_SIZE           35
-  #define PSFBUFFER
-  #include "displayST7789.h"
-
-#elif DSP_MODEL==DSP_SH1106
-  #define TIME_SIZE           2
-  #define DSP_OLED
-  #include "displaySH1106.h"
-
-#elif DSP_MODEL==DSP_SSD1305 || DSP_MODEL==DSP_SSD1305I2C
-  #define TIME_SIZE           2
-  #define DSP_OLED
-  #include "displaySSD1305.h"
-
-#elif DSP_MODEL==DSP_CUSTOM
-  #define TIME_SIZE           0
-  #include "displayCustom.h"
-
 #elif DSP_MODEL==DSP_ST7796
   #define TIME_SIZE           70
   #define PSFBUFFER

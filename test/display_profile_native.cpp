@@ -35,9 +35,6 @@ int main() {
   static_assert(profileFor(DisplayKind::Ch1116g_128x64) ==
                     ProfileId::Oled128x64,
                 "CH1116G uses the shared OLED 128x64 layout");
-  static_assert(profileFor(DisplayKind::St7789_284x76) ==
-                    ProfileId::St7789_284x76,
-                "ST7789 284x76 uses its own layout");
   static_assert(profileFor(DisplayKind::St7796_480x320) ==
                     ProfileId::St7796_480x320,
                 "ST7796 480x320 uses its own layout");
@@ -72,7 +69,6 @@ int main() {
   const Descriptor none = descriptor(ProfileId::None);
   const Descriptor oled = descriptor(ProfileId::Oled128x64);
   const Descriptor oled32 = descriptor(ProfileId::Oled128x32);
-  const Descriptor st7789 = descriptor(ProfileId::St7789_284x76);
   const Descriptor st7796 = descriptor(ProfileId::St7796_480x320);
   const Descriptor ssd1322 = descriptor(ProfileId::Oled256x64);
   const Descriptor gc9a01 = descriptor(ProfileId::Gc9a01_240x240);
@@ -80,7 +76,6 @@ int main() {
   assert(controllerFor(DisplayKind::None) == ControllerId::None);
   assert(oled.width == 128 && oled.height == 64 && oled.monochrome);
   assert(oled32.width == 128 && oled32.height == 32 && oled32.monochrome);
-  assert(st7789.width == 284 && st7789.height == 76 && !st7789.monochrome);
   assert(st7796.width == 480 && st7796.height == 320 && !st7796.monochrome);
   assert(ssd1322.width == 256 && ssd1322.height == 64 && ssd1322.monochrome);
   assert(gc9a01.width == 240 && gc9a01.height == 240 && !gc9a01.monochrome);
@@ -97,8 +92,6 @@ int main() {
     assert(source->find("VOXONE_PROFILE_DIN0") == std::string::npos);
   }
   assert(display.find("VOXONE_DISPLAY_PROFILE_IS_SMALL_OLED") !=
-         std::string::npos);
-  assert(display.find("VOXONE_DISPLAY_PROFILE_ST7789_284X76") !=
          std::string::npos);
   assert(display.find("VOXONE_DISPLAY_PROFILE_ST7796_480X320") !=
          std::string::npos);

@@ -5,16 +5,34 @@
 
 int main() {
   UiTimeoutSettings settings{};
-  assert(kMenuIdleTimeoutSeconds == 10);
+  const uint8_t legacy[] = {1, 21, 31};
+  assert(decodeUiTimeoutRecord(legacy, sizeof(legacy), settings));
+  assert(settings.stationListSeconds == 21 &&
+         settings.btTransportSeconds == 31 && settings.menuSeconds == 10);
+  const uint8_t current[] = {2, 22, 32, 42};
+  assert(decodeUiTimeoutRecord(current, sizeof(current), settings));
+  assert(settings.stationListSeconds == 22 &&
+         settings.btTransportSeconds == 32 && settings.menuSeconds == 42);
+  const uint8_t invalid[] = {2, 22, 32, 121};
+  assert(!decodeUiTimeoutRecord(invalid, sizeof(invalid), settings));
+  settings = {};
+  assert(settings.menuSeconds == 10);
   assert(settings.stationListSeconds == 10);
   assert(settings.btTransportSeconds == 10);
 
   ReturnPlayerTimeout menuTimer;
-  menuTimer.armForMode(1000, kMenuIdleTimeoutSeconds, MENU);
+  menuTimer.armForMode(1000, settings.menuSeconds, MENU);
   assert(!menuTimer.poll(10999, MENU));
-  menuTimer.armForMode(9000, kMenuIdleTimeoutSeconds, MENU);  // gesture
+  menuTimer.armForMode(9000, settings.menuSeconds, MENU);  // gesture
   assert(!menuTimer.poll(11000, MENU));
   assert(menuTimer.poll(19000, MENU));
+  settings.menuSeconds = 0;
+  menuTimer.armForMode(1000, settings.menuSeconds, MENU);
+  assert(!menuTimer.poll(100000, MENU));
+  settings.menuSeconds = 20;
+  menuTimer.armForMode(1000, settings.menuSeconds, MENU);
+  assert(!menuTimer.poll(20999, MENU));
+  assert(menuTimer.poll(21000, MENU));
 
   ReturnPlayerTimeout timer;
   timer.armForMode(1000, settings.stationListSeconds, STATIONS);

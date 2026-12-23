@@ -1,3 +1,4 @@
+#include "m0_storage_diagnostics.h"
 #include "security_access_policy.h"
 
 namespace voxone {
@@ -112,6 +113,12 @@ const SecurityRouteRule kRouteRules[] = {
     {SecurityAccessMethod::Post, "/api/dlna/play",
      SecurityEndpoint::DlnaPlay, SecurityRouteClass::ProtectedRest,
      true, false},
+    {SecurityAccessMethod::Get, "/api/dlna/mode",
+     SecurityEndpoint::DlnaModeRead, SecurityRouteClass::ProtectedRest,
+     false, false},
+    {SecurityAccessMethod::Post, "/api/dlna/mode",
+     SecurityEndpoint::DlnaModeWrite, SecurityRouteClass::ProtectedRest,
+     true, false},
     {SecurityAccessMethod::Get, "/api/sd/servers",
      SecurityEndpoint::SdServers, SecurityRouteClass::ProtectedRest,
      false, false},
@@ -120,6 +127,12 @@ const SecurityRouteRule kRouteRules[] = {
      false, false},
     {SecurityAccessMethod::Post, "/api/sd/play",
      SecurityEndpoint::SdPlay, SecurityRouteClass::ProtectedRest,
+     true, false},
+    {SecurityAccessMethod::Get, "/api/sd/mode",
+     SecurityEndpoint::SdModeRead, SecurityRouteClass::ProtectedRest,
+     false, false},
+    {SecurityAccessMethod::Post, "/api/sd/mode",
+     SecurityEndpoint::SdModeWrite, SecurityRouteClass::ProtectedRest,
      true, false},
     {SecurityAccessMethod::Get, "/api/stations/export",
      SecurityEndpoint::StationsExport, SecurityRouteClass::ProtectedRest,
@@ -151,6 +164,10 @@ const SecurityRouteRule kRouteRules[] = {
      SecurityRouteClass::ProtectedRest, false, false},
     {SecurityAccessMethod::Post, "/api/ha", SecurityEndpoint::HaSettingsWrite,
      SecurityRouteClass::ProtectedRest, true, false},
+    {SecurityAccessMethod::Get, "/api/bt/name", SecurityEndpoint::BtNameRead,
+     SecurityRouteClass::ProtectedRest, false, false},
+    {SecurityAccessMethod::Post, "/api/bt/name", SecurityEndpoint::BtNameWrite,
+     SecurityRouteClass::ProtectedRest, true, false},
     {SecurityAccessMethod::Get, "/api/display/theme",
      SecurityEndpoint::DisplayThemeRead, SecurityRouteClass::ProtectedRest,
      false, false},
@@ -174,6 +191,10 @@ const SecurityRouteRule kRouteRules[] = {
      SecurityRouteClass::ProtectedRest, false, false},
     {SecurityAccessMethod::Post, "/api/time/sync", SecurityEndpoint::TimeSync,
      SecurityRouteClass::ProtectedRest, true, false},
+#if defined(VOXONE_M0_STORAGE_DIAGNOSTICS) && VOXONE_M0_STORAGE_DIAGNOSTICS
+    {SecurityAccessMethod::Get, storage_diag::kRoute, SecurityEndpoint::Ready,
+     SecurityRouteClass::PublicBootstrap, false, false},
+#endif
     {SecurityAccessMethod::Get, "/api/ready", SecurityEndpoint::Ready,
      SecurityRouteClass::PublicBootstrap, false, false},
     {SecurityAccessMethod::Get, "/api/bt/update",
@@ -377,9 +398,13 @@ const char* securityEndpointName(SecurityEndpoint endpoint) {
     case SecurityEndpoint::DlnaSelect: return "dlna-select";
     case SecurityEndpoint::DlnaBrowse: return "dlna-browse";
     case SecurityEndpoint::DlnaPlay: return "dlna-play";
+    case SecurityEndpoint::DlnaModeRead: return "dlna-mode-read";
+    case SecurityEndpoint::DlnaModeWrite: return "dlna-mode-write";
     case SecurityEndpoint::SdServers: return "sd-servers";
     case SecurityEndpoint::SdBrowse: return "sd-browse";
     case SecurityEndpoint::SdPlay: return "sd-play";
+    case SecurityEndpoint::SdModeRead: return "sd-mode-read";
+    case SecurityEndpoint::SdModeWrite: return "sd-mode-write";
     case SecurityEndpoint::StationsExport: return "stations-export";
     case SecurityEndpoint::StationsImport: return "stations-import";
     case SecurityEndpoint::StationsAdd: return "stations-add";
@@ -401,6 +426,8 @@ const char* securityEndpointName(SecurityEndpoint endpoint) {
     case SecurityEndpoint::TimeRead: return "time-read";
     case SecurityEndpoint::TimeSync: return "time-sync";
     case SecurityEndpoint::Ready: return "ready";
+    case SecurityEndpoint::BtNameRead: return "bt-name-read";
+    case SecurityEndpoint::BtNameWrite: return "bt-name-write";
     case SecurityEndpoint::BtUpdateStatus: return "bt-update-status";
     case SecurityEndpoint::DspState: return "dsp-state";
     case SecurityEndpoint::PlaylistData: return "playlist-data";

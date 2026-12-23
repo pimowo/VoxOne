@@ -50,9 +50,9 @@ int main() {
   formatSource(source, sizeof(source), "WEB");
   assert(std::strcmp(source, "[WEB]") == 0);
   assert(centeredTextLeft(kSource, std::strlen(source)) == 17);
-  formatSource(source, sizeof(source), "SPDIF");
-  assert(std::strcmp(source, "[SPDIF]") == 0);
-  assert(centeredTextLeft(kSource, std::strlen(source)) == 11);
+  formatSource(source, sizeof(source), "DLNA");
+  assert(std::strcmp(source, "[DLNA]") == 0);
+  assert(centeredTextLeft(kSource, std::strlen(source)) == 14);
 
   char volume[5]{};
   formatStatusVolume(volume, sizeof(volume), 0, false);

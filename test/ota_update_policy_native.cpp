@@ -27,6 +27,10 @@ int main() {
   input.runningState = DurableImageState::PendingVerify;
   assert(firmwareUpdateBlock(input) ==
          FirmwareUpdateBlock::RunningImageNotValid);
+  assert(strcmp(otaImageStateName(OtaStateReadStatus::Readable, 1U),
+                "pending_verify") == 0);
+  assert(strcmp(firmwareUpdateBlockName(firmwareUpdateBlock(input)),
+                "running_image_not_valid") == 0);
 
   input = validPreflight();
   input.otaStateStatus = OtaStateReadStatus::Unreadable;

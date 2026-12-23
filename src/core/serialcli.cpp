@@ -42,7 +42,6 @@ const char* runtimeDisplayName(voxone::hardware::RuntimeDisplay display) {
     case voxone::hardware::RuntimeDisplay::None: return "none";
     case voxone::hardware::RuntimeDisplay::Ssd1306_128x64: return "ssd1306";
     case voxone::hardware::RuntimeDisplay::Ssd1309_128x64: return "ssd1309";
-    case voxone::hardware::RuntimeDisplay::St7789_284x76: return "st7789";
     case voxone::hardware::RuntimeDisplay::St7796s_480x320: return "st7796s";
     case voxone::hardware::RuntimeDisplay::Ssd1306_128x32:
       return "ssd1306_128x32";

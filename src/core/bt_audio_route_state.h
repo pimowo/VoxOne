@@ -22,10 +22,15 @@ inline bool btPcmStreamStarted(bool pcmSeen, uint32_t lastPcmMs,
 inline BtAudioRouteTarget btAudioRouteTarget(bool bluetoothSelected,
                                             bool physicalStreamStarted,
                                             bool rxRunning, uint32_t btRate,
-                                            uint32_t radioRate) {
+                                            uint32_t radioRate,
+                                            bool localMediaActive = false) {
   const bool btOutput = bluetoothSelected && physicalStreamStarted &&
                         rxRunning && btRate != 0;
-  const bool radioOutput = !bluetoothSelected && radioRate != 0;
+  // The decoder publishes its rate after decoding starts. Keep Player's
+  // I2S0 route available for an active source-media request before then.
+  // A stopped source with no rate still owns no output route.
+  const bool radioOutput = !bluetoothSelected &&
+                           (radioRate != 0 || localMediaActive);
   return {radioOutput, btOutput,
           bluetoothSelected ? (btOutput ? btRate : 0)
                             : (radioOutput ? radioRate : 0)};

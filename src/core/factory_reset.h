@@ -30,6 +30,7 @@ bool consumeFirstBootBypass(Backend& backend);
 const char* resultName(Result result);
 
 Result performDeviceFactoryReset();
+bool clearDeviceBluetoothBonds();
 bool consumeDeviceFactoryFirstBootBypass();
 
 } }

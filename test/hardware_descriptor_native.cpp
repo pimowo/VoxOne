@@ -20,6 +20,12 @@ int main() {
   assert(d.board.mcuBase == VOXONE_MCU_BASE);
   assert(d.board.flashBytes == VOXONE_MCU_FLASH_BYTES);
   assert(d.board.psramBytes == VOXONE_MCU_PSRAM_BYTES);
+  // Shared-bus contract: descriptor consumers must not resurrect the old
+  // OLED-only 4 MHz literal. Both MCU bases qualify 400 kHz in software.
+  static_assert(I2CFREQ_HZ == 400000UL, "MCU base I2C contract changed");
+  assert(d.i2c.frequencyHz == I2CFREQ_HZ);
+  assert(d.i2c.sda == fromLegacyPin(I2C_SDA));
+  assert(d.i2c.scl == fromLegacyPin(I2C_SCL));
   assert(caps.hasLocalDisplay() == bool(VOXONE_HAS_DISPLAY));
   assert(caps.supportsInput(LocalInputKind::Ec11) == bool(VOXONE_HAS_ENCODER));
   assert(caps.supportsInput(LocalInputKind::Buttons3));
@@ -29,8 +35,7 @@ int main() {
          (hasPin(d.localInput.a) && hasPin(d.localInput.b) &&
           hasPin(d.localInput.key)));
   assert(caps.supportsVoxOneBt == bool(VOXONE_HAS_BT));
-  assert(caps.supportsBtTransportUi ==
-         (d.board.id == BoardId::BoardL0 || d.board.id == BoardId::BoardS0));
+  assert(caps.supportsBtTransportUi == (d.board.id != BoardId::BoardM0));
   assert(caps.supportsVoxOneBt ==
          (hasPin(d.btUart.rx) && hasPin(d.btUart.tx)));
 #if defined(VOXONE_PROFILE_M0) || defined(VOXONE_PROFILE_S0)
@@ -65,25 +70,25 @@ int main() {
 #endif
   const uint8_t sourceMask = sourceMaskForCapabilities(
       caps.supportsVoxOneBt, caps.supportsHa, caps.supportsDlna,
-      caps.supportsAux, caps.supportsSdCard);
+      caps.supportsSdCard);
   assert(sourceIncluded(sourceMask, SourceId::Web));
   assert(sourceIncluded(sourceMask, SourceId::Bluetooth) ==
          caps.supportsVoxOneBt);
   assert(sourceIncluded(sourceMask, SourceId::HomeAssistant) ==
          caps.supportsHa);
   assert(sourceIncluded(sourceMask, SourceId::Dlna) == caps.supportsDlna);
-  assert(sourceIncluded(sourceMask, SourceId::Aux) == caps.supportsAux);
   assert(sourceIncluded(sourceMask, SourceId::Local) == caps.supportsSdCard);
   assert(caps.supportsSdCard ==
          (d.board.id == BoardId::BoardM0 || d.board.id == BoardId::BoardL0));
-  assert(caps.supportsIr == (d.board.id == BoardId::BoardS0 ||
-                             d.board.id == BoardId::BoardM0 ||
-                             d.board.id == BoardId::BoardL0));
+  assert(caps.irSignalReserved == (d.board.id == BoardId::BoardS0 ||
+                                   d.board.id == BoardId::BoardM0 ||
+                                   d.board.id == BoardId::BoardL0));
+  // A reserved GPIO is not a working receiver: no current profile reports IR.
+  static_assert(!kIrReceiverImplemented, "IR receiver backend is not on MAIN");
+  assert(!caps.supportsIrReceiver());
+  // No current profile assigns the external power-module output.
+  assert(d.power.relay == kNoPin && !powerOutputAssigned(d));
   assert(caps.supportsW5500 == (d.board.id == BoardId::BoardL0));
-  assert(caps.supportsAux ==
-         (d.board.id == BoardId::BoardM0 || d.board.id == BoardId::BoardL0));
-  assert(!caps.supportsSpdif);
-  assert(!caps.supportsTda7719);
 #if defined(VOXONE_PROFILE_S0)
   assert(caps.needsVoxOneBtIntroductionMigration);
 #else
@@ -96,7 +101,7 @@ int main() {
   assert(d.audioOut.bclk == fromLegacyPin(I2S_BCLK));
   assert(d.audioOut.ws == fromLegacyPin(I2S_LRC));
   assert(d.audioOut.dout == fromLegacyPin(I2S_DOUT));
-  assert(d.audioOutInternal == bool(I2S_INTERNAL));
+  assert(!d.audioOutInternal);
   assert(d.display.cs == fromLegacyPin(TFT_CS));
   assert(d.display.dc == fromLegacyPin(TFT_DC));
   assert(d.display.rst == fromLegacyPin(TFT_RST));
@@ -115,6 +120,15 @@ int main() {
   assert(d.localInput.a == fromLegacyPin(ENC_BTNL));
   assert(d.localInput.b == fromLegacyPin(ENC_BTNR));
   assert(d.localInput.key == fromLegacyPin(ENC_BTNB));
+  assert(d.power.button == fromLegacyPin(POWER_BUTTON_PIN));
+  assert(d.power.button ==
+         (d.board.mcuBase == McuBase::Zero ? 3 : 42));
+  assert(d.localInput.a ==
+         (d.board.mcuBase == McuBase::Zero ? 9 : 41));
+  assert(d.localInput.b ==
+         (d.board.mcuBase == McuBase::Zero ? 8 : 40));
+  assert(d.localInput.key ==
+         (d.board.mcuBase == McuBase::Zero ? 7 : 39));
   assert(!bool(ENC_INTERNALPULLUP));
   assert(!bool(ENC_BUTTON_INTERNALPULLUP));
   assert(d.localInput.ec11StepsPerDetent ==
@@ -233,8 +247,8 @@ int main() {
   assert(caps.supportsSdCard && d.sdCard.cs == 18);
   assert(d.sdCard.spi.mosi == 11 && d.sdCard.spi.sck == 12 &&
          d.sdCard.spi.miso == 13);
-  assert(caps.supportsIr && d.irSignal == 38);
-  assert(caps.supportsW5500 && caps.supportsAux);
+  assert(caps.irSignalReserved && d.irSignal == 38);
+  assert(caps.supportsW5500);
   assert(d.dacXsmt == kNoPin);
   assert(d.dacXsmt == fromLegacyPin(VOXONE_DAC_XSMT_PIN));
 #elif defined(VOXONE_PROFILE_M0)
@@ -279,13 +293,14 @@ int main() {
   assert(caps.supportsSdCard && d.sdCard.cs == 18);
   assert(d.sdCard.spi.mosi == 11 && d.sdCard.spi.sck == 12 &&
          d.sdCard.spi.miso == 13);
-  assert(caps.supportsIr && d.irSignal == 38);
-  assert(!caps.supportsW5500 && caps.supportsAux);
+  assert(caps.irSignalReserved && d.irSignal == 38);
+  assert(!caps.supportsW5500);
   assert(d.btUart.rx == 15 && d.btUart.tx == 16);
   assert(d.btAudioIn.bclk == 1 && d.btAudioIn.ws == 2 &&
          d.btAudioIn.din == 17 && d.btAudioRxEnabled);
 #elif defined(VOXONE_PROFILE_S0)
   assert(d.board.id == BoardId::BoardS0);
+  assert(caps.supportsVu);
   assert(d.board.family == 'S' && d.board.revision == 0);
   assert(d.board.mcuBase == McuBase::Zero);
   assert(d.board.flashBytes == 4u * 1024u * 1024u);
@@ -327,8 +342,8 @@ int main() {
   assert(!caps.supportsSdCard && d.sdCard.cs == kNoPin);
   assert(d.sdCard.spi.sck == kNoPin && d.sdCard.spi.mosi == kNoPin &&
          d.sdCard.spi.miso == kNoPin);
-  assert(caps.supportsIr && d.irSignal == 38);
-  assert(!caps.supportsW5500 && !caps.supportsAux);
+  assert(caps.irSignalReserved && d.irSignal == 38);
+  assert(!caps.supportsW5500);
   assert(d.btUart.rx == 44 && d.btUart.tx == 43);
   assert(d.btUart.rx == fromLegacyPin(VOXONE_BT_UART_RX_PIN));
   assert(d.btUart.tx == fromLegacyPin(VOXONE_BT_UART_TX_PIN));
@@ -342,11 +357,11 @@ int main() {
   assert(d.board.mcuBase == McuBase::Zero);
   assert(d.board.flashBytes == 4u * 1024u * 1024u);
   assert(d.board.psramBytes == 2u * 1024u * 1024u);
-  assert(VOXONE_PROFILE_DISPLAY == Display::Ssd1306_128x64);
-  assert(d.displayKind == DisplayKind::Ssd1306_128x64);
+  assert(VOXONE_PROFILE_DISPLAY == Display::Ssd1306_128x32);
+  assert(d.displayKind == DisplayKind::Ssd1306_128x32);
   assert(activeController() == ControllerId::Ssd1306);
-  assert(activeProfile() == ProfileId::Oled128x64);
-  assert(layout.width == 128 && layout.height == 64 && layout.monochrome);
+  assert(activeProfile() == ProfileId::Oled128x32);
+  assert(layout.width == 128 && layout.height == 32 && layout.monochrome);
   assert(d.display.bus == BusKind::I2c);
   assert(caps.supportedDisplays ==
          (displaySupport(DisplayKind::Ssd1306_128x32) |
@@ -366,22 +381,43 @@ int main() {
   assert(!bool(ENC_INTERNALPULLUP));
   assert(!bool(ENC_BUTTON_INTERNALPULLUP));
   assert(!caps.supportsRtc);
-  assert(!caps.supportsVoxOneBt);
+  assert(caps.supportsVoxOneBt);
+  assert(caps.supportsBtAudioRx && d.btAudioRxEnabled);
   assert(!caps.supportsBtFirmwareUpdate);
-  assert(caps.supportsInput(LocalInputKind::Ec11) &&
+  assert(!caps.supportsInput(LocalInputKind::Ec11) &&
          caps.supportsInput(LocalInputKind::Buttons3) && caps.supportsLocalUi);
   assert(caps.supportsPsram);
   assert(!caps.supportsSdCard && d.sdCard.cs == kNoPin);
   assert(d.sdCard.spi.sck == kNoPin && d.sdCard.spi.mosi == kNoPin &&
          d.sdCard.spi.miso == kNoPin);
-  assert(!caps.supportsIr && d.irSignal == kNoPin);
-  assert(!caps.supportsW5500 && !caps.supportsAux);
-  assert(d.btUart.rx == kNoPin && d.btUart.tx == kNoPin);
-  assert(d.btAudioIn.bclk == kNoPin && d.btAudioIn.ws == kNoPin &&
-         d.btAudioIn.din == kNoPin && !d.btAudioRxEnabled);
+  assert(!caps.irSignalReserved && d.irSignal == kNoPin);
+  assert(!caps.supportsW5500);
+  assert(d.btUart.rx == 44 && d.btUart.tx == 43);
+  assert(d.btAudioIn.bclk == 11 && d.btAudioIn.ws == 12 &&
+         d.btAudioIn.din == 13 && d.btAudioRxEnabled);
 #endif
 
   HardwareDescriptor bad = d;
+  // Reject every BT line colliding with an active peripheral, including the
+  // historical M0 encoder and DIN0 DAC/encoder mappings. No physical IO.
+  const Pin peripheralPins[] = {
+      d.audioOut.bclk, d.audioOut.ws, d.audioOut.dout,
+      d.localInput.a, d.localInput.b, d.localInput.key,
+      d.i2c.sda, d.i2c.scl, d.spi.sck, d.spi.mosi, d.spi.miso,
+      d.display.cs, d.display.dc, d.display.rst, d.display.backlight,
+      d.sdCard.cs, d.irSignal, d.power.button, d.power.relay, d.dacXsmt};
+  for (Pin pin : peripheralPins) {
+    if (!hasPin(pin)) continue;
+    for (unsigned line = 0; line < 5; ++line) {
+      bad = d;
+      Pin* btLines[] = {&bad.btUart.rx, &bad.btUart.tx,
+                       &bad.btAudioIn.bclk, &bad.btAudioIn.ws, &bad.btAudioIn.din};
+      *btLines[line] = pin;
+      assert(hasPinConflicts(bad));
+      assert(!validateDescriptor(bad));
+    }
+  }
+  bad = d;
   bad.audioOut.bclk = bad.audioOut.ws;
   assert(hasPinConflicts(bad));
   assert(!validateDescriptor(bad));
@@ -399,10 +435,10 @@ int main() {
   }
   assert(!validateDescriptor(bad));
   bad = d;
-  if (d.capabilities.supportsIr) {
+  if (d.capabilities.irSignalReserved) {
     bad.irSignal = kNoPin;
   } else {
-    bad.capabilities.supportsIr = true;
+    bad.capabilities.irSignalReserved = true;
   }
   assert(!validateDescriptor(bad));
   bad = d;
@@ -415,18 +451,18 @@ int main() {
   assert(!validateDescriptor(bad));
   bad = d;
   bad.capabilities.supportedDisplays = d.capabilities.hasLocalDisplay()
-      ? 0 : displaySupport(DisplayKind::St7789_284x76);
+      ? 0 : displaySupport(DisplayKind::St7796_480x320);
   assert(!validateDescriptor(bad));
   bad = d;
   bad.display.bus = d.capabilities.hasLocalDisplay() ? BusKind::None : BusKind::Spi;
   assert(!validateDescriptor(bad));
   bad = d;
   bad.displayKind = d.capabilities.hasLocalDisplay() ? DisplayKind::None :
-                    DisplayKind::St7789_284x76;
+                    DisplayKind::St7796_480x320;
   assert(!validateDescriptor(bad));
   bad = d;
-  bad.capabilities.supportedDisplays = displaySupport(DisplayKind::St7789_284x76);
-  bad.displayKind = DisplayKind::St7789_284x76;
+  bad.capabilities.supportedDisplays = displaySupport(DisplayKind::St7796_480x320);
+  bad.displayKind = DisplayKind::St7796_480x320;
   bad.display.bus = BusKind::Spi;
   bad.display.cs = kNoPin;
   assert(!validateDescriptor(bad));

@@ -9,7 +9,8 @@
 
 enum TftTheme : uint8_t {
   THEME_DEFAULT = 0,
-  THEME_YAMAHA = 1,
+  THEME_SPECTRUM = 1,
+  THEME_YAMAHA = THEME_SPECTRUM, // legacy source and stored Config v7 ID
 };
 
 namespace voxone {
@@ -49,7 +50,7 @@ inline bool decode(const uint8_t* storage, size_t storageSize,
 }
 
 inline const char* apiName(TftTheme theme) {
-  return theme == THEME_YAMAHA ? "yamaha" : "default";
+  return theme == THEME_SPECTRUM ? "spectrum" : "default";
 }
 
 inline bool parseApiName(const char* value, TftTheme& theme) {
@@ -58,8 +59,8 @@ inline bool parseApiName(const char* value, TftTheme& theme) {
     theme = THEME_DEFAULT;
     return true;
   }
-  if (strcmp(value, "yamaha") == 0) {
-    theme = THEME_YAMAHA;
+  if (strcmp(value, "spectrum") == 0 || strcmp(value, "yamaha") == 0) {
+    theme = THEME_SPECTRUM;
     return true;
   }
   return false;

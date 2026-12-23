@@ -133,7 +133,7 @@ void auditProductionWiring() {
   const std::string source = readFile("src/core/source_manager.cpp");
   assert(source.find("sourceState.bluetoothRawVu(vuLeft, vuRight, lastDataMs)") !=
          std::string::npos);
-  assert(source.find("const SourceVuResult result = sourceVuSelect(") !=
+  assert(source.find("audio_visual::displayVu().update(") !=
          std::string::npos);
   assert(source.find("netserver.requestOnChange(WEBSTATUS, 0)") !=
          std::string::npos);
@@ -192,7 +192,8 @@ int main() {
   // independently scaled BT samples only while A2DP is PLAYING.
   link.connectedSnapshot(BtPlayback::Playing, 10);
   SourceUpdate update = source.observe(link.link.state());
-  assert(update.reason == SourceChangeReason::BtConnect);
+  assert(update.btConnected && !update.activeChanged);
+  assert(source.select(ActiveSource::Bluetooth, link.link.state()).activeChanged);
   assert(webStatusChanged(update));
   web.broadcastStatus(source, false);
   link.line("VU 16384 8192", 30);
@@ -253,22 +254,20 @@ int main() {
   vu = currentVu(source, false, 0xffff, 51);
   assert(!vu.playing && vu.levels == 0);
 
-  // Disconnect clears BT state and immediately selects RADIO's own levels.
+  // Disconnect clears BT state while BT remains selected.
   link.line("DISCONNECTED", 60);
   update = source.observe(link.link.state());
-  assert(update.reason == SourceChangeReason::BtDisconnect);
+  assert(update.btDisconnected && !update.activeChanged);
   web.broadcastStatus(source, true);
   const uint16_t radioLevels = static_cast<uint16_t>((80 << 8) | 20);
   vu = currentVu(source, true, radioLevels, 60);
-  assert(vu.playing);
-  assert((vu.levels >> 8) == 20 && (vu.levels & 0xff) == 80);
-  assert(web.current.activeSource == "radio" &&
-         web.current.transport == "playing" && !web.current.btConnected);
+  assert(!vu.playing && vu.levels == 0);
+  assert(web.current.activeSource == "bt" && !web.current.btConnected);
 
   // Reconnect starts with blank BT VU and returns only after a fresh sample.
   link.connectedSnapshot(BtPlayback::Playing, 70);
   update = source.observe(link.link.state());
-  assert(update.reason == SourceChangeReason::BtConnect);
+  assert(update.btConnected && !update.activeChanged);
   web.broadcastStatus(source, false);
   vu = currentVu(source, false, radioLevels, 80);
   assert(vu.playing && vu.levels == 0);

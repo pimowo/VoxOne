@@ -78,7 +78,7 @@ int main() {
          UiInputAction::VolumeUp);
   assert(resolveUiInput(radio(), UiInputEvent::Right,
                         UiInputControl::DirectionButtons).action ==
-         UiInputAction::SourceNext);
+         UiInputAction::VolumeUp);
 
   const std::string controls = readFile("src/core/controls.cpp");
   assert(controls.find("effectiveRuntimeInput(") != std::string::npos);
@@ -87,7 +87,12 @@ int main() {
   assert(controls.find("localInputButtons[0].tick()") != std::string::npos);
   assert(controls.find("localInputButtons[1].tick()") != std::string::npos);
   assert(controls.find("attachVeryLongPressStart") != std::string::npos);
-  assert(controls.find("button.setup(pin, true, false)") != std::string::npos);
+  assert(controls.find("button.setup(pin, true, true)") !=
+         std::string::npos);
+  assert(controls.find("button.setup(pin, true, internalPullup)") !=
+         std::string::npos);
+  assert(controls.find("ENC_BUTTON_INTERNALPULLUP") != std::string::npos);
+  assert(controls.find("button.setDebounceTicks(50)") != std::string::npos);
   assert(controls.find("keyInternalPullup") == std::string::npos);
   assert(controls.find("abInternalPullup") == std::string::npos);
 

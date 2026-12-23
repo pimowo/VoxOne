@@ -236,7 +236,7 @@ int main() {
   }
 
   const std::string sendCommand = section(
-      player, "bool Player::sendCommand(playerRequestParams_t request)",
+      player, "bool Player::sendCommand(playerRequestParams_t request,",
       "void Player::resetQueue()");
   assert(sendCommand.find("portMAX_DELAY") == std::string::npos);
   assert(sendCommand.find("xQueueSend(playerQueue, &request, 0)") !=

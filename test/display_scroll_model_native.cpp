@@ -112,9 +112,9 @@ int main() {
   assert(normalized.speed == ScrollSpeed::Normal);
   assert(normalized.pauseMs == 5000);
 
-  expectMotion(ScrollRendererProfile::St7789_284x76, ScrollSpeed::Slow, 1, 18);
-  expectMotion(ScrollRendererProfile::St7789_284x76, ScrollSpeed::Normal, 1, 9);
-  expectMotion(ScrollRendererProfile::St7789_284x76, ScrollSpeed::Fast, 2, 9);
+  expectMotion(ScrollRendererProfile::Oled256x64, ScrollSpeed::Slow, 1, 25);
+  expectMotion(ScrollRendererProfile::Oled256x64, ScrollSpeed::Normal, 2, 25);
+  expectMotion(ScrollRendererProfile::Oled256x64, ScrollSpeed::Fast, 4, 25);
   expectMotion(ScrollRendererProfile::Oled128x64, ScrollSpeed::Slow, 1, 35);
   expectMotion(ScrollRendererProfile::Oled128x64, ScrollSpeed::Normal, 2, 35);
   expectMotion(ScrollRendererProfile::Oled128x64, ScrollSpeed::Fast, 4, 35);
@@ -127,12 +127,8 @@ int main() {
          oled128x64ScrollMotion(ScrollSpeed::Fast).intervalMs);
   assert(st7796_480x320ScrollMotion(ScrollSpeed::Slow).intervalMs ==
          st7796_480x320ScrollMotion(ScrollSpeed::Fast).intervalMs);
-  // ST7789 Fast intentionally retains Normal's 9 ms interval; speed is
-  // increased by the step size and no extra render call is requested.
-  assert(st7789_284x76ScrollMotion(ScrollSpeed::Normal).intervalMs ==
-         st7789_284x76ScrollMotion(ScrollSpeed::Fast).intervalMs);
 
-  expectBaseline(ScrollRendererProfile::St7789_284x76, 1, 9, 5000);
+  expectBaseline(ScrollRendererProfile::Oled256x64, 2, 25, 5000);
   expectBaseline(ScrollRendererProfile::Oled128x64, 2, 35, 5000);
   expectBaseline(ScrollRendererProfile::St7796_480x320, 2, 50, 2500);
 
@@ -149,7 +145,7 @@ int main() {
   // Disabling animation leaves the renderer supported, but requests static
   // clipping: no timing, pixel step or intentional pause is active.
   const ResolvedScrollParameters disabled = resolveScrollParameters(
-      ScrollRendererProfile::St7789_284x76,
+      ScrollRendererProfile::Oled256x64,
       ScrollSettings{false, ScrollSpeed::Fast, 5000},
       ScrollSettingsSource::UserSettings);
   assert(disabled.supported);
@@ -159,13 +155,13 @@ int main() {
   assert(disabled.pauseMs == 0);
 
   const ResolvedScrollParameters invalidUserSettings =
-      resolveScrollParameters(ScrollRendererProfile::St7789_284x76,
+      resolveScrollParameters(ScrollRendererProfile::Oled256x64,
                               invalidSettings,
                               ScrollSettingsSource::UserSettings);
   assert(invalidUserSettings.supported);
   assert(invalidUserSettings.enabled);
-  assert(invalidUserSettings.stepPixels == 1);
-  assert(invalidUserSettings.intervalMs == 9);
+  assert(invalidUserSettings.stepPixels == 2);
+  assert(invalidUserSettings.intervalMs == 25);
   assert(invalidUserSettings.pauseMs == 5000);
 
   const ResolvedScrollParameters none = resolveScrollParameters(

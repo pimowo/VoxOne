@@ -24,11 +24,6 @@ struct requestParams_t {
   int payload;
 };
 
-enum controlEvt_e {
-  EVT_NONE = 255, EVT_BTNLEFT = 0, EVT_BTNCENTER = 1, EVT_BTNRIGHT = 2,
-  EVT_ENCBTNB = 3, EVT_BTNUP = 4, EVT_BTNDOWN = 5, EVT_BTNMODE = 7
-};
-
 // Tone values are the preset state; there is no separate preset identifier.
 inline const char* eqPresetLabel(int8_t bass, int8_t middle, int8_t treble) {
   if (bass == 0 && middle == 0 && treble == 0) return "FLAT";

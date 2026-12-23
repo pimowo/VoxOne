@@ -1,3 +1,4 @@
+#include "m0_storage_diagnostics.h"
 #include "www_asset_integrity.h"
 
 #include "www_readiness.h"
@@ -218,6 +219,14 @@ Report failure(Status status, IntegrityStatus integrity,
   return result;
 }
 
+Status manifestReadFailure() {
+#if defined(VOXONE_M0_STORAGE_DIAGNOSTICS) && VOXONE_M0_STORAGE_DIAGNOSTICS
+  return Status::ReadError;
+#else
+  return Status::ManifestInvalid;
+#endif
+}
+
 bool readExact(AssetFile& file, uint8_t* output, std::size_t size) {
   std::size_t offset = 0;
   while (offset < size) {
@@ -226,11 +235,30 @@ bool readExact(AssetFile& file, uint8_t* output, std::size_t size) {
         received > size - offset)
       return false;
     offset += received;
+    M0_DIAG(headerRead(offset));
   }
   return true;
 }
 
 bool decodeHeader(const uint8_t raw[kHeaderSize], ManifestHeader& output) {
+#if defined(VOXONE_M0_STORAGE_DIAGNOSTICS) && VOXONE_M0_STORAGE_DIAGNOSTICS
+  // Bit positions document each existing predicate; they never decide validity.
+  uint32_t checks = 0;
+  if (std::memcmp(raw, kMagic, sizeof(kMagic)) != 0) checks |= 1U << 0;
+  if (readLe16(raw + 4) != kWwwManifestSchema) checks |= 1U << 1;
+  if (readLe16(raw + 6) != kHeaderSize) checks |= 1U << 2;
+  if (readLe16(raw + 16) != kEntrySize) checks |= 1U << 3;
+  if (readLe16(raw + 18) != 0) checks |= 1U << 4;
+  const uint32_t calculated = crc32(raw, kHeaderSize - 4);
+  if (calculated != readLe32(raw + 60)) checks |= 1U << 5;
+  if (readLe16(raw + 14) != kCurrentWwwAssetCount) checks |= 1U << 6;
+  if (readLe16(raw + 10) > readLe16(raw + 12)) checks |= 1U << 7;
+  if (readLe32(raw + 20) != kHeaderSize + uint32_t(readLe16(raw + 14)) * kEntrySize)
+    checks |= 1U << 8;
+  M0_DIAG(header(readLe32(raw), readLe16(raw + 4), readLe16(raw + 6),
+      readLe16(raw + 16), readLe16(raw + 14), readLe32(raw + 20),
+      readLe32(raw + 60), calculated, checks));
+#endif
   if (std::memcmp(raw, kMagic, sizeof(kMagic)) != 0 ||
       readLe16(raw + 4) != kWwwManifestSchema ||
       readLe16(raw + 6) != kHeaderSize || readLe16(raw + 16) != kEntrySize ||
@@ -325,10 +353,12 @@ ContractStatus evaluateContract(uint16_t firmwareContract,
 }
 
 Report verify(AssetStore& store, uint16_t firmwareContract) {
+  M0_DIAG(manifestBegin());
   if (!store.mounted())
     return failure(Status::SpiffsUnavailable, IntegrityStatus::Unavailable,
                    ContractStatus::Unverifiable);
 
+  M0_DIAG(manifestStage("manifest-exists"));
   if (!store.exists(kWwwAssetManifestPath)) {
     const char* missing = nullptr;
     if (!legacyAssetsPresent(store, &missing))
@@ -342,17 +372,22 @@ Report verify(AssetStore& store, uint16_t firmwareContract) {
     return legacy;
   }
 
+  M0_DIAG(manifestStage("manifest-open"));
   AssetFile& manifest = store.manifestFile();
   if (!manifest.open(kWwwAssetManifestPath))
     return failure(Status::ReadError, IntegrityStatus::Failed,
                    ContractStatus::Unverifiable, kWwwAssetManifestPath);
+  M0_DIAG(manifestSize(manifest.size()));
+  M0_DIAG(manifestStage("header-read"));
   uint8_t rawHeader[kHeaderSize];
-  if (manifest.size() < kHeaderSize ||
+  const bool shortHeader = manifest.size() < kHeaderSize;
+  if (shortHeader ||
       !readExact(manifest, rawHeader, sizeof(rawHeader))) {
     manifest.close();
-    return failure(Status::ManifestInvalid, IntegrityStatus::Failed,
+    return failure(shortHeader ? Status::ManifestInvalid : manifestReadFailure(), IntegrityStatus::Failed,
                    ContractStatus::Unverifiable, kWwwAssetManifestPath);
   }
+  M0_DIAG(manifestStage("header-decode-or-file-size"));
   ManifestHeader header{};
   if (!decodeHeader(rawHeader, header) || manifest.size() != header.totalSize) {
     manifest.close();
@@ -370,6 +405,7 @@ Report verify(AssetStore& store, uint16_t firmwareContract) {
   result.assetSetAvailable = true;
   std::memcpy(result.assetSetId, header.assetSet, sizeof(result.assetSetId));
 
+  M0_DIAG(manifestStage("asset-set-hash-init"));
   Sha256 setHash;
   uint8_t canonical[12];
   writeLe16(canonical, header.schema);
@@ -388,15 +424,19 @@ Report verify(AssetStore& store, uint16_t firmwareContract) {
   uint32_t recordsCrc = 0xFFFFFFFFU;
   uint8_t rawRecord[kEntrySize];
   for (std::size_t index = 0; index < header.entryCount; ++index) {
+    M0_DIAG(manifestStage("record-read", index));
     if (!readExact(manifest, rawRecord, sizeof(rawRecord))) {
       manifest.close();
-      return failure(Status::ManifestInvalid, IntegrityStatus::Failed,
+      return failure(manifestReadFailure(), IntegrityStatus::Failed,
                      result.contract, kWwwAssetManifestPath);
     }
+    M0_DIAG(manifestStage("record-decode-path-hash", index));
     AssetRecord record{};
     if (!decodeRecord(rawRecord, record) ||
-        std::strcmp(record.path, kCurrentWwwAssetPaths[index]) != 0 ||
-        !setHash.update(rawRecord, sizeof(rawRecord))) {
+        (M0_DIAG(manifestStage("record-path", index)),
+         std::strcmp(record.path, kCurrentWwwAssetPaths[index])) != 0 ||
+        !(M0_DIAG(manifestStage("record-hash-update", index)),
+          setHash.update(rawRecord, sizeof(rawRecord)))) {
       manifest.close();
       return failure(Status::ManifestInvalid, IntegrityStatus::Failed,
                      result.contract, kWwwAssetManifestPath);
@@ -406,28 +446,35 @@ Report verify(AssetStore& store, uint16_t firmwareContract) {
   manifest.close();
   uint8_t calculatedSet[kSha256Size];
   recordsCrc ^= 0xFFFFFFFFU;
-  if (recordsCrc != header.recordsCrc || !setHash.finish(calculatedSet) ||
-      !equalBytes(calculatedSet, header.assetSet, sizeof(calculatedSet)))
+  M0_DIAG(manifestStage("records-crc"));
+  if (recordsCrc != header.recordsCrc ||
+      !(M0_DIAG(manifestStage("asset-set-hash-finish")), setHash.finish(calculatedSet)) ||
+      !(M0_DIAG(manifestStage("asset-set-hash-compare")),
+        equalBytes(calculatedSet, header.assetSet, sizeof(calculatedSet))))
     return failure(Status::ManifestInvalid, IntegrityStatus::Failed,
                    result.contract, kWwwAssetManifestPath);
 
+  M0_DIAG(manifestStage("manifest-reopen-seek"));
   if (!manifest.open(kWwwAssetManifestPath) || !manifest.seek(kHeaderSize)) {
     manifest.close();
     return failure(Status::ReadError, IntegrityStatus::Failed, result.contract,
                    kWwwAssetManifestPath);
   }
   for (std::size_t index = 0; index < header.entryCount; ++index) {
+    M0_DIAG(manifestStage("record-read", index));
     if (!readExact(manifest, rawRecord, sizeof(rawRecord))) {
       manifest.close();
       return failure(Status::ReadError, IntegrityStatus::Failed, result.contract,
                      kWwwAssetManifestPath);
     }
+    M0_DIAG(manifestStage("record-decode-path-hash", index));
     AssetRecord record{};
     if (!decodeRecord(rawRecord, record)) {
       manifest.close();
       return failure(Status::ManifestInvalid, IntegrityStatus::Failed,
                      result.contract, kWwwAssetManifestPath);
     }
+    M0_DIAG(manifestStage("asset-open", index));
     AssetFile& asset = store.assetFile();
     if (!asset.open(record.path)) {
       manifest.close();
@@ -435,6 +482,7 @@ Report verify(AssetStore& store, uint16_t firmwareContract) {
                                                : Status::FileMissing,
                      IntegrityStatus::Failed, result.contract, record.path);
     }
+    M0_DIAG(manifestStage("asset-hash", index));
     uint8_t digest[kSha256Size];
     const Status assetStatus =
         hashAsset(asset, record, digest, result.bytesChecked);
@@ -456,12 +504,14 @@ Report verify(AssetStore& store, uint16_t firmwareContract) {
     ++result.filesChecked;
   }
   manifest.close();
+  M0_DIAG(manifestStage("contract"));
   if (result.contract != ContractStatus::Compatible) {
     result.status = Status::ContractMismatch;
     result.integrity = IntegrityStatus::Verified;
     result.wwwUsable = false;
     return result;
   }
+  M0_DIAG(manifestStage("ready"));
   result.status = Status::Ready;
   result.integrity = IntegrityStatus::Verified;
   result.wwwUsable = true;

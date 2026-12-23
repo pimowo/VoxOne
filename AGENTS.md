@@ -7,3 +7,9 @@
 - `reference/` jest tylko do odczytu. Nie modyfikuj jej.
 - Nie commituj, nie taguj ani nie pushuj bez wyraźnego polecenia użytkownika.
 - Techniczny checkpoint nie zmienia `VOXONE_VERSION`. Preferuj małe etapy zamiast szerokich refaktorów.
+
+## Stanowisko HIL
+
+- Kanoniczną normą funkcjonalną jest [docs/VOXONE_SPEC.md](docs/VOXONE_SPEC.md); inwentarz stanowiska, granice upoważnienia i procedurę testów opisuje [docs/HIL_LAB.md](docs/HIL_LAB.md).
+- Raspberry Pi `voxone-bridge` zapewnia dostęp do DIN0/S0/M0/L0 i ich VoxOneBT bez ręcznego przepinania. Do urządzeń zawsze używaj istniejących aliasów `/dev/voxone/*` z `docs/HIL_LAB.md`; nie zastępuj ich `/dev/ttyACM*` lub `/dev/ttyUSB*` ani nie zmieniaj mapowania bez wykrycia rzeczywistego problemu. Przed programowaniem potwierdź zgodność aliasu z fizycznym urządzeniem i profilem; sama obecność portu nie jest wynikiem HIL.
+- Właściciel zezwala na kontrolowane flashowanie i automatyczny HIL dopiero po zamknięciu wymaganych poprawek i zweryfikowaniu kompletu obrazów danego RC, według bramek w `docs/HIL_LAB.md`. Nie obejmuje to eksperymentów destrukcyjnych ani niezweryfikowanych obrazów.

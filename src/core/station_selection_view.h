@@ -15,6 +15,18 @@ struct StationSelectionView {
   }
 };
 
+enum class StationCommitAction : uint8_t { CloseOnly, SelectOnly, Play };
+
+inline StationCommitAction stationCommitAction(uint16_t selected,
+                                               uint16_t current,
+                                               bool webActive,
+                                               bool playIntent) {
+  if (selected == 0 || selected == current)
+    return StationCommitAction::CloseOnly;
+  return webActive && playIntent ? StationCommitAction::Play
+                                 : StationCommitAction::SelectOnly;
+}
+
 inline StationSelectionView stationSelectionView(uint16_t total,
                                                  uint16_t selected,
                                                  uint16_t playing,

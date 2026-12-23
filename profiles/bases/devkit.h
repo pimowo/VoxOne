@@ -13,7 +13,6 @@
 #define I2S_DOUT 4
 #define I2S_BCLK 5
 #define I2S_LRC 6
-#define I2S_INTERNAL false
 #define VOXONE_DAC_XSMT_PIN 255
 
 #define POWER_BUTTON_PIN 42

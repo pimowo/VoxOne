@@ -161,8 +161,8 @@ void testStrictHandshakeAndFakeUpgradeCannotBypassHttp() {
   unsigned writes = 0;
   for (const char* path : protectedPosts) {
     const std::string raw = std::string("POST ") + path +
-        " HTTP/1.1\r\nHost: 192.168.1.44\r\n"
-        "Origin: http://192.168.1.44\r\nUpgrade: websocket\r\n"
+        " HTTP/1.1\r\nHost: 192.0.2.14\r\n"
+        "Origin: http://192.0.2.14\r\nUpgrade: websocket\r\n"
         "Content-Length: 64\r\n\r\n";
     assert(parseAsyncWebRequestSignals(raw).handshake.requestedWebsocket);
     const SecurityHttpDecision decision = evaluateRawProtectedRequest(raw);
@@ -173,48 +173,48 @@ void testStrictHandshakeAndFakeUpgradeCannotBypassHttp() {
   assert(writes == 0);
 
   const SecurityHttpDecision protectedGet = evaluateRawProtectedRequest(
-      "GET /api/stations HTTP/1.1\r\nHost: 192.168.1.44\r\n"
+      "GET /api/stations HTTP/1.1\r\nHost: 192.0.2.14\r\n"
       "Upgrade: WebSocket\r\n\r\n");
   assert(!protectedGet.allowed && !protectedGet.websocketHandshake &&
          protectedGet.httpStatus == 401);
 
   const SecurityHttpDecision foreign = evaluateRawProtectedRequest(
-      "GET /not-a-route HTTP/1.1\r\nHost: 192.168.1.44\r\n"
+      "GET /not-a-route HTTP/1.1\r\nHost: 192.0.2.14\r\n"
       "Upgrade: websocket\r\n\r\n");
   assert(!foreign.allowed && !foreign.websocketHandshake &&
          foreign.httpStatus == 404);
 
   const SecurityHttpDecision wrongMethod = evaluateRawProtectedRequest(
-      "POST /ws HTTP/1.1\r\nHost: 192.168.1.44\r\n"
-      "Origin: http://192.168.1.44\r\nUpgrade: websocket\r\n"
+      "POST /ws HTTP/1.1\r\nHost: 192.0.2.14\r\n"
+      "Origin: http://192.0.2.14\r\nUpgrade: websocket\r\n"
       "Content-Length: 1\r\n\r\n");
   assert(!wrongMethod.allowed && !wrongMethod.websocketHandshake &&
          wrongMethod.httpStatus == 405);
 
   const SecurityHttpDecision websocket = evaluateRawProtectedRequest(
-      "GET /ws HTTP/1.1\r\nHost: 192.168.1.44\r\n"
-      "Origin: http://192.168.1.44\r\nConnection: keep-alive, Upgrade\r\n"
+      "GET /ws HTTP/1.1\r\nHost: 192.0.2.14\r\n"
+      "Origin: http://192.0.2.14\r\nConnection: keep-alive, Upgrade\r\n"
       "Upgrade: websocket\r\nSec-WebSocket-Version: 13\r\n"
       "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n", true);
   assert(websocket.allowed && websocket.websocketHandshake);
 
   const SecurityHttpDecision noSession = evaluateRawProtectedRequest(
-      "GET /ws HTTP/1.1\r\nHost: 192.168.1.44\r\n"
-      "Origin: http://192.168.1.44\r\nConnection: Upgrade\r\n"
+      "GET /ws HTTP/1.1\r\nHost: 192.0.2.14\r\n"
+      "Origin: http://192.0.2.14\r\nConnection: Upgrade\r\n"
       "Upgrade: websocket\r\nSec-WebSocket-Version: 13\r\n"
       "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n");
   assert(!noSession.allowed && noSession.websocketHandshake &&
          noSession.httpStatus == 401);
 
   const SecurityHttpDecision malformed = evaluateRawProtectedRequest(
-      "GET /ws HTTP/1.1\r\nHost: 192.168.1.44\r\n"
-      "Origin: http://192.168.1.44\r\nUpgrade: websocket\r\n\r\n");
+      "GET /ws HTTP/1.1\r\nHost: 192.0.2.14\r\n"
+      "Origin: http://192.0.2.14\r\nUpgrade: websocket\r\n\r\n");
   assert(!malformed.allowed && malformed.websocketHandshake &&
          malformed.status == SecurityAccessStatus::InvalidHandshake &&
          malformed.httpStatus == 400);
 
   const SecurityHttpDecision ordinaryGetWs = evaluateRawProtectedRequest(
-      "GET /ws HTTP/1.1\r\nHost: 192.168.1.44\r\n\r\n");
+      "GET /ws HTTP/1.1\r\nHost: 192.0.2.14\r\n\r\n");
   assert(!ordinaryGetWs.allowed && !ordinaryGetWs.websocketHandshake &&
          ordinaryGetWs.httpStatus == 405);
 }
@@ -249,6 +249,7 @@ void testSubprotocolAndCommandContract() {
   assert(securityWebSocketCommandAllowed("scrollsettings"));
   assert(securityWebSocketCommandAllowed("playurl"));
   assert(securityWebSocketCommandAllowed("ha_play"));
+  assert(securityWebSocketCommandAllowed("pause"));
   assert(securityWebSocketCommandAllowed("encoderuireversed"));
   for (const char* retired : {"ballance", "play", "vol", "volume",
                               "brightness", "screenon", "abuff", "boot",
@@ -373,6 +374,47 @@ void testPublicReadinessAndFailClosedPaths() {
   assert(!securityHttpPathRepresentationAllowed("/api\\ready", 10));
   const char control[] = {'/', 'a', 'p', 'i', '\r', 'x', '\0'};
   assert(!securityHttpPathRepresentationAllowed(control, 6));
+}
+
+// Exercise the production policy AND HTTP mapping, with diagnostics on/off.
+void testStorageDiagnosticsHttpAccess() {
+  for (auto state : {SecurityState::Unconfigured, SecurityState::LegacyUnclaimed,
+                     SecurityState::Open, SecurityState::Protected,
+                     SecurityState::Locked}) {
+    for (bool provisioning : {false, true}) {
+      for (bool recovery : {false, true}) {
+        auto access = request(state, SecurityAccessMethod::Get,
+                              "/api/diagnostics/storage");
+        access.provisioningMode = provisioning;
+        access.recoveryMode = recovery;
+        auto decision = evaluateSecurityHttpRequest(access, true, false);
+#if defined(VOXONE_M0_STORAGE_DIAGNOSTICS) && VOXONE_M0_STORAGE_DIAGNOSTICS
+        assert(decision.allowed && decision.httpStatus == 200);
+        access.hostValid = false;
+        assert(evaluateSecurityHttpRequest(access, true, false).httpStatus == 403);
+        access.hostValid = true;
+        access.originPresent = true;
+        access.originValid = false;
+        assert(evaluateSecurityHttpRequest(access, true, false).httpStatus == 403);
+        access.originValid = true;
+        for (auto method : {SecurityAccessMethod::Post, SecurityAccessMethod::Put,
+                            SecurityAccessMethod::Delete, SecurityAccessMethod::Patch,
+                            SecurityAccessMethod::Head, SecurityAccessMethod::Options,
+                            SecurityAccessMethod::WebSocketHandshake}) {
+          access.method = method;
+          decision = evaluateSecurityHttpRequest(access, true, false);
+          assert(!decision.allowed && decision.httpStatus == 405);
+        }
+#else
+        assert(!decision.allowed && decision.httpStatus == 404 &&
+               decision.status == SecurityAccessStatus::UnknownRoute);
+#endif
+        access.method = SecurityAccessMethod::Get;
+        access.path = "/api/diagnostics/storage/";
+        assert(evaluateSecurityHttpRequest(access, true, false).httpStatus == 404);
+      }
+    }
+  }
 }
 
 void testUploadAuthorizationPrecedesEveryWrite() {
@@ -551,6 +593,7 @@ void testBuildSwitchIsMonotonic() {
 }  // namespace
 
 int main() {
+  testStorageDiagnosticsHttpAccess();
   testPowerRestAccess();
   testDisabledAndWebSocketEnforced();
   testStrictHandshakeAndFakeUpgradeCannotBypassHttp();

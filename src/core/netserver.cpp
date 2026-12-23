@@ -1,13 +1,22 @@
+#include "m0_playlist_repair_runtime.h"
+#if defined(VOXONE_M0_PLAYLIST_REPAIR) && VOXONE_M0_PLAYLIST_REPAIR
+#include "m0_playlist_repair_request.h"
+#endif
+#line 1
+#include "m0_storage_diagnostics.h"
+#include "m0_hil_readonly.h"
 #include "options.h"
 #include "system_operation_state.h"
 #include "update_progress.h"
 #include "update_restart_coordinator.h"
+#include "system_restart.h"
 #include "update_runtime_guard.h"
 #include "ota_boot_runtime.h"
 #include "web_update_state.h"
 #include "bt_update_progress.h"
 #include "source_manager.h"
 #include "bt_link.h"
+#include "bt_name_contract.h"
 #include "../hardware/hardware_descriptor.h"
 #include "../hardware/runtime_hardware_web.h"
 #if defined(CONFIG_IDF_TARGET_ESP32S3) && VOXONE_HAS_BT && \
@@ -38,6 +47,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include "config.h"
+#include "tft_theme_support.h"
 #include "audio_runtime_config.h"
 #include "config_restore.h"
 #include "configuration_mutation.h"
@@ -60,6 +70,7 @@
 #include "netserver.h"
 #include "netserver_backpressure.h"
 #include "player.h"
+#include "folder_playback_runtime.h"
 #include "source_media_request.h"
 #include "sd_card.h"
 #include "serialcli.h"
@@ -272,9 +283,11 @@ void handleDlnaServers(AsyncWebServerRequest *request);
 void handleDlnaSelect(AsyncWebServerRequest *request);
 void handleDlnaBrowse(AsyncWebServerRequest *request);
 void handleDlnaPlay(AsyncWebServerRequest *request);
+void handleDlnaMode(AsyncWebServerRequest *request);
 void handleSdServers(AsyncWebServerRequest *request);
 void handleSdBrowse(AsyncWebServerRequest *request);
 void handleSdPlay(AsyncWebServerRequest *request);
+void handleSdMode(AsyncWebServerRequest *request);
 void handleStationsMutation(AsyncWebServerRequest *request);
 void handleStationMetadata(AsyncWebServerRequest *request);
 void handleStationsExport(AsyncWebServerRequest *request);
@@ -285,6 +298,8 @@ void handleHardwareConfigRead(AsyncWebServerRequest *request);
 void handleHardwareConfigSave(AsyncWebServerRequest *request);
 void handleHaSettingsRead(AsyncWebServerRequest *request);
 void handleHaSettingsSave(AsyncWebServerRequest *request);
+void handleBtNameRead(AsyncWebServerRequest *request);
+void handleBtNameSave(AsyncWebServerRequest *request);
 void handleConfigOperationRead(AsyncWebServerRequest *request);
 void handleDisplayThemeRead(AsyncWebServerRequest *request);
 void handleDisplayThemeSave(AsyncWebServerRequest *request);
@@ -308,7 +323,7 @@ void handleNotFound(AsyncWebServerRequest * request);
 void onWsEvent(AsyncWebSocket *server, AsyncWebSocketClient *client, AwsEventType type, void *arg, uint8_t *data, size_t len);
 static bool deviceApiAuthorized(AsyncWebServerRequest* request);
 
-uint32_t webUpdateRebootAt = 0;
+SystemRestartDeadline systemRestartDeadline;
 namespace {
 SystemOperationState systemOperationState;
 UpdateRuntimeGuard updateRuntimeGuard;
@@ -366,8 +381,7 @@ void finishFailedUpdateAudio(bool aborted = false, bool storageReady = true) {
 }
 
 void scheduleSystemRestart(const char* source) {
-  if (systemOperationState.restartPending()) return;
-  webUpdateRebootAt = millis() + 1500;
+  if (!systemRestartDeadline.request(millis())) return;
   systemOperationState.restartRequested();
   Serial.printf("##[%s]# restart pending\n", source);
 }
@@ -785,6 +799,14 @@ bool systemUpdateAudioBlocked() {
 void systemUpdateRadioStopped() { systemOperationState.radioStopped(); }
 
 void requestSystemRestart() { scheduleSystemRestart("SYSTEM"); }
+
+void serviceSystemRestart() {
+  // No display, player, USB logging or web queue dependency. Also serviced
+  // while setup waits for its display handoff, after HTTP is already live.
+  if (systemRestartPending() && systemRestartDeadline.due(millis()))
+    ESP.restart();
+}
+
 
 namespace {
 
@@ -1216,11 +1238,15 @@ bool NetServer::begin(bool quiet) {
     webserver.on(voxone::dlna::kSelectRoute, HTTP_POST, handleDlnaSelect);
     webserver.on(voxone::dlna::kBrowseRoute, HTTP_GET, handleDlnaBrowse);
     webserver.on(voxone::dlna::kPlayRoute, HTTP_POST, handleDlnaPlay);
+    webserver.on("/api/dlna/mode", HTTP_GET, handleDlnaMode);
+    webserver.on("/api/dlna/mode", HTTP_POST, handleDlnaMode);
   }
   if (voxone::hardware::hardwareCapabilities().supportsSdCard) {
     webserver.on("/api/sd/servers", HTTP_GET, handleSdServers);
     webserver.on("/api/sd/browse", HTTP_GET, handleSdBrowse);
     webserver.on("/api/sd/play", HTTP_POST, handleSdPlay);
+    webserver.on("/api/sd/mode", HTTP_GET, handleSdMode);
+    webserver.on("/api/sd/mode", HTTP_POST, handleSdMode);
   }
   webserver.on("/api/stations/add", HTTP_POST, handleStationsMutation);
   webserver.on("/api/stations/edit", HTTP_POST, handleStationsMutation);
@@ -1231,6 +1257,8 @@ bool NetServer::begin(bool quiet) {
   webserver.on("/api/hardware", HTTP_POST, handleHardwareConfigSave);
   webserver.on("/api/ha", HTTP_GET, handleHaSettingsRead);
   webserver.on("/api/ha", HTTP_POST, handleHaSettingsSave);
+  webserver.on("/api/bt/name", HTTP_GET, handleBtNameRead);
+  webserver.on("/api/bt/name", HTTP_POST, handleBtNameSave);
   webserver.on("/api/config/operation", HTTP_GET, handleConfigOperationRead);
   webserver.on("/api/display/theme", HTTP_GET, handleDisplayThemeRead);
   webserver.on("/api/display/theme", HTTP_POST, handleDisplayThemeSave);
@@ -1255,6 +1283,48 @@ bool NetServer::begin(bool quiet) {
   webserver.on(voxone::security::kSecurityManageRoute, HTTP_POST,
                handleSecurityManage);
   webserver.on("/api/wifi/scan", HTTP_GET, handleWifiScan);
+#if defined(VOXONE_M0_STORAGE_DIAGNOSTICS) && VOXONE_M0_STORAGE_DIAGNOSTICS
+  webserver.on(voxone::storage_diag::kRoute, HTTP_GET,
+      [](AsyncWebServerRequest* request) {
+    // AccessGate already validated the exact route, method, Host and Origin.
+    // Never perform storage I/O or take SECURITY/configuration locks here.
+    constexpr size_t capacity = voxone::storage_diag::kJsonCapacity;
+    auto* body = static_cast<char*>(std::malloc(capacity));
+    if (!body) {
+      request->send(503, "application/json", "{\"error\":\"diagnostic_memory\"}");
+      return;
+    }
+    const auto report = voxone::storage_diag::snapshot();
+    bool formatted = voxone::storage_diag::formatJson(report, body, capacity,
+        webBootId, voxone::first_boot_transaction::deviceFirstBootTransactionBlocked());
+#if defined(VOXONE_M0_HIL_READONLY) && VOXONE_M0_HIL_READONLY
+    formatted = formatted && voxone::storage_diag::formatHilJson(body,capacity);
+#endif
+#if defined(VOXONE_M0_PLAYLIST_REPAIR) && VOXONE_M0_PLAYLIST_REPAIR
+    formatted = formatted && voxone::m0_repair::appendJson(body,capacity);
+#endif
+#line 1277
+    auto* response = request->beginResponse(formatted ? 200 : 500,
+        "application/json; charset=utf-8", formatted ? body : "{\"error\":\"diagnostic_format\"}");
+    std::free(body);
+    response->addHeader("Cache-Control", "no-store, max-age=0");
+    response->addHeader("X-Content-Type-Options", "nosniff");
+    response->addHeader("Referrer-Policy", "no-referrer");
+    request->send(response);
+  });
+#endif
+#if defined(VOXONE_M0_PLAYLIST_REPAIR) && VOXONE_M0_PLAYLIST_REPAIR
+  voxone::m0_repair::startWorker();
+  webserver.on(voxone::m0_repair::route, HTTP_POST, [](AsyncWebServerRequest* request) {
+    char boot[9];std::snprintf(boot,sizeof(boot),"%08lx",static_cast<unsigned long>(webBootId));
+    const bool ok=request->header("X-M0-Boot")==boot &&
+        voxone::m0_repair::queue(request->header("X-M0-Approval").c_str(),
+          request->header("X-M0-Dump-SHA256").c_str(),request->header("X-M0-Confirm").c_str());
+    request->send(ok?202:403,"application/json",ok?"{\"repair\":\"queued\"}":"{\"error\":\"repair_not_authorized\"}");
+#line 1284
+  });
+#endif
+#line 1286
   webserver.on("/api/ready", HTTP_GET, [](AsyncWebServerRequest* request) {
     voxone::ota::reportHttpApiProbe();
     char ota[448];
@@ -1500,6 +1570,7 @@ static void formatWebStatus(char* output, size_t capacity) {
   sourceView.connected = source.connected;
   sourceView.playback = source.playback;
   sourceView.sampleRate = source.sampleRate;
+  sourceView.btName = source.btName;
   sourceView.peerName = source.peerName;
   sourceView.artist = source.artist;
   sourceView.title = source.title;
@@ -1509,6 +1580,9 @@ static void formatWebStatus(char* output, size_t capacity) {
   const char* btFirmware = "";
   const char* btName = "";
   const char* btCapabilities = "";
+  const char* btControlResult = "";
+  unsigned long btControlRequest = 0;
+  bool btControlPending = false;
 #if VOXONE_HAS_BT && VOXONE_PIN_MAP_COMPLETE
   const BtLinkState& link = btLink.state();
   btOnline = link.runtimeAvailable;
@@ -1518,21 +1592,33 @@ static void formatWebStatus(char* output, size_t capacity) {
     btFirmware = link.firmwareVersion;
     btName = link.btName;
     btCapabilities = link.capabilities;
+    btControlResult = link.controlResult;
+    btControlRequest = link.controlRequest;
+    btControlPending = link.controlPending;
   }
 #endif
+  const AudioPcmTelemetry pcm = player.pcmTelemetry();
   const WebStatusView status = selectWebStatusView(
       sourceView, config.station.name, radioMetadata, radioArtist, radioTitle,
       getFormat(config.configFmt), config.station.bitrate,
-      player.decodedSampleRate());
+      player.decodedSampleRate(), decodedAudioCodecName(pcm.codec),
+      pcm.bitrate / 1000U,
+      pcm.sampleRate, pcm.framesWritten, pcm.bytesWritten);
+  char selectedFile[voxone::folder_sequence::kIdentityBytes]{};
+  if (sourceView.kind == DisplaySourceKind::Dlna)
+    voxone::folder_playback::selectedFile(SourceId::Dlna, selectedFile,
+                                          sizeof(selectedFile));
+  else if (sourceView.kind == DisplaySourceKind::Local)
+    voxone::folder_playback::selectedFile(SourceId::Local, selectedFile,
+                                          sizeof(selectedFile));
   const uint8_t sourceMask = sourceManagerSourceMask();
   char availableSources[80];
   const int availableLength = snprintf(
       availableSources, sizeof(availableSources),
-      "\"radio\"%s%s%s%s%s",
+      "\"radio\"%s%s%s%s",
       sourceIncluded(sourceMask, SourceId::Bluetooth) ? ",\"bt\"" : "",
       sourceIncluded(sourceMask, SourceId::HomeAssistant) ? ",\"ha\"" : "",
       sourceIncluded(sourceMask, SourceId::Dlna) ? ",\"dlna\"" : "",
-      sourceIncluded(sourceMask, SourceId::Aux) ? ",\"aux\"" : "",
       sourceIncluded(sourceMask, SourceId::Local) ? ",\"local\"" : "");
   if (availableLength < 0 ||
       static_cast<size_t>(availableLength) >= sizeof(availableSources)) {
@@ -1551,6 +1637,7 @@ static void formatWebStatus(char* output, size_t capacity) {
       !appendWebStatusText(output, capacity, used, ",\"codec\":\"", status.codec) ||
       !appendWebStatusText(output, capacity, used, ",\"playback\":\"", status.playback) ||
       !appendWebStatusText(output, capacity, used, ",\"transport\":\"", status.transport) ||
+      !appendWebStatusText(output, capacity, used, ",\"selectedFile\":\"", selectedFile) ||
       !appendWebStatusLiteral(output, capacity, used, ",\"btModule\":{\"firmware\":\"") ||
       !appendWebStatusText(output, capacity, used, "", btFirmware) ||
       !appendWebStatusText(output, capacity, used, ",\"name\":\"", btName) ||
@@ -1559,9 +1646,12 @@ static void formatWebStatus(char* output, size_t capacity) {
     return;
   }
   const int tail = snprintf(output + used, capacity - used,
-      ",\"online\":%s,\"protocol\":%u},\"bitrate\":%u,\"sampleRate\":%lu,\"btConnected\":%s,\"availableSources\":[%s],\"volume100\":%u,\"muted\":%s,\"lineOutEnabled\":%s,\"lineOutVolume\":%u}}",
-      btOnline ? "true" : "false", btProtocol,
+      ",\"online\":%s,\"protocol\":%u,\"controlRequest\":%lu,\"controlPending\":%s,\"controlResult\":\"%s\"},\"bitrate\":%u,\"sampleRate\":%lu,\"pcmFrames\":%lu,\"pcmBytes\":%lu,\"btConnected\":%s,\"availableSources\":[%s],\"volume100\":%u,\"muted\":%s,\"lineOutEnabled\":%s,\"lineOutVolume\":%u}}",
+      btOnline ? "true" : "false", btProtocol, btControlRequest,
+      btControlPending ? "true" : "false", btControlResult,
       status.bitrate, static_cast<unsigned long>(status.sampleRate),
+      static_cast<unsigned long>(status.pcmFrames),
+      static_cast<unsigned long>(status.pcmBytes),
       btPhoneConnected ? "true" : "false",
       availableSources,
       volume.userVolume, volume.muted ? "true" : "false",
@@ -1815,6 +1905,8 @@ void handleDlnaSelect(AsyncWebServerRequest* request) {
   String body;
   switch (voxone::dlna::selectServer(index, ip, body)) {
     case voxone::dlna::SelectResult::Selected:
+      if (sourceManagerActiveSource() == SourceId::Dlna)
+        player.sendCommand({PR_STOP, 0});
       stationsReply(request, 200, body);
       break;
     case voxone::dlna::SelectResult::Invalid:
@@ -1825,6 +1917,9 @@ void handleDlnaSelect(AsyncWebServerRequest* request) {
       break;
     case voxone::dlna::SelectResult::NoMemory:
       stationsReply(request, 503, R"({"error":"insufficient_memory"})");
+      break;
+    case voxone::dlna::SelectResult::StorageError:
+      stationsReply(request, 500, R"({"error":"server_preference_save_failed"})");
       break;
   }
 }
@@ -1858,9 +1953,27 @@ void handleDlnaBrowse(AsyncWebServerRequest* request) {
     stationsReply(request, 400, R"({"error":"bad_parent"})");
     return;
   }
+  uint32_t startingIndex = 0;
+  uint32_t requestedCount = voxone::dlna::kMaxBrowseItems;
+  for (const char* key : {"start", "count"}) {
+    if (!request->hasParam(key)) continue;
+    const String& raw = request->getParam(key)->value();
+    char* end = nullptr;
+    const unsigned long parsed = strtoul(raw.c_str(), &end, 10);
+    if (!raw.length() || raw[0] < '0' || raw[0] > '9' ||
+        !end || *end || parsed > UINT32_MAX ||
+        (key[0] == 'c' && (parsed == 0 ||
+                           parsed > voxone::dlna::kMaxBrowseItems))) {
+      stationsReply(request, 400, R"({"error":"bad_page"})");
+      return;
+    }
+    if (key[0] == 's') startingIndex = static_cast<uint32_t>(parsed);
+    else requestedCount = static_cast<uint32_t>(parsed);
+  }
   uint32_t job = 0;
   const voxone::dlna::StartResult result =
-      voxone::dlna::startBrowse(parent.c_str(), job);
+      voxone::dlna::startBrowse(parent.c_str(), job, startingIndex,
+                               requestedCount);
   switch (result) {
     case voxone::dlna::StartResult::Busy:
       stationsReply(request, 429, R"({"error":"dlna_busy"})");
@@ -1892,17 +2005,25 @@ void handleDlnaPlay(AsyncWebServerRequest* request) {
   const String& title = request->hasParam("title", true)
                             ? request->getParam("title", true)->value()
                             : defaultTitle;
-  voxone::source_media::RequestStorage playback{};
   if (!voxone::source_media::isSafeUrl(url.c_str(), url.length()) ||
-      title.length() >= sizeof(playback.title)) {
+      title.length() >= voxone::source_media::kMetadataCapacity) {
     stationsReply(request, 400, R"({"error":"invalid_dlna_item"})");
     return;
   }
-  strlcpy(playback.url, url.c_str(), sizeof(playback.url));
-  strlcpy(playback.title, title.length() ? title.c_str() : "DLNA",
-          sizeof(playback.title));
-  player.requestSourceMedia(
-      playback.view(voxone::source_media::Source::Dlna, true));
+  uint32_t browseJob = 0;
+  size_t itemIndex = 0;
+  voxone::dlna::BrowseItem item{};
+  if (!voxone::dlna::findBrowseItemByUrl(
+          url.c_str(), browseJob, itemIndex, item) ||
+      !voxone::dlna::validObjectId(item.parentId)) {
+    stationsReply(request, 409, R"({"error":"catalogue_unavailable"})");
+    return;
+  }
+  if (!voxone::folder_playback::selectDlna(
+          browseJob, itemIndex, item.parentId)) {
+    stationsReply(request, 409, R"({"error":"media_request_rejected"})");
+    return;
+  }
   stationsReply(request, 202, R"({"status":"starting","source":"dlna"})");
 }
 
@@ -1952,17 +2073,34 @@ void handleSdBrowse(AsyncWebServerRequest* request) {
   const String& path = request->hasParam("path")
                            ? request->getParam("path")->value()
                            : rootPath;
+  size_t startingIndex = 0;
+  if (request->hasParam("start")) {
+    const String& raw = request->getParam("start")->value();
+    char* end = nullptr;
+    const unsigned long parsed = strtoul(raw.c_str(), &end, 10);
+    if (!raw.length() || raw[0] < '0' || raw[0] > '9' ||
+        !end || *end) {
+      stationsReply(request, 400, R"({"error":"bad_page"})");
+      return;
+    }
+    startingIndex = static_cast<size_t>(parsed);
+  }
   std::unique_ptr<voxone::sd_card::BrowseListing> listing(
       new (std::nothrow) voxone::sd_card::BrowseListing());
   if (!listing) {
     stationsReply(request, 503, R"({"error":"insufficient_memory"})");
     return;
   }
-  const auto status = voxone::sd_card::browse(path.c_str(), *listing);
+  const auto status = voxone::sd_card::browse(path.c_str(), *listing,
+                                               startingIndex);
   if (status != voxone::sd_card::Status::Ok) {
     stationsReply(request, sdHttpStatus(status),
                   String("{\"error\":\"") +
                       voxone::sd_card::statusName(status) + "\"}");
+    return;
+  }
+  if (startingIndex > listing->total) {
+    stationsReply(request, 409, R"({"error":"page_out_of_range"})");
     return;
   }
   String body;
@@ -1973,8 +2111,16 @@ void handleSdBrowse(AsyncWebServerRequest* request) {
   body += static_cast<unsigned>(listing->count);
   body += R"(,"totalMatches":)";
   body += static_cast<unsigned>(listing->total);
-  body += R"(,"truncated":)";
+  body += R"(,"startingIndex":)";
+  body += static_cast<unsigned>(listing->startingIndex);
+  body += R"(,"nextIndex":)";
+  body += static_cast<unsigned>(listing->startingIndex + listing->count);
+  body += R"(,"complete":)";
+  body += listing->startingIndex == 0 && !listing->truncated ? "true" : "false";
+  body += R"(,"hasMore":)";
   body += listing->truncated ? "true" : "false";
+  body += R"(,"truncated":)";
+  body += listing->startingIndex != 0 || listing->truncated ? "true" : "false";
   body += R"(,"items":[)";
   for (size_t index = 0; index < listing->count; ++index) {
     if (index) body += ',';
@@ -2010,22 +2156,77 @@ void handleSdPlay(AsyncWebServerRequest* request) {
                       voxone::sd_card::statusName(status) + "\"}");
     return;
   }
-  voxone::source_media::RequestStorage playback{};
   static const String defaultTitle("Karta SD");
   const String& title = request->hasParam("title", true)
                             ? request->getParam("title", true)->value()
                             : defaultTitle;
-  if (title.length() >= sizeof(playback.title)) {
+  if (title.length() >= voxone::source_media::kMetadataCapacity) {
     stationsReply(request, 400, R"({"error":"invalid_sd_title"})");
     return;
   }
-  strlcpy(playback.url, path.c_str(), sizeof(playback.url));
-  strlcpy(playback.title, title.length() ? title.c_str() : "Karta SD",
-          sizeof(playback.title));
-  player.requestSourceMedia(
-      playback.view(voxone::source_media::Source::Local, true));
+  const int separator = path.lastIndexOf('/');
+  if (separator < 0) {
+    stationsReply(request, 400, R"({"error":"invalid_sd_path"})");
+    return;
+  }
+  const String folder = separator == 0 ? String("/")
+                                       : path.substring(0, separator);
+  if (!voxone::folder_playback::selectSd(folder.c_str(), path.c_str())) {
+    stationsReply(request, 409, R"({"error":"media_request_rejected"})");
+    return;
+  }
   stationsReply(request, 202,
                 R"({"status":"starting","source":"local"})");
+}
+
+const char* mediaModeName(voxone::folder_sequence::Mode mode) {
+  switch (mode) {
+    case voxone::folder_sequence::Mode::RepeatOne: return "repeat_one";
+    case voxone::folder_sequence::Mode::RepeatFolder: return "repeat_folder";
+    case voxone::folder_sequence::Mode::ShuffleFolder: return "shuffle_folder";
+  }
+  return "repeat_folder";
+}
+
+void handleMediaMode(AsyncWebServerRequest* request, SourceId source) {
+  if (request->method() == HTTP_POST) {
+    if (!powerManager.controlCommandsAllowed()) {
+      stationsReply(request, 409, R"({"error":"power_not_ready"})");
+      return;
+    }
+    if (!request->hasParam("mode", true)) {
+      stationsReply(request, 400, R"({"error":"missing_mode"})");
+      return;
+    }
+    const String& requested = request->getParam("mode", true)->value();
+    voxone::folder_sequence::Mode mode;
+    if (requested == "repeat_one")
+      mode = voxone::folder_sequence::Mode::RepeatOne;
+    else if (requested == "repeat_folder")
+      mode = voxone::folder_sequence::Mode::RepeatFolder;
+    else if (requested == "shuffle_folder")
+      mode = voxone::folder_sequence::Mode::ShuffleFolder;
+    else {
+      stationsReply(request, 400, R"({"error":"invalid_mode"})");
+      return;
+    }
+    if (!voxone::folder_playback::setMode(source, mode)) {
+      stationsReply(request, 500, R"({"error":"mode_save_failed"})");
+      return;
+    }
+  }
+  stationsReply(request, 200,
+                String(R"({"mode":")") +
+                    mediaModeName(voxone::folder_playback::mode(source)) +
+                    R"(","saved":true})");
+}
+
+void handleDlnaMode(AsyncWebServerRequest* request) {
+  handleMediaMode(request, SourceId::Dlna);
+}
+
+void handleSdMode(AsyncWebServerRequest* request) {
+  handleMediaMode(request, SourceId::Local);
 }
 namespace {
 
@@ -2158,9 +2359,39 @@ voxone::security::SecurityHttpDecision authorizeHttpRequest(
     AsyncWebServerRequest* request,
     voxone::security::SecuritySessionBinding* websocketBinding) {
   using namespace voxone::security;
-  if (voxone::first_boot_transaction::deviceFirstBootTransactionBlocked())
+#if defined(VOXONE_M0_PLAYLIST_REPAIR) && VOXONE_M0_PLAYLIST_REPAIR
+  if(request->url()==voxone::m0_repair::route) {
+    unsigned counts[5]={};unsigned h=0;
+    for(const char* key : {"Host","X-M0-Boot","X-M0-Approval","X-M0-Dump-SHA256","X-M0-Confirm"}) {
+      for(size_t i=0;i<request->headers();++i)if(request->headerName(i).equalsIgnoreCase(key))++counts[h];
+      ++h;
+    }
+    const bool allowed=voxone::m0_repair::requestAllowed(request->method()==HTTP_POST,
+        request->requestedConnType()==RCT_WS,request->contentLength(),request->params(),
+        request->host().c_str(),request->hasHeader("Origin"),request->hasHeader("Transfer-Encoding"),counts);
+    return {allowed?SecurityAccessStatus::Allowed:SecurityAccessStatus::Locked,
+            static_cast<uint16_t>(allowed?200:403),allowed,false};
+  }
+#endif
+#line 2194
+#if defined(VOXONE_M0_HIL_READONLY) && VOXONE_M0_HIL_READONLY
+  if(!voxone::storage_diag::hilHttpAllowed(request->method()==HTTP_GET,
+       request->requestedConnType()==RCT_WS,request->url().c_str()))
+    return {SecurityAccessStatus::Locked,423,false,request->requestedConnType()==RCT_WS};
+#endif
+  if (voxone::first_boot_transaction::deviceFirstBootTransactionBlocked()
+#if defined(VOXONE_M0_STORAGE_DIAGNOSTICS) && VOXONE_M0_STORAGE_DIAGNOSTICS
+      && !voxone::storage_diag::blockedReadAllowed(request->method() == HTTP_GET,
+          request->requestedConnType() == RCT_WS, request->url().c_str(),
+          request->url().length())
+#endif
+      )
     return {SecurityAccessStatus::Locked, 503, false,
             request->requestedConnType() == RCT_WS};
+  if (powerManager.standby() && request->method() != HTTP_GET &&
+      !(request->method() == HTTP_POST &&
+        request->url() == "/api/security/login"))
+    return {SecurityAccessStatus::Locked, 423, false, false};
   SecurityAccessMethod accessMethod =
       securityAccessMethod(request->method());
   SecurityWebSocketHandshake handshake{
@@ -2840,7 +3071,10 @@ bool executeRestConfig(uint32_t ticket) {
     persisted = config.setTftTheme(theme);
   } else if (operation->kind == Kind::PowerMode) {
     PowerMode mode = MODE_SOFT_STANDBY;
-    if (!voxone::power_mode::parseApiName(operation->value, mode)) {
+    if (!voxone::power_mode::parseApiName(operation->value, mode) ||
+        !voxone::power_mode::available(
+            mode, voxone::hardware::powerOutputAssigned(
+                      voxone::hardware::currentHardware()))) {
       restConfigOperations.finish(*operation, Status::Failed, millis());
       return true;
     }
@@ -2900,6 +3134,99 @@ void handleHaSettingsSave(AsyncWebServerRequest* request) {
   enqueueRestConfig(request, voxone::rest_config::Kind::HaName, name.c_str());
 }
 
+void handleBtNameRead(AsyncWebServerRequest* request) {
+  if (!deviceApiAuthorized(request)) return;
+#if VOXONE_HAS_BT && VOXONE_PIN_MAP_COMPLETE
+  const BtLinkState link = btLink.state();
+  const BtLink::NameChange change = btLink.nameChange();
+  const bool supported = sourceIncluded(sourceManagerSourceMask(),
+                                        SourceId::Bluetooth);
+  const bool capable = supported && link.runtimeAvailable &&
+                       link.protocolVersion == 2 &&
+                       strstr(link.capabilities, "NAME_SET_1") != nullptr &&
+                       link.btName[0] != '\0' &&
+                       link.btDefaultName[0] != '\0';
+  const char* phase = change.phase == BtLink::NameChangePhase::Pending ? "pending"
+      : change.phase == BtLink::NameChangePhase::Applied ? "applied"
+      : change.phase == BtLink::NameChangePhase::Failed ? "failed" : "idle";
+  char body[480]{};
+  size_t used = 0;
+  if (!appendWebStatusLiteral(body, sizeof(body), used, "{\"supported\":") ||
+      !appendWebStatusLiteral(body, sizeof(body), used,
+                              supported ? "true" : "false") ||
+      !appendWebStatusLiteral(body, sizeof(body), used, ",\"online\":") ||
+      !appendWebStatusLiteral(body, sizeof(body), used,
+                              link.runtimeAvailable ? "true" : "false") ||
+      !appendWebStatusLiteral(body, sizeof(body), used,
+                              ",\"peerConnected\":") ||
+      !appendWebStatusLiteral(body, sizeof(body), used,
+                              link.connected ? "true" : "false") ||
+      !appendWebStatusLiteral(body, sizeof(body), used, ",\"capable\":") ||
+      !appendWebStatusLiteral(body, sizeof(body), used,
+                              capable ? "true" : "false") ||
+      !appendWebStatusLiteral(body, sizeof(body), used, ",\"name\":\"") ||
+      !appendJsonEscaped(body, sizeof(body), used,
+                         link.runtimeAvailable ? link.btName : "") ||
+      !appendWebStatusLiteral(body, sizeof(body), used,
+                              "\",\"defaultName\":\"") ||
+      !appendJsonEscaped(body, sizeof(body), used,
+                         link.runtimeAvailable ? link.btDefaultName : "") ||
+      !appendWebStatusLiteral(body, sizeof(body), used,
+                              "\",\"phase\":\"") ||
+      !appendWebStatusLiteral(body, sizeof(body), used, phase) ||
+      !appendWebStatusLiteral(body, sizeof(body), used,
+                              "\",\"maximumBytes\":32}")) {
+    stationsReply(request, 500, R"({"error":"bt_name_unavailable"})");
+    return;
+  }
+  stationsReply(request, 200, body);
+#else
+  stationsReply(request, 200,
+      R"({"supported":false,"online":false,"peerConnected":false,"capable":false,"name":"","defaultName":"","phase":"idle","maximumBytes":32})");
+#endif
+}
+
+void handleBtNameSave(AsyncWebServerRequest* request) {
+  if (!deviceApiAuthorized(request)) return;
+#if VOXONE_HAS_BT && VOXONE_PIN_MAP_COMPLETE
+  if (systemRestartPending() || btLink.firmwareUpdateInProgress()) {
+    stationsReply(request, 409, R"({"error":"update_or_reboot_pending"})");
+    return;
+  }
+  const bool reset = request->hasParam("reset", true) &&
+                     request->getParam("reset", true)->value() == "1";
+  if (!reset && !request->hasParam("name", true)) {
+    stationsReply(request, 400, R"({"error":"missing_name"})");
+    return;
+  }
+  const String name = reset ? String() :
+      request->getParam("name", true)->value();
+  if (!reset && !voxone::bt_name::valid(name.c_str(), name.length())) {
+    stationsReply(request, 400, R"({"error":"invalid_name"})");
+    return;
+  }
+  const BtLinkState link = btLink.state();
+  if (link.connected) {
+    stationsReply(request, 409, R"({"error":"bt_peer_connected"})");
+    return;
+  }
+  if (!link.runtimeAvailable || link.protocolVersion != 2 ||
+      strstr(link.capabilities, "NAME_SET_1") == nullptr ||
+      link.btName[0] == '\0' ||
+      link.btDefaultName[0] == '\0') {
+    stationsReply(request, 409, R"({"error":"bt_module_unavailable_or_old"})");
+    return;
+  }
+  if (!btLink.changeBroadcastName(name.c_str(), reset)) {
+    stationsReply(request, 409, R"({"error":"bt_name_busy"})");
+    return;
+  }
+  stationsReply(request, 202, R"({"phase":"pending"})");
+#else
+  stationsReply(request, 404, R"({"error":"bt_not_supported"})");
+#endif
+}
+
 void handleDisplayThemeRead(AsyncWebServerRequest* request) {
   if (!deviceApiAuthorized(request)) return;
   const TftTheme theme = static_cast<TftTheme>(
@@ -2907,7 +3234,9 @@ void handleDisplayThemeRead(AsyncWebServerRequest* request) {
   char body[96];
   snprintf(body, sizeof(body),
            "{\"supported\":%s,\"theme\":\"%s\"}",
-           display.active() && display.width() == 480 && display.height() == 320
+           voxone::tft_theme::supported(
+               display.active(),
+               voxone::hardware::runtimeHardwareConfig().display)
                ? "true" : "false",
            voxone::tft_theme::apiName(theme));
   stationsReply(request, 200, body);
@@ -2944,14 +3273,28 @@ void handlePowerSettingsRead(AsyncWebServerRequest* request) {
   if (!deviceApiAuthorized(request)) return;
   const PowerMode mode = static_cast<PowerMode>(
       config.runtimeSnapshot().powerMode);
-  const auto& powerPins = voxone::hardware::currentHardware().power;
-  char body[176];
+  const auto& hardware = voxone::hardware::currentHardware();
+  const bool powerOutput = voxone::hardware::powerOutputAssigned(hardware);
+  // Offer only modes with an implemented control path on this profile.
+  char modes[64] = "";
+  size_t modesLength = 0;
+  for (const PowerMode candidate :
+       {MODE_SOFT_STANDBY, MODE_HARD_POWER, MODE_MUTE_ONLY}) {
+    if (!voxone::power_mode::available(candidate, powerOutput)) continue;
+    const int written = snprintf(modes + modesLength,
+        sizeof(modes) - modesLength, "%s\"%s\"", modesLength ? "," : "",
+        voxone::power_mode::apiName(candidate));
+    if (written > 0) modesLength = std::min(
+        modesLength + static_cast<size_t>(written), sizeof(modes) - 1);
+  }
+  char body[288];
   snprintf(body, sizeof(body),
-           "{\"mode\":\"%s\",\"standby\":%s,\"buttonPin\":%d,"
-           "\"relayAvailable\":%s}",
-           voxone::power_mode::apiName(mode),
-           powerManager.standby() ? "true" : "false", powerPins.button,
-           voxone::hardware::hasPin(powerPins.relay) ? "true" : "false");
+           "{\"mode\":\"%s\",\"availableModes\":[%s],\"standby\":%s,"
+           "\"buttonPin\":%d,\"relayAvailable\":%s,\"btDisconnect\":\"%s\"}",
+           voxone::power_mode::apiName(mode), modes,
+           powerManager.standby() ? "true" : "false", hardware.power.button,
+           powerOutput ? "true" : "false",
+           PowerManager::btStandbyOutcomeName(powerManager.btStandbyOutcome()));
   stationsReply(request, 200, body);
 }
 
@@ -2976,6 +3319,12 @@ void handlePowerSettingsSave(AsyncWebServerRequest* request) {
   PowerMode mode = MODE_SOFT_STANDBY;
   if (!voxone::power_mode::parseApiName(requested.c_str(), mode)) {
     stationsReply(request, 400, R"({"error":"invalid_mode"})");
+    return;
+  }
+  if (!voxone::power_mode::available(
+          mode, voxone::hardware::powerOutputAssigned(
+                    voxone::hardware::currentHardware()))) {
+    stationsReply(request, 400, R"({"error":"unavailable_mode"})");
     return;
   }
   enqueueRestConfig(request, voxone::rest_config::Kind::PowerMode,
@@ -3742,11 +4091,8 @@ void NetServer::processQueue(){
           {boardCapabilities.supportsHa, "HA"},
           {boardCapabilities.supportsDlna, "DLNA"},
           {boardCapabilities.supportsSdCard, "SD"},
-          {boardCapabilities.supportsIr, "IR"},
-          {boardCapabilities.supportsW5500, "W5500"},
-          {boardCapabilities.supportsAux, "AUX"},
-          {boardCapabilities.supportsSpdif, "SPDIF"},
-          {boardCapabilities.supportsTda7719, "TDA7719"}
+          {boardCapabilities.supportsIrReceiver(), "IR"},
+          {boardCapabilities.supportsW5500, "W5500"}
         };
         for (const auto& capability : profileCapabilities) {
           if (!capability.enabled || capabilityLength >= sizeof(capabilities)) continue;
@@ -3762,11 +4108,18 @@ void NetServer::processQueue(){
         const uint32_t minimumFreeHeap = heap_caps_get_minimum_free_size(internalHeapCaps);
         const uint32_t psramTotal = ESP.getPsramSize();
         const uint32_t psramFree = ESP.getFreePsram();
+        const TaskHandle_t asyncTcpTask = xTaskGetHandle("async_tcp");
+        const uint32_t asyncTcpStackHwm = asyncTcpTask
+            ? uxTaskGetStackHighWaterMark(asyncTcpTask) : 0;
+        const uint32_t loopStackHwm = uxTaskGetStackHighWaterMark(nullptr);
+        const uint32_t displayStackHwm = displayTaskStackHighWaterMark();
+        const uint32_t audioStackHwm = player.audioTaskStackHighWaterMark();
+        const uint32_t connectStackHwm = player.connectTaskStackHighWaterMark();
         const int wifiRssi = network.status == CONNECTED ? WiFi.RSSI() : -127;
         const unsigned long long uptimeSeconds =
             static_cast<unsigned long long>(esp_timer_get_time() / 1000000LL);
         const int prefixLength = snprintf(wsBuf, sizeof(wsBuf),
-            "{\"sst\":%d,\"vu\":%d,\"canVu\":%d,\"softr\":%d,\"vut\":%d,\"mdns\":\"%s\",\"haDiscoveryEnabled\":%s,\"ipaddr\":\"%s\",\"abuff\":%d,\"audioPath\":\"%s\",\"systemInfo\":{\"version\":\"%s\",\"channel\":\"%s\",\"build\":\"%s\",\"profile\":\"%s\",\"mac\":\"%s\",\"rssi\":%d,\"uptimeSeconds\":%llu,\"freeHeap\":%lu,\"minimumFreeHeap\":%lu,\"psramTotal\":%lu,\"psramFree\":%lu,\"btFirmwareUpdateSupported\":%s,\"capabilities\":\"%s\"},\"networkInfo\":",
+            "{\"sst\":%d,\"vu\":%d,\"canVu\":%d,\"softr\":%d,\"vut\":%d,\"mdns\":\"%s\",\"haDiscoveryEnabled\":%s,\"ipaddr\":\"%s\",\"abuff\":%d,\"audioPath\":\"%s\",\"systemInfo\":{\"version\":\"%s\",\"channel\":\"%s\",\"build\":\"%s\",\"profile\":\"%s\",\"mac\":\"%s\",\"rssi\":%d,\"uptimeSeconds\":%llu,\"freeHeap\":%lu,\"minimumFreeHeap\":%lu,\"psramTotal\":%lu,\"psramFree\":%lu,\"loopStackHwm\":%lu,\"displayStackHwm\":%lu,\"audioTaskStackHwm\":%lu,\"connectTaskStackHwm\":%lu,\"asyncTcpStackHwm\":%lu,\"btFirmwareUpdateSupported\":%s,\"capabilities\":\"%s\"},\"networkInfo\":",
             runtime.smartStart != 2, runtime.vuMeter,
             boardCapabilities.supportsVu, runtime.softApDelay,
             config.vuThresholdSnapshot(), runtime.mdnsName,
@@ -3780,6 +4133,11 @@ void NetServer::processQueue(){
             static_cast<unsigned long>(minimumFreeHeap),
             static_cast<unsigned long>(psramTotal),
             static_cast<unsigned long>(psramFree),
+            static_cast<unsigned long>(loopStackHwm),
+            static_cast<unsigned long>(displayStackHwm),
+            static_cast<unsigned long>(audioStackHwm),
+            static_cast<unsigned long>(connectStackHwm),
+            static_cast<unsigned long>(asyncTcpStackHwm),
             boardCapabilities.supportsBtFirmwareUpdate ? "true" : "false",
             capabilities);
         if (prefixLength < 0 || static_cast<size_t>(prefixLength) >= sizeof(wsBuf)) {
@@ -3794,7 +4152,7 @@ void NetServer::processQueue(){
       case GETSCREEN: {
         const auto scroll =
             voxone::display_scroll::currentScrollSettingsWebView();
-        snprintf (wsBuf, sizeof(wsBuf), "{\"flip\":%d,\"canFlip\":%d,\"canBrightness\":%d,\"br\":%d,\"nump\":%d,\"dspon\":%d,\"con\":%d,\"scre\":%d,\"scrt\":%d,\"scrb\":%d,\"scrpe\":%d,\"scrpt\":%d,\"scrpb\":%d,\"stationListTimeout\":%u,\"btTransportTimeout\":%u,\"canBtTransport\":%d,\"canScrollSettings\":%s,\"scrollEnabled\":%s,\"scrollSpeed\":\"%s\",\"scrollPauseMs\":%u,\"scrollSettingsSource\":\"%s\",\"scrollCoreActive\":%s,\"encoderUiReversed\":%s}",
+        snprintf (wsBuf, sizeof(wsBuf), "{\"flip\":%d,\"canFlip\":%d,\"canBrightness\":%d,\"br\":%d,\"nump\":%d,\"dspon\":%d,\"con\":%d,\"scre\":%d,\"scrt\":%d,\"scrb\":%d,\"scrpe\":%d,\"scrpt\":%d,\"scrpb\":%d,\"stationListTimeout\":%u,\"btTransportTimeout\":%u,\"menuTimeout\":%u,\"canBtTransport\":%d,\"canScrollSettings\":%s,\"scrollEnabled\":%s,\"scrollSpeed\":\"%s\",\"scrollPauseMs\":%u,\"scrollSettingsSource\":\"%s\",\"scrollCoreActive\":%s,\"encoderUiReversed\":%s}",
                                   runtime.flipScreen,
                                   voxone::hardware::hardwareCapabilities().hasLocalDisplay(),
                                   voxone::hardware::hasPin(
@@ -3812,8 +4170,8 @@ void NetServer::processQueue(){
                                   runtime.screensaverPlayingBlank,
                                   uiTimeoutConfig().stationListSeconds,
                                   uiTimeoutConfig().btTransportSeconds,
-                                  voxone::hardware::hardwareCapabilities().supportsBtTransportUi &&
-                                      display.supportsBluetoothTransportView(),
+                                  uiTimeoutConfig().menuSeconds,
+                                  display.supportsBluetoothTransportView(),
                                   scroll.canScrollSettings ? "true" : "false",
                                   scroll.settings.enabled ? "true" : "false",
                                   voxone::display_scroll::scrollSpeedApiName(
@@ -3866,8 +4224,9 @@ void NetServer::processQueue(){
       if (!bluetoothSourceSelected())
 #endif
       {
-        formatWebStatus(wsBuf, sizeof(wsBuf));
-        if (wsBuf[0]) securityWebSocketTextAll(wsBuf);
+        // A station transition already emits the dedicated legacy frames.
+        // Coalesce their richer status companion until the queue drains.
+        deferBroadcastRequest(WEBSTATUS);
       }
     }
     if (snapshotFrame) {
@@ -3888,6 +4247,8 @@ void NetServer::processQueue(){
 }
 
 void NetServer::processDeferredRequest() {
+  if (_snapshotActive || (nsQueue && uxQueueMessagesWaiting(nsQueue) != 0))
+    return;
   uint32_t pending = deferredBroadcastRequests.load();
   for (uint8_t requestId = 0; pending && requestId < 32; ++requestId) {
     const uint32_t bit = 1UL << requestId;
@@ -3945,10 +4306,6 @@ void NetServer::loop() {
   if (systemOperationState.audioBlocked() && !systemOperationState.blocksRequests() &&
       systemOperationState.isRadioStopped())
     systemOperationState.releaseFailedUpdateAudio();
-  if (systemRestartPending() && (int32_t)(millis() - webUpdateRebootAt) >= 0) {
-    Serial.println("Rebooting...");
-    ESP.restart();
-  }
   if (systemOperationState.blocksRequests() || updateNetworkQuiescing.load()) return;
   // Core 0 can enter through playback preparation as well as its regular
   // service point; only one invocation may use wsBuf at a time.

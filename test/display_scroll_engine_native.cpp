@@ -37,7 +37,7 @@ static ScrollRowDescriptor row(bool present, bool needsScroll,
 static void configure(ScrollGroupEngine& engine, bool enabled,
                       ScrollSpeed speed, uint16_t pauseMs,
                       ScrollRendererProfile profile =
-                          ScrollRendererProfile::St7789_284x76) {
+                          ScrollRendererProfile::Oled128x64) {
   engine.configure(profile, ScrollSettings{enabled, speed, pauseMs},
                    ScrollSettingsSource::UserSettings);
 }
@@ -127,31 +127,31 @@ int main() {
   const ScrollRowDescriptor allLong[3] = {
       row(true, true, 2, 100), row(true, true, 2, 200),
       row(true, true, 2, 300)};
-  configure(engine, true, ScrollSpeed::Normal, 0);
+  configure(engine, true, ScrollSpeed::Slow, 0);
   assert(engine.setRows(allLong, 3));
   expectStart(engine.tick(0), 0, ScrollEnginePhase::Moving);
-  expectStep(engine.tick(9), 0, 1, 1);
-  expectStep(engine.tick(18), 0, 1, 0, true);
-  expectStart(engine.tick(19), 1, ScrollEnginePhase::Moving);
-  expectStep(engine.tick(28), 1, 1, 1);
-  expectStep(engine.tick(37), 1, 1, 0, true);
-  expectStart(engine.tick(38), 2, ScrollEnginePhase::Moving);
-  expectStep(engine.tick(47), 2, 1, 1);
-  expectStep(engine.tick(56), 2, 1, 0, true);
-  expectStart(engine.tick(57), 0, ScrollEnginePhase::Moving);
+  expectStep(engine.tick(35), 0, 1, 1);
+  expectStep(engine.tick(70), 0, 1, 0, true);
+  expectStart(engine.tick(71), 1, ScrollEnginePhase::Moving);
+  expectStep(engine.tick(106), 1, 1, 1);
+  expectStep(engine.tick(141), 1, 1, 0, true);
+  expectStart(engine.tick(142), 2, ScrollEnginePhase::Moving);
+  expectStep(engine.tick(177), 2, 1, 1);
+  expectStep(engine.tick(212), 2, 1, 0, true);
+  expectStart(engine.tick(213), 0, ScrollEnginePhase::Moving);
 
   // The scheduler skips non-qualifying rows without delaying the next long
   // row and cycles fairly through the remaining candidates.
   const ScrollRowDescriptor skipArtist[3] = {
       row(true, true, 1, 101), row(true, false, 0, 201),
       row(true, true, 1, 301)};
-  configure(engine, true, ScrollSpeed::Normal, 0);
+  configure(engine, true, ScrollSpeed::Slow, 0);
   assert(engine.setRows(skipArtist, 3));
   expectStart(engine.tick(0), 0, ScrollEnginePhase::Moving);
-  expectStep(engine.tick(9), 0, 1, 0, true);
-  expectStart(engine.tick(10), 2, ScrollEnginePhase::Moving);
-  expectStep(engine.tick(19), 2, 1, 0, true);
-  expectStart(engine.tick(20), 0, ScrollEnginePhase::Moving);
+  expectStep(engine.tick(35), 0, 1, 0, true);
+  expectStart(engine.tick(36), 2, ScrollEnginePhase::Moving);
+  expectStep(engine.tick(71), 2, 1, 0, true);
+  expectStart(engine.tick(72), 0, ScrollEnginePhase::Moving);
 
   // Every accepted pause is applied before the first step. Zero adds no
   // intentional wait, only the normal step cadence.
@@ -159,14 +159,14 @@ int main() {
   const ScrollRowDescriptor oneLong[1] = {row(true, true, 20, 1)};
   for (uint8_t index = 0; index < sizeof(pauses) / sizeof(pauses[0]); ++index) {
     const uint16_t pause = pauses[index];
-    configure(engine, true, ScrollSpeed::Normal, pause);
+    configure(engine, true, ScrollSpeed::Slow, pause);
     assert(engine.setRows(oneLong, 1));
     expectStart(engine.tick(100), 0,
                 pause == 0 ? ScrollEnginePhase::Moving
                            : ScrollEnginePhase::Waiting);
     if (pause == 0) {
-      expectNone(engine.tick(108));
-      expectStep(engine.tick(109), 0, 1, 1);
+      expectNone(engine.tick(134));
+      expectStep(engine.tick(135), 0, 1, 1);
     } else {
       expectNone(engine.tick(static_cast<uint32_t>(99U + pause)));
       expectStep(engine.tick(static_cast<uint32_t>(100U + pause)), 0, 1, 1);
@@ -181,9 +181,9 @@ int main() {
     uint16_t interval;
   };
   const MotionCase motionCases[] = {
-      {ScrollRendererProfile::St7789_284x76, ScrollSpeed::Slow, 1, 18},
-      {ScrollRendererProfile::St7789_284x76, ScrollSpeed::Normal, 1, 9},
-      {ScrollRendererProfile::St7789_284x76, ScrollSpeed::Fast, 2, 9},
+      {ScrollRendererProfile::Oled256x64, ScrollSpeed::Slow, 1, 25},
+      {ScrollRendererProfile::Oled256x64, ScrollSpeed::Normal, 2, 25},
+      {ScrollRendererProfile::Oled256x64, ScrollSpeed::Fast, 4, 25},
       {ScrollRendererProfile::Oled128x64, ScrollSpeed::Slow, 1, 35},
       {ScrollRendererProfile::Oled128x64, ScrollSpeed::Normal, 2, 35},
       {ScrollRendererProfile::Oled128x64, ScrollSpeed::Fast, 4, 35},
@@ -230,25 +230,25 @@ int main() {
   // A change to the moving row resets only that row and yields fairly to the
   // following candidate. Repeated changes to an inactive row do not disturb
   // the current turn.
-  configure(engine, true, ScrollSpeed::Normal, 0);
+  configure(engine, true, ScrollSpeed::Slow, 0);
   assert(engine.setRows(allLong, 3));
   expectStart(engine.tick(0), 0, ScrollEnginePhase::Moving);
-  expectStep(engine.tick(9), 0, 1, 1);
+  expectStep(engine.tick(35), 0, 1, 1);
   ScrollRowDescriptor changing[3] = {allLong[0], allLong[1], allLong[2]};
   changing[0].contentRevision++;
   assert(engine.setRows(changing, 3));
   assert(engine.offsetPixels(0) == 0);
   assert(engine.activeRow() == ScrollGroupEngine::kNoRow);
-  expectStart(engine.tick(10), 1, ScrollEnginePhase::Moving);
+  expectStart(engine.tick(36), 1, ScrollEnginePhase::Moving);
   for (uint8_t update = 0; update < 32; ++update) {
     changing[0].contentRevision++;
     assert(engine.setRows(changing, 3));
   }
   assert(engine.activeRow() == 1);
   assert(engine.phase() == ScrollEnginePhase::Moving);
-  expectStep(engine.tick(19), 1, 1, 1);
-  expectStep(engine.tick(28), 1, 1, 0, true);
-  expectStart(engine.tick(29), 2, ScrollEnginePhase::Moving);
+  expectStep(engine.tick(71), 1, 1, 1);
+  expectStep(engine.tick(106), 1, 1, 0, true);
+  expectStart(engine.tick(107), 2, ScrollEnginePhase::Moving);
 
   // The same fairness rule applies when active metadata changes during pause.
   configure(engine, true, ScrollSpeed::Normal, 1000);
@@ -262,24 +262,24 @@ int main() {
 
   // Adding an inactive row preserves the current turn. Removing the current
   // row resets it and resumes at the first remaining logical slot.
-  configure(engine, true, ScrollSpeed::Normal, 0);
+  configure(engine, true, ScrollSpeed::Slow, 0);
   assert(engine.setRows(allLong, 1));
   expectStart(engine.tick(0), 0, ScrollEnginePhase::Moving);
   assert(engine.setRows(allLong, 2));
   assert(engine.activeRow() == 0);
-  expectStep(engine.tick(9), 0, 1, 1);
+  expectStep(engine.tick(35), 0, 1, 1);
   assert(engine.setRows(&allLong[1], 1));
   assert(engine.activeRow() == ScrollGroupEngine::kNoRow);
   assert(engine.offsetPixels(0) == 0);
-  expectStart(engine.tick(10), 0, ScrollEnginePhase::Moving);
+  expectStart(engine.tick(36), 0, ScrollEnginePhase::Moving);
 
   // Unsigned elapsed arithmetic works across millis() wraparound.
-  configure(engine, true, ScrollSpeed::Normal, 0);
+  configure(engine, true, ScrollSpeed::Slow, 0);
   assert(engine.setRows(oneLong, 1));
   expectStart(engine.tick(0xfffffffau), 0, ScrollEnginePhase::Moving);
-  expectNone(engine.tick(2));  // 8 ms elapsed.
-  expectStep(engine.tick(3), 0, 1, 1);  // 9 ms elapsed.
-  configure(engine, true, ScrollSpeed::Normal, 1000);
+  expectNone(engine.tick(28));  // 34 ms elapsed.
+  expectStep(engine.tick(29), 0, 1, 1);  // 35 ms elapsed.
+  configure(engine, true, ScrollSpeed::Slow, 1000);
   assert(engine.setRows(oneLong, 1));
   expectStart(engine.tick(0xffffff00u), 0, ScrollEnginePhase::Waiting);
   expectNone(engine.tick(743));  // 999 ms elapsed across wrap.
@@ -290,8 +290,8 @@ int main() {
   const ScrollRowDescriptor veryLong[1] = {row(true, true, 65535, 99)};
   assert(engine.setRows(veryLong, 1));
   expectStart(engine.tick(0), 0, ScrollEnginePhase::Moving);
-  expectStep(engine.tick(100000), 0, 2, 2);
-  expectStep(engine.tick(200000), 0, 2, 4);
+  expectStep(engine.tick(100000), 0, 4, 4);
+  expectStep(engine.tick(200000), 0, 4, 8);
 
   // Boundary cycle lengths clamp the final step without overflow and return
   // the externally drawn position to the left edge.

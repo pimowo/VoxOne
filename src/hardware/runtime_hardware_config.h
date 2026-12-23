@@ -18,7 +18,7 @@ enum class RuntimeDisplay : uint8_t {
   None = 0,
   Ssd1306_128x64 = 1,
   Ssd1309_128x64 = 2,
-  St7789_284x76 = 3,
+  // Value 3 is retired; stored records using it are rejected, never reused.
   St7796s_480x320 = 4,
   // Appended so existing Config v7 hardware records retain their meaning.
   Ssd1306_128x32 = 5,
@@ -32,6 +32,8 @@ enum class RuntimeDisplay : uint8_t {
   St7920_128x64 = 10
 };
 
+static_assert(static_cast<uint8_t>(RuntimeDisplay::St7796s_480x320) == 4,
+              "existing TFT display identity must remain stable");
 static_assert(static_cast<uint8_t>(RuntimeDisplay::Ssd1306_128x32) == 5,
               "existing OLED display identities must remain stable");
 static_assert(static_cast<uint8_t>(RuntimeDisplay::Sh1106_128x64) == 6,

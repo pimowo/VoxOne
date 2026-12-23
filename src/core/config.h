@@ -12,6 +12,7 @@
 #include "power_mode_config.h"
 #include "encoder_ui_config.h"
 #include "line_out_config.h"
+#include "source_catalog.h"
 #include "audio_path_config.h"
 #include "sntp_server_lifetime.h"
 #include "www_asset_integrity.h"
@@ -101,7 +102,7 @@ struct config_t
   bool      reservedSdFlags;
   uint8_t   volsteps;
   uint16_t  encacc;
-  uint8_t   reservedPlayMode;
+  uint8_t   reservedPlayMode;  // v7 tagged startup SourceId; legacy bytes default WEB
   uint8_t   irtlp;
   bool      btnpullup;
   uint16_t  btnlongpress;
@@ -217,6 +218,7 @@ class Config {
     uint8_t setVolume(uint8_t val);
     uint8_t setVolumeState(uint8_t raw, uint8_t user);
     uint8_t applyConfiguredStartupVolume();
+    bool startupVolumeInvalid() const;
     void saveVolume();
     bool setMaximumVolume(uint8_t maximum);
     bool setStartupMode(uint8_t mode);
@@ -245,6 +247,9 @@ class Config {
       return runtimeSnapshot().intentionalNoStation;
     }
     void lastStation(uint16_t newstation);
+    void clearSessionRadioSelection();
+    StartupSourceChoice startupSource() const;
+    bool setStartupSource(SourceId source);
     char * stationByNum(uint16_t num);
     void setTimezone(int8_t tzh, int8_t tzm);
     bool setBrightness(bool dosave=false);
@@ -252,7 +257,6 @@ class Config {
     void setDspOn(bool dspon, bool saveval = true);
     void sleepForAfter(uint16_t sleepfor, uint16_t sleepafter=0);
     void bootInfo();
-    void doSleepW();
     void initRadioPlaylist();
     void reset();
     void enableScreensaver(bool val);

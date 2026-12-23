@@ -91,12 +91,11 @@ int main() {
   // Source entries are capability-filtered and open on the active source.
   const uint8_t allSources = kCoreSourceMask |
       sourceBit(SourceId::Bluetooth) | sourceBit(SourceId::HomeAssistant) |
-      sourceBit(SourceId::Dlna) | sourceBit(SourceId::Aux) |
-      sourceBit(SourceId::Local);
+      sourceBit(SourceId::Dlna) | sourceBit(SourceId::Local);
   UiMenu sourceMenu;
   assert(sourceMenu.open(MenuId::SOURCE));
   sourceMenu.configureSources(allSources, SourceId::Dlna);
-  assert(sourceMenu.itemCount() == 6 && sourceMenu.selectedIndex() == 3);
+  assert(sourceMenu.itemCount() == 5 && sourceMenu.selectedIndex() == 3);
   assert(std::string(sourceMenu.selectedLabel()) == "DLNA");
   assert(voxone::ui_menu::itemIsActive(sourceMenu.snapshot(), 3));
   assert(sourceMenu.handle(MenuCommand::SELECT) == MenuAction::SELECTED);
@@ -112,8 +111,25 @@ int main() {
   assert(std::string(voxone::ui_menu::itemLabel(sourceMenu.snapshot(), 2)) ==
          "DLNA");
   sourceMenu.configureSources(allSources, SourceId::Local);
-  assert(sourceMenu.selectedIndex() == 5);
-  assert(std::string(sourceMenu.selectedLabel()) == "SD / Local");
+  assert(sourceMenu.selectedIndex() == 4);
+  assert(std::string(sourceMenu.selectedLabel()) == "Karta SD");
+  assert(sourceMenu.handle(MenuCommand::PREVIOUS, 1) == MenuAction::NAVIGATED);
+  assert(sourceMenu.selectedSource() == SourceId::Dlna);
+  const uint32_t sourceRevision = sourceMenu.snapshot().revision;
+  sourceMenu.refreshSourcesPreservingSelection(allSources, SourceId::Web);
+  assert(sourceMenu.selectedSource() == SourceId::Dlna);
+  assert(sourceMenu.selectedIndex() == 3);
+  assert(sourceMenu.snapshot().activeSource == SourceId::Web);
+  assert(sourceMenu.snapshot().revision > sourceRevision);
+  sourceMenu.refreshSourcesPreservingSelection(
+      kCoreSourceMask | sourceBit(SourceId::Dlna), SourceId::Web);
+  assert(sourceMenu.selectedSource() == SourceId::Dlna);
+  assert(sourceMenu.selectedIndex() == 1);
+  sourceMenu.refreshSourcesPreservingSelection(kCoreSourceMask, SourceId::Web);
+  assert(sourceMenu.selectedSource() == SourceId::Web);
+  assert(!sourceMenu.sourceSelectionValid());
+  assert(sourceMenu.handle(MenuCommand::NEXT) == MenuAction::NAVIGATED);
+  assert(sourceMenu.sourceSelectionValid());
 
   // L0 exposes the audio-path selector. DSPmini keeps only the path entry;
   // PCM5102 restores the existing balance/tone/LINE OUT controls.
@@ -123,7 +139,7 @@ int main() {
   dspSettings.audioPath = AUDIO_PCM5102;
   assert(dspMenu.open(MenuId::AUDIO));
   dspMenu.beginSettingsTransaction(dspSettings);
-  assert(dspMenu.itemCount() == 6);
+  assert(dspMenu.itemCount() == 5);
   assert(std::string(dspMenu.selectedLabel()) == "Ścieżka audio");
   char audioPathValue[16];
   assert(voxone::ui_menu::formatItemValue(
@@ -140,13 +156,13 @@ int main() {
   assert(dspMenu.handle(MenuCommand::PREVIOUS) ==
          MenuAction::SETTING_CHANGED);
   assert(dspMenu.settings().audioPath == AUDIO_PCM5102);
-  assert(dspMenu.itemCount() == 6);
+  assert(dspMenu.itemCount() == 5);
 
   // Enter Audio, navigate its leaves, select one and return to the parent.
   assert(menu.handle(MenuCommand::SELECT) == MenuAction::ENTERED_SUBMENU);
   assert(menu.menuId() == MenuId::AUDIO);
   assert(menu.level() == MenuLevel::SUBMENU);
-  assert(menu.itemCount() == 5);
+  assert(menu.itemCount() == 4);
   assert(std::string(menu.selectedLabel()) == "Balans");
   assert(menu.handle(MenuCommand::NEXT) == MenuAction::NAVIGATED);
   assert(std::string(menu.selectedLabel()) == "Bass");
@@ -166,18 +182,13 @@ int main() {
   assert(menu.handle(MenuCommand::NEXT) == MenuAction::SETTING_CHANGED);
   assert(menu.settings().lineOutEnabled);
   assert(menu.handle(MenuCommand::SELECT) == MenuAction::EDITING_FINISHED);
-  assert(menu.handle(MenuCommand::NEXT) == MenuAction::NAVIGATED);
-  assert(std::string(menu.selectedLabel()) == "Poziom LINE");
-  assert(menu.handle(MenuCommand::SELECT) == MenuAction::EDITING_STARTED);
-  assert(menu.handle(MenuCommand::PREVIOUS) == MenuAction::SETTING_CHANGED);
-  assert(menu.settings().lineOutVolume == 95);
-  assert(menu.handle(MenuCommand::NEXT) == MenuAction::SETTING_CHANGED);
-  assert(menu.settings().lineOutVolume == 95);
-  assert(menu.handle(MenuCommand::SELECT) == MenuAction::EDITING_FINISHED);
-  assert(menu.handle(MenuCommand::NEXT) == MenuAction::NAVIGATED);
+  assert(menu.handle(MenuCommand::NEXT) == MenuAction::NONE);
+  assert(menu.selectedIndex() == 3);
+  assert(menu.handle(MenuCommand::PREVIOUS, 10) == MenuAction::NAVIGATED);
   assert(menu.selectedIndex() == 0);
-  assert(menu.handle(MenuCommand::PREVIOUS) == MenuAction::NAVIGATED);
-  assert(menu.selectedIndex() == 4);
+  assert(menu.handle(MenuCommand::PREVIOUS) == MenuAction::NONE);
+  assert(menu.handle(MenuCommand::NEXT, 10) == MenuAction::NAVIGATED);
+  assert(menu.selectedIndex() == 3);
   assert(menu.handle(MenuCommand::BACK) == MenuAction::BACKED);
   assert(menu.menuId() == MenuId::MAIN);
   assert(menu.selectedIndex() == 0);
@@ -207,8 +218,15 @@ int main() {
   // Every root item is a real branch, and Back restores its parent selection.
   assert(menu.handle(MenuCommand::NEXT) == MenuAction::NAVIGATED);
   expectSubmenu(menu, MenuId::SCREEN, "Wyświetlacz", 1);
+  assert(menu.handle(MenuCommand::PREVIOUS) == MenuAction::NAVIGATED);
+  assert(menu.selectedIndex() == 0);
+  assert(menu.handle(MenuCommand::PREVIOUS) == MenuAction::NONE);
+  assert(menu.handle(MenuCommand::NEXT) == MenuAction::NAVIGATED);
   assert(menu.handle(MenuCommand::NEXT) == MenuAction::NAVIGATED);
   expectSubmenu(menu, MenuId::NETWORK, "Sieć", 2);
+  assert(menu.handle(MenuCommand::PREVIOUS) == MenuAction::NAVIGATED);
+  assert(menu.selectedIndex() == 1);
+  assert(menu.handle(MenuCommand::NEXT) == MenuAction::NAVIGATED);
   assert(menu.handle(MenuCommand::NEXT) == MenuAction::NAVIGATED);
   expectSubmenu(menu, MenuId::SYSTEM, "System", 3, 4);
   assert(menu.handle(MenuCommand::NEXT) == MenuAction::NAVIGATED);
@@ -222,7 +240,7 @@ int main() {
   dlnaItems[1].playable = true;
   dlnaItems[1].playing = true;
   std::strcpy(dlnaItems[2].label, "Brak URL");
-  menu.setDlnaItems(dlnaItems, 3);
+  menu.setDlnaItems(dlnaItems, 3, "Albumy", false);
   assert(menu.itemCount() == 3);
   assert(std::string(menu.selectedLabel()) == "Albumy");
   assert(menu.selectedDlnaFolder() && !menu.selectedDlnaPlayable());
@@ -234,6 +252,9 @@ int main() {
   assert(menu.handle(MenuCommand::NEXT) == MenuAction::NAVIGATED);
   assert(menu.handle(MenuCommand::SELECT) == MenuAction::NONE);
   const auto dlnaSnapshot = menu.snapshot();
+  assert(std::string(dlnaSnapshot.browserHeader) == "Albumy");
+  assert(!dlnaSnapshot.browserComplete);
+  assert(dlnaSnapshot.browserShowCounter);
   assert(voxone::ui_menu::itemCount(dlnaSnapshot) == 3);
   assert(std::string(voxone::ui_menu::itemLabel(dlnaSnapshot, 0)) == "Albumy");
   assert(voxone::ui_menu::itemHasSubmenu(dlnaSnapshot, 0));
@@ -241,6 +262,8 @@ int main() {
   std::strcpy(replacement.label, "Nowa lista");
   replacement.playable = true;
   menu.setDlnaItems(&replacement, 1);
+  assert(std::string(menu.snapshot().browserHeader).empty());
+  assert(menu.snapshot().browserComplete);
   assert(voxone::ui_menu::itemCount(dlnaSnapshot) == 3);
   assert(std::string(voxone::ui_menu::itemLabel(dlnaSnapshot, 1)) ==
          "Koncert.flac");
@@ -264,6 +287,11 @@ int main() {
   assert(menu.visible());
   assert(menu.handle(MenuCommand::NEXT) == MenuAction::NAVIGATED);
   assert(menu.selectedIndex() == 1);
+  assert(menu.handle(MenuCommand::NEXT) == MenuAction::NONE);
+  assert(menu.handle(MenuCommand::BACK) == MenuAction::BACKED);
+  assert(menu.menuId() == MenuId::MAIN && menu.settingsDirty());
+  assert(menu.handle(MenuCommand::CLOSE) == MenuAction::CONFIRMATION_REQUIRED);
+  assert(menu.handle(MenuCommand::NEXT) == MenuAction::NAVIGATED);
   assert(menu.handle(MenuCommand::SELECT) == MenuAction::DISCARD_REQUESTED);
   assert(menu.finishTransaction());
   assert(menu.state() == MenuState::CLOSED);
@@ -276,7 +304,7 @@ int main() {
   assert(menu.open(MenuId::SYSTEM));
   menu.beginSettingsTransaction(persisted);
   assert(menu.menuId() == MenuId::SYSTEM);
-  assert(menu.handle(MenuCommand::PREVIOUS) == MenuAction::NAVIGATED);
+  assert(menu.handle(MenuCommand::NEXT, 3) == MenuAction::NAVIGATED);
   assert(menu.selectedSetting() ==
          voxone::ui_menu::MenuSetting::ENCODER_UI_REVERSED);
   assert(!voxone::ui_menu::itemIsActive(menu.snapshot(), 3));
@@ -292,9 +320,9 @@ int main() {
   assert(std::string(value) == "TAK");
 
   // Menu input is consumed before normal volume/source actions. Double click
-  // navigates to the parent; long press closes the menu.
+  // navigates to the parent; only POWER retains its menu close action.
   const std::string input = readFile("src/core/ui_input.cpp");
-  const size_t menuDispatch = input.find("dispatchMenuInput(event, steps)");
+  const size_t menuDispatch = input.find("dispatchMenuInput(event, steps, control)");
   const size_t normalDispatch = input.find(
       "resolveUiInput(currentUiInputContext(), event, control)");
   assert(menuDispatch != std::string::npos);
@@ -308,21 +336,23 @@ int main() {
   assert(input.find("MenuCommand::CLOSE") != std::string::npos);
 
   const std::string power = readFile("src/core/power_manager.cpp");
+  const std::string inputHeader = readFile("src/core/ui_input.h");
   assert(power.find("ButtonEvent::BUTTON_DOUBLE_CLICK") != std::string::npos);
-  assert(power.find("UiInputControl::PowerButton") !=
+  assert(input.find("UiInputControl::PowerButton") !=
          std::string::npos);
-  assert(power.find("uiCarouselActive()") != std::string::npos);
-  assert(power.find("returnUiHome()") != std::string::npos);
+  assert(input.find("returnUiHome()") != std::string::npos);
   const size_t longPress =
       power.find("ButtonEvent::BUTTON_LONG_PRESS");
   const size_t longPressEnd = power.find("if (shutdownNotice_", longPress);
   assert(longPress != std::string::npos && longPressEnd != std::string::npos);
   const std::string longPressHandler =
       power.substr(longPress, longPressEnd - longPress);
-  assert(longPressHandler.find("uiState.mode() == PLAYER") !=
+  assert(longPressHandler.find("dispatchPowerInput(UiInputEvent::Long)") !=
          std::string::npos);
-  assert(longPressHandler.find("dispatchUiInput(UiInputEvent::Long)") !=
+  assert(inputHeader.find("PowerInputAction::Shutdown") !=
          std::string::npos);
+  assert(input.find("dispatchUiInput(UiInputEvent::Long, 1, "
+                    "UiInputControl::PowerButton)") != std::string::npos);
   assert(input.find("case UiInputAction::OpenMenu:") != std::string::npos);
   assert(input.find("case UiInputAction::OpenSourceSelector:") !=
          std::string::npos);
@@ -335,7 +365,7 @@ int main() {
   const std::string uiState = readFile("src/core/ui_state.cpp");
   const std::string timekeeper = readFile("src/core/timekeeper.cpp");
   assert(uiState.find("mode == MENU") != std::string::npos);
-  assert(uiState.find("kMenuIdleTimeoutSeconds") != std::string::npos);
+  assert(uiState.find("uiTimeoutConfig().menuSeconds") != std::string::npos);
   assert(uiState.find("void returnUiHome()") != std::string::npos);
   assert(uiState.find("config.discardMenuTransaction();") !=
          std::string::npos);
@@ -353,8 +383,12 @@ int main() {
          std::string::npos);
   assert(display.find("menuContextHeader(menu.menuId)") !=
          std::string::npos);
-  assert(display.find("DLNA - FOLDER") != std::string::npos);
-  assert(display.find("ŹRÓDŁA") != std::string::npos);
+  assert(display.find("menu.browserHeader[0] ? menu.browserHeader : \"DLNA\"") !=
+         std::string::npos);
+  assert(display.find("menu.browserHeader[0] ? menu.browserHeader : \"KARTA SD\"") !=
+         std::string::npos);
+  assert(display.find("voxone::system_screen::kSourceTitle") !=
+         std::string::npos);
   assert(display.find("Zapisać zmiany?") != std::string::npos);
   assert(display.find("formatItemValue") != std::string::npos);
   assert(display.find("%s >") == std::string::npos);

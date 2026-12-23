@@ -3,13 +3,26 @@
 
 #include <cstdint>
 #include <cstdlib>
-
-constexpr uint8_t kMenuIdleTimeoutSeconds = 10;
+#include <cstddef>
 
 struct UiTimeoutSettings {
   uint8_t stationListSeconds = 10;
   uint8_t btTransportSeconds = 10;
+  uint8_t menuSeconds = 10;
 };
+
+inline bool decodeUiTimeoutRecord(const uint8_t* record, size_t size,
+                                  UiTimeoutSettings& settings) {
+  if (!record) return false;
+  if ((size != 3 || record[0] != 1) &&
+      (size != 4 || record[0] != 2))
+    return false;
+  settings.stationListSeconds = record[1];
+  settings.btTransportSeconds = record[2];
+  settings.menuSeconds = size == 4 ? record[3] : 10;
+  return settings.stationListSeconds <= 120 &&
+         settings.btTransportSeconds <= 120 && settings.menuSeconds <= 120;
+}
 
 inline bool parseUiTimeout(const char* text, uint8_t& seconds) {
   if (!text || !*text) return false;

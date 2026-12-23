@@ -60,9 +60,9 @@ constexpr Bounds kPlayerWifiDisconnected = {118, 24, 8, 8};
 
 // Compact Bluetooth transport view. The accepted STARTUP and PLAYER layouts
 // above are intentionally independent from this dedicated page.
-constexpr Bounds kBtTransportArtist = {0, 0, 128, 12};
-constexpr Bounds kBtTransportArtistText = {0, 2, 128, 8};
-constexpr Bounds kBtTransportTitle = {0, 14, 128, 8};
+constexpr Bounds kBtTransportArtist = {0, 0, 128, 8};
+constexpr Bounds kBtTransportArtistText = {0, 0, 128, 8};
+constexpr Bounds kBtTransportTitle = {0, 8, 128, 16};
 constexpr Bounds kBtTransportControls = {0, 24, 128, 8};
 constexpr Bounds kBtTransportPrevious = {0, 24, 6, 8};
 constexpr Bounds kBtTransportPlayback = {31, 24, 66, 8};
@@ -185,8 +185,8 @@ static_assert(contains(kPlayerWifi, playerWifiBar(0)) &&
 static_assert(fits(kBtTransportArtist) && fits(kBtTransportArtistText) &&
                   fits(kBtTransportTitle) && fits(kBtTransportControls) &&
                   contains(kBtTransportArtist, kBtTransportArtistText) &&
-                  verticalGap(kBtTransportArtist, kBtTransportTitle) == 2 &&
-                  verticalGap(kBtTransportTitle, kBtTransportControls) == 2 &&
+                  verticalGap(kBtTransportArtist, kBtTransportTitle) == 0 &&
+                  verticalGap(kBtTransportTitle, kBtTransportControls) == 0 &&
                   contains(kBtTransportControls, kBtTransportPrevious) &&
                   contains(kBtTransportControls, kBtTransportPlayback) &&
                   contains(kBtTransportControls, kBtTransportNext) &&

@@ -27,13 +27,14 @@ struct LinkHarness {
 };
 
 int main() {
-  // FW 0.6.7-dev / PROTO 2 production STATUS grammar (VoxOneBT
+  // FW 0.6.8-dev / PROTO 2 production STATUS grammar (VoxOneBT
   // UartProtocol::sendStatus). Shared parser is used by M0 and DIN0 too.
   LinkHarness currentFirmware;
   currentFirmware.link.begin(0);
   for (const char* line : {"READY", "STATUS_BEGIN", "PROTO 2",
-       "FW_VERSION 0.6.7-dev", "BT_NAME VoxOneBT-fixture",
-       "CAPS A2DP AVRCP ABSVOL I2S_TX DIAG VU_RAW FW_UPDATE VOL_SESSION_1",
+       "FW_VERSION 0.6.8-dev", "BT_NAME VoxOneBT-fixture",
+       "BT_DEFAULT_NAME VoxOneBT-fixture",
+       "CAPS A2DP AVRCP ABSVOL I2S_TX DIAG VU_RAW FW_UPDATE VOL_SESSION_1 NAME_SET_1",
        "OTA_STATE NOT_PENDING", "CONNECTED", "DEVICE Test phone",
        "PLAYING", "SAMPLE_RATE 48000", "VOLUME 64", "STATUS_END"})
     currentFirmware.line(line, 10);
@@ -41,7 +42,30 @@ int main() {
   assert(currentFirmware.link.volumeSessionCapable());
   assert(currentFirmware.link.state().sampleRate == 48000);
   assert(currentFirmware.link.state().connected);
-  assert(std::strcmp(currentFirmware.link.state().firmwareVersion, "0.6.7-dev") == 0);
+  assert(currentFirmware.link.nameChangeCapable());
+  assert(!currentFirmware.link.setBroadcastName(""));
+  assert(!currentFirmware.link.setBroadcastName("bad\nname"));
+  assert(currentFirmware.link.setBroadcastName("VoxOneBT Nowe"));
+  assert(currentFirmware.sent.back() == "SET_BT_NAME VoxOneBT Nowe");
+  assert(currentFirmware.link.setBroadcastName("VoxOneBT Łódź"));
+  assert(currentFirmware.sent.back() == "SET_BT_NAME VoxOneBT Łódź");
+  assert(std::strcmp(currentFirmware.link.state().btName,
+                     "VoxOneBT-fixture") == 0);
+  assert(currentFirmware.link.resetBroadcastName());
+  assert(currentFirmware.sent.back() == "RESET_BT_NAME");
+  currentFirmware.line("READY", 15);
+  assert(!currentFirmware.link.nameChangeCapable());
+  assert(currentFirmware.link.state().btName[0] == '\0');
+  for (const char* line : {"STATUS_BEGIN", "PROTO 2",
+       "FW_VERSION 0.6.8-dev", "BT_NAME VoxOneBT Nowe",
+       "BT_DEFAULT_NAME VoxOneBT-fixture",
+       "CAPS A2DP NAME_SET_1", "OTA_STATE VALID",
+       "DISCONNECTED", "STOPPED", "STATUS_END"})
+    currentFirmware.line(line, 18);
+  assert(currentFirmware.link.state().runtimeAvailable);
+  assert(std::strcmp(currentFirmware.link.state().btName,
+                     "VoxOneBT Nowe") == 0);
+  assert(std::strcmp(currentFirmware.link.state().firmwareVersion, "0.6.8-dev") == 0);
   currentFirmware.line("DISCONNECTED", 20);
   assert(!currentFirmware.link.state().connected);
 
@@ -82,6 +106,7 @@ int main() {
   assert(!link.link.volumeSessionCapable());
   link.line("STATUS_END", 30);
   assert(link.link.state().runtimeAvailable);
+  assert(!link.link.nameChangeCapable());
   assert(link.link.state().protocolVersion == 2);
   assert(std::strcmp(link.link.state().firmwareVersion, "0.6.1-dev") == 0);
   assert(std::strcmp(link.link.state().btName, "VoxOneBT-00000C") == 0);
@@ -257,6 +282,10 @@ int main() {
 
   link.line("PAUSED", 40);
   assert(link.link.state().playback == BtPlayback::Paused);
+  assert(link.link.state().artist[0] == '\0');
+  assert(link.link.state().title[0] == '\0');
+  assert(link.link.state().sampleRate == 44100);
+  assert(!link.link.state().sampleRateFresh);
   assert(link.link.state().rawVuLeft == 0);
   assert(link.link.state().rawVuLastMs == 0);
   link.line("VU 8000 4000", 41);
@@ -265,18 +294,23 @@ int main() {
   assert(link.link.state().rawVuLastMs == 0);
   const std::string longMetadata(192, 'A');
   link.line("ARTIST " + longMetadata, 42);
-  assert(std::strcmp(link.link.state().artist, longMetadata.c_str()) == 0);
+  assert(link.link.state().artist[0] == '\0');
   link.line("ARTIST " + std::string(193, 'B'), 43);
-  assert(std::strcmp(link.link.state().artist, longMetadata.c_str()) == 0);
+  assert(link.link.state().artist[0] == '\0');
   link.line("TITLE " + std::string(260, 'C'), 44);
-  assert(std::strcmp(link.link.state().title, "Tytuł Śląsk") == 0);
+  assert(link.link.state().title[0] == '\0');
   link.line("VOLUME -1", 45);
   link.line("SAMPLE_RATE nope", 46);
   link.line("NOT_A_MESSAGE", 47);
   assert(link.link.state().volume == 73);
   assert(link.link.state().sampleRate == 44100);
+  assert(!link.link.state().sampleRateFresh);
   link.line("TITLE Po przepełnieniu", 48);
-  assert(std::strcmp(link.link.state().title, "Po przepełnieniu") == 0);
+  assert(link.link.state().title[0] == '\0');
+  link.line("PLAYING", 49);
+  assert(link.link.state().artist[0] == '\0');
+  link.line("ARTIST " + longMetadata, 49);
+  assert(std::strcmp(link.link.state().artist, longMetadata.c_str()) == 0);
 
   link.line("DIAG_BEGIN", 50);
   link.line("RESET_REASON POWERON", 51);
@@ -342,14 +376,16 @@ int main() {
   fragmented.line("PROTO 2", 1);
   fragmented.line("STATUS_BEGIN", 2);
   fragmented.line("CONNECTED", 3);
+  fragmented.line("PLAYING", 3);
   fragmented.line("SAMPLE_RATE 44100", 4);
   fragmented.line("STATUS_END", 5);
   assert(fragmented.link.state().runtimeAvailable);
   assert(fragmented.link.state().connected);
   assert(!fragmented.link.hasIncompleteOnlineSnapshot());
   SourceManagerState snapshotSource;
-  assert(snapshotSource.observe(fragmented.link.state()).reason ==
-         SourceChangeReason::BtConnect);
+  assert(snapshotSource.observe(fragmented.link.state()).btConnected);
+  assert(snapshotSource.select(ActiveSource::Bluetooth,
+                               fragmented.link.state()).activeChanged);
   fragmented.line("STATUS_BEGIN", 6);
   assert(fragmented.link.hasIncompleteOnlineSnapshot());
   assert(!fragmented.link.play());
@@ -359,6 +395,7 @@ int main() {
   // main.cpp skips Source Manager while the snapshot is incomplete.
   assert(snapshotSource.active() == ActiveSource::Bluetooth);
   fragmented.line("CONNECTED", 7);
+  fragmented.line("PLAYING", 7);
   fragmented.line("SAMPLE_RATE 44100", 8);
   assert(fragmented.link.hasIncompleteOnlineSnapshot());
   fragmented.line("STATUS_END", 9);
@@ -368,13 +405,13 @@ int main() {
   assert(!snapshotSource.observe(fragmented.link.state()).activeChanged);
   fragmented.line("STATUS_BEGIN", 10);
   fragmented.line("STATUS_END", 11);
-  assert(snapshotSource.observe(fragmented.link.state()).reason ==
-         SourceChangeReason::BtDisconnect);
+  assert(snapshotSource.observe(fragmented.link.state()).btDisconnected);
+  assert(snapshotSource.active() == ActiveSource::Bluetooth);
   fragmented.line("STATUS_BEGIN", 12);
   fragmented.line("CONNECTED", 13);
   fragmented.line("STATUS_END", 14);
-  assert(snapshotSource.observe(fragmented.link.state()).reason ==
-         SourceChangeReason::BtConnect);
+  assert(snapshotSource.observe(fragmented.link.state()).btConnected);
+  assert(snapshotSource.active() == ActiveSource::Bluetooth);
   fragmented.link.suspend();
   assert(!fragmented.link.state().runtimeAvailable);
   assert(!fragmented.link.state().connected);
@@ -588,4 +625,104 @@ int main() {
   deferred.line("CONNECTED", 77);
   deferred.line("STATUS_END", 78);
   assert(deferred.sent.size() == beforeReconnect);
+
+  // Production STOP is admitted only after the module advertises it.
+  LinkHarness stopCapable;
+  stopCapable.link.begin(0);
+  stopCapable.line("STATUS_BEGIN", 1);
+  stopCapable.line("PROTO 2", 2);
+  stopCapable.line("FW_VERSION 0.6.2-dev", 3);
+  stopCapable.line("CAPS A2DP AVRCP AVRCP_STOP_1 BT_CTRL_1", 4);
+  stopCapable.line("BT_SESSION 17 4", 4);
+  stopCapable.line("OTA_STATE NOT_PENDING", 5);
+  stopCapable.line("CONNECTED", 6);
+  stopCapable.line("PLAYING", 7);
+  stopCapable.line("ARTIST Fresh", 8);
+  stopCapable.line("STATUS_END", 9);
+  assert(stopCapable.link.stop());
+  assert(stopCapable.sent.back() == "STOP_REQ 17 4 1");
+  assert(stopCapable.link.state().controlPending);
+  assert(stopCapable.link.state().playback == BtPlayback::Playing);
+  stopCapable.line("BT_RESULT 17 4 1 ACCEPTED", 10);
+  assert(stopCapable.link.state().controlPending);
+  stopCapable.line("BT_RESULT 17 4 1 STACK_SUBMITTED", 10);
+  assert(stopCapable.link.state().controlPending);
+  stopCapable.line("STOPPED", 10);
+  stopCapable.line("BT_RESULT 17 4 1 STOP_EFFECT", 10);
+  assert(!stopCapable.link.state().controlPending);
+  assert(std::strcmp(stopCapable.link.state().controlResult,
+                     "STOP_EFFECT") == 0);
+  assert(stopCapable.link.state().playback == BtPlayback::Stopped);
+  assert(stopCapable.link.state().artist[0] == '\0');
+  stopCapable.line("ARTIST Stale", 11);
+  assert(stopCapable.link.state().artist[0] == '\0');
+
+  stopCapable.line("PLAYING", 12);
+  assert(stopCapable.link.stop());
+  assert(stopCapable.sent.back() == "STOP_REQ 17 4 2");
+  stopCapable.line("BT_RESULT 17 4 2 PAUSE_FALLBACK", 13);
+  assert(stopCapable.link.state().controlPending);
+  stopCapable.line("BT_RESULT 17 4 1 STOP_EFFECT", 14);
+  assert(stopCapable.link.state().controlPending);
+  stopCapable.line("BT_SESSION 17 5", 15);
+  assert(!stopCapable.link.state().controlPending);
+  assert(std::strcmp(stopCapable.link.state().controlResult,
+                     "STALE_SESSION") == 0);
+  stopCapable.line("BT_RESULT 17 4 2 PAUSE_EFFECT", 16);
+  assert(std::strcmp(stopCapable.link.state().controlResult,
+                     "STALE_SESSION") == 0);
+  assert(stopCapable.link.standby());
+  assert(stopCapable.sent.back() == "STANDBY_REQ 17 5 3");
+  stopCapable.link.tick(6000);
+  assert(!stopCapable.link.state().controlPending);
+  assert(std::strcmp(stopCapable.link.state().controlResult,
+                     "TIMEOUT") == 0);
+  stopCapable.line("BT_RESULT 17 5 3 DISCONNECTED", 6001);
+  assert(std::strcmp(stopCapable.link.state().controlResult,
+                     "TIMEOUT") == 0);
+  assert(stopCapable.link.wake());
+  assert(stopCapable.sent.back() == "WAKE_REQ 17 5 4");
+  stopCapable.line("BT_RESULT 17 5 4 READY", 6002);
+  assert(!stopCapable.link.state().controlPending);
+  assert(stopCapable.link.clearBonds());
+  assert(stopCapable.sent.back() == "CLEAR_BONDS_REQ 17 5 5");
+  stopCapable.line("BT_RESULT 17 5 5 BONDS_CLEARED", 6003);
+  assert(std::strcmp(stopCapable.link.state().controlResult,
+                     "BONDS_CLEARED") == 0);
+  stopCapable.line("PLAYING", 6004);
+  assert(stopCapable.link.stop());
+  assert(stopCapable.link.cancelControl());
+  assert(stopCapable.sent.back() == "CANCEL_REQ 17 5 7");
+  stopCapable.line("BT_RESULT 17 5 6 STOP_EFFECT", 6005);
+  assert(stopCapable.link.state().controlPending);
+  stopCapable.line("BT_RESULT 17 5 7 CANCELLED", 6006);
+  assert(!stopCapable.link.state().controlPending);
+
+  LinkHarness freshRate;
+  freshRate.link.begin(0);
+  freshRate.line("STATUS_BEGIN", 1);
+  freshRate.line("PROTO 2", 2);
+  freshRate.line("FW_VERSION 0.6.7-dev", 3);
+  freshRate.line("CAPS A2DP AVRCP", 4);
+  freshRate.line("OTA_STATE NOT_PENDING", 5);
+  freshRate.line("CONNECTED", 6);
+  freshRate.line("PLAYING", 7);
+  freshRate.line("SAMPLE_RATE 48000", 8);
+  freshRate.line("STATUS_END", 9);
+  assert(freshRate.link.state().sampleRateFresh);
+  freshRate.line("PAUSED", 10);
+  assert(!freshRate.link.state().sampleRateFresh);
+  freshRate.line("STATUS_BEGIN", 11);
+  freshRate.line("PROTO 2", 12);
+  freshRate.line("FW_VERSION 0.6.7-dev", 13);
+  freshRate.line("CAPS A2DP AVRCP", 14);
+  freshRate.line("OTA_STATE NOT_PENDING", 15);
+  freshRate.line("CONNECTED", 16);
+  freshRate.line("PLAYING", 17);
+  freshRate.line("SAMPLE_RATE 48000", 18);
+  freshRate.line("STATUS_END", 19);
+  assert(freshRate.link.state().sampleRate == 48000);
+  assert(!freshRate.link.state().sampleRateFresh);
+  freshRate.line("SAMPLE_RATE 48000", 20);
+  assert(freshRate.link.state().sampleRateFresh);
 }

@@ -14,11 +14,6 @@
 #include "conf/player128x64conf.h"
 #endif
 
-#if VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7789_284X76
-#include "../core/config.h"
-#include "../core/st7789_284x76_layout.h"
-#endif
-
 extern DspCore dsp;
 
 #if VOXONE_DISPLAY_COMPILES_SMALL_OLED
@@ -77,73 +72,6 @@ class Oled128x64UpdateProgressWidget : public Widget {
     if (delta.fillWidth)
       dsp.fillRect(innerLeft + delta.fillX, innerTop, delta.fillWidth,
                    update128x64::barInteriorHeight, WHITE);
-  }
-};
-#endif
-
-#if VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7789_284X76
-class St7789UpdateProgressWidget : public Widget {
- public:
-  St7789UpdateProgressWidget()
-      : bar_(st7789_284x76::updateBarInteriorWidth,
-             st7789_284x76::updateIndeterminateWidth,
-             st7789_284x76::updateIndeterminateStep) {
-    Widget::init({st7789_284x76::updateBarLeft,
-                  st7789_284x76::updateBarTop, 1, WA_LEFT},
-                 config.theme.volbarin, config.theme.background);
-  }
-
-  void setProgress(UpdateDisplayProgress progress, uint32_t acquisition) {
-    if (acquisition != acquisition_) {
-      acquisition_ = acquisition;
-      bar_.reset();
-    } else if (progress.determinate == progress_.determinate &&
-               progress.percent == progress_.percent) return;
-    progress_ = progress;
-    if (_active) render(bar_.apply(progress_));
-  }
-
-  void loop() override {
-    if (!_active || progress_.determinate) return;
-    const uint32_t now = millis();
-    if (static_cast<uint32_t>(now - lastStepMs_) < 100) return;
-    lastStepMs_ = now;
-    render(bar_.step());
-  }
-
- private:
-  UpdateDisplayProgress progress_{};
-  UpdateBarRenderState bar_;
-  uint32_t acquisition_ = 0;
-  uint32_t lastStepMs_ = 0;
-
-  void _draw() override {
-    if (!_active) return;
-    bar_.reset();
-    render(bar_.apply(progress_));
-  }
-
-  void render(const UpdateBarRenderDelta& delta) {
-    const uint16_t innerLeft = st7789_284x76::updateBarLeft +
-                               st7789_284x76::updateBarInset;
-    const uint16_t innerTop = st7789_284x76::updateBarTop +
-                              st7789_284x76::updateBarInset;
-    if (delta.reset) {
-      dsp.fillRect(st7789_284x76::updateBarLeft, st7789_284x76::updateBarTop,
-                   st7789_284x76::updateBarWidth,
-                   st7789_284x76::updateBarHeight, config.theme.background);
-      dsp.drawRect(st7789_284x76::updateBarLeft, st7789_284x76::updateBarTop,
-                   st7789_284x76::updateBarWidth,
-                   st7789_284x76::updateBarHeight, config.theme.div);
-    }
-    if (delta.clearWidth)
-      dsp.fillRect(innerLeft + delta.clearX, innerTop, delta.clearWidth,
-                   st7789_284x76::updateBarInteriorHeight,
-                   config.theme.background);
-    if (delta.fillWidth)
-      dsp.fillRect(innerLeft + delta.fillX, innerTop, delta.fillWidth,
-                   st7789_284x76::updateBarInteriorHeight,
-                   config.theme.volbarin);
   }
 };
 #endif

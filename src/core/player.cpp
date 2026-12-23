@@ -11,6 +11,7 @@
 #include "audio_runtime_config.h"
 #include "system_operation_state.h"
 #include "source_manager.h"
+#include "power_manager.h"
 #include "network.h"
 #include "bt_audio_input.h"
 #include "i2s_output_lock.h"
@@ -19,6 +20,7 @@
 #include "playlist_store.h"
 #include "station_format.h"
 #include "sd_card.h"
+#include "folder_playback_runtime.h"
 #include "../hardware/runtime_hardware_config.h"
 #include <cstddef>
 #include <cstdlib>
@@ -43,6 +45,7 @@ namespace {
 bool startsPlayerTransport(playerRequestType_e type) {
   return type == PR_PLAY || type == PR_PREV || type == PR_NEXT ||
          type == PR_TOGGLE || type == PR_SOURCE_MEDIA ||
+         type == PR_SOURCE_RESUME ||
          type == PR_RADIO_RESUME || type == PR_RADIO_NETWORK_ONLINE;
 }
 
@@ -75,6 +78,9 @@ SourceId sourceIdForMedia(voxone::source_media::Source source) {
 struct QueuedSourceMediaRequest {
   voxone::source_media::Source source;
   bool returnToPrevious;
+  uint32_t requestId;
+  uint32_t resumeSamples;
+  uint32_t resumeSampleRate;
   uint16_t urlBytes;
   uint16_t titleBytes;
   uint16_t artistBytes;
@@ -84,7 +90,8 @@ struct QueuedSourceMediaRequest {
     const char* title = data + urlBytes;
     const char* artist = title + titleBytes;
     return voxone::source_media::Request(data, title, artist, source,
-                                         returnToPrevious);
+                                         returnToPrevious, requestId,
+                                         resumeSamples, resumeSampleRate);
   }
 };
 
@@ -109,6 +116,9 @@ QueuedSourceMediaRequest* copySourceMediaRequest(
   auto* copy = static_cast<QueuedSourceMediaRequest*>(memory);
   copy->source = request.source;
   copy->returnToPrevious = request.returnToPrevious;
+  copy->requestId = request.requestId;
+  copy->resumeSamples = request.resumeSamples;
+  copy->resumeSampleRate = request.resumeSampleRate;
   copy->urlBytes = static_cast<uint16_t>(urlBytes);
   copy->titleBytes = static_cast<uint16_t>(titleBytes);
   copy->artistBytes = static_cast<uint16_t>(artistBytes);
@@ -156,7 +166,6 @@ void Player::init() {
   setOutputPins(false);
   delay(50);
   _sourceMediaUrls = xQueueCreate(1, sizeof(QueuedSourceMediaRequest*));
-  if(MUTE_PIN!=255) pinMode(MUTE_PIN, OUTPUT);
   const auto& audioPins = voxone::hardware::currentHardware().audioOut;
   if (audioPlan.initializeSerialI2s &&
       (!voxone::hardware::hasPin(audioPins.dout) || !initializeI2S() ||
@@ -195,15 +204,33 @@ bool Player::ready() const {
   return playerQueue != nullptr && _sourceMediaUrls != nullptr;
 }
 
-bool Player::sendCommand(playerRequestParams_t request){
+bool Player::sendCommand(playerRequestParams_t request,
+                         bool stopFolderPlayback){
   if(playerQueue==NULL ||
+     (!powerManager.controlCommandsAllowed() &&
+      request.type != PR_UPDATE_STOP) ||
      (systemUpdateAudioBlocked() && request.type != PR_UPDATE_STOP)) {
+    ++_rejectedCommands;
+    return false;
+  }
+#if VOXONE_HAS_BT && VOXONE_PIN_MAP_COMPLETE
+  // SourceManager updates the selected source before it sends its internal
+  // STOP. An in-flight DLNA/SD decoder still belongs to Player at that point.
+  if (request.type == PR_STOP && stopFolderPlayback &&
+      !sourceMediaBusy() &&
+      sourceManagerActiveSource() == SourceId::Bluetooth)
+    return sourceManagerTransport(BtTransportInput::Stop);
+#endif
+  if ((request.type == PR_PLAY || request.type == PR_PREV ||
+       request.type == PR_NEXT || request.type == PR_TOGGLE) &&
+      sourceManagerActiveSource() != SourceId::Web) {
     ++_rejectedCommands;
     return false;
   }
   if (!_localAudioAvailable &&
       (request.type == PR_PLAY || request.type == PR_PREV ||
        request.type == PR_NEXT || request.type == PR_SOURCE_MEDIA ||
+       request.type == PR_SOURCE_RESUME ||
        request.type == PR_RADIO_RESUME ||
        request.type == PR_RADIO_NETWORK_ONLINE)) {
     ++_rejectedCommands;
@@ -243,6 +270,7 @@ bool Player::sendCommand(playerRequestParams_t request){
     case PR_NEXT:
     case PR_STOP:
     case PR_SOURCE_MEDIA:
+    case PR_SOURCE_RESUME:
     case PR_RADIO_SUSPEND:
     case PR_RADIO_RESUME:
     case PR_UPDATE_STOP:
@@ -262,6 +290,15 @@ bool Player::sendCommand(playerRequestParams_t request){
                                        ? static_cast<uint16_t>(request.payload) : 0);
   portEXIT_CRITICAL(&playerCommandMux);
   if (discardedMedia) releaseSourceMediaRequest(discardedMedia);
+  if ((request.type == PR_STOP || request.type == PR_UPDATE_STOP) &&
+      stopFolderPlayback) {
+    voxone::folder_playback::stop(sourceManagerActiveSource());
+    // A resumed decoder may coexist with a retained PAUSED user view.
+    // Clear it for an explicit STOP even while the decoder is still active.
+    // Source switches pass stopFolderPlayback=false and retain their intent.
+    if (request.type == PR_STOP)
+      sourceManagerClearPausedMedia();
+  }
   return true;
 }
 
@@ -465,6 +502,10 @@ void Player::loop() {
   if (playerQueue == nullptr) return;
   serviceDeferredCleanup();
   servicePendingVolume();
+  // PAUSE skips Audio::loop(), which otherwise gives IDLE0 time to run.
+  // Keep the connected Core 0 loopTask schedulable, including command paths
+  // that return before normal media servicing.
+  if (_sourceMediaPaused) vTaskDelay(1);
   if (_shutdownSuspended || !processPlayerCommands()) return;
   if (sourceMediaActive() && sourceManagerActiveSource() == SourceId::Local) {
     const uint32_t now = millis();
@@ -473,6 +514,7 @@ void Player::loop() {
       _sdPresenceCheckMs = now;
       if (voxone::sd_card::ejected()) {
         serialCli.printf("##[SD]# card removed during playback\n");
+        _sourceMedia.signal(_sourceMedia.token());
         finishSourceMedia();
       }
     }
@@ -482,6 +524,7 @@ void Player::loop() {
   if (uxQueueMessagesWaiting(playerQueue) == 0)
     _servicePendingStationRefresh();
   serviceSourceMedia();
+  voxone::folder_playback::service();
   servicePcmOutputActivation();
   serviceRadioReconnect();
   serviceVolumePersistence();
@@ -606,6 +649,7 @@ bool Player::processPlayerCommands() {
         serialCli.printf("##[RADIO]# network online, reconnect resumed\n");
         break;
       case PR_PLAY: {
+        if (sourceManagerActiveSource() != SourceId::Web) break;
         // Accepted commands already updated canonical intent/station. Let the
         // announcement finish, then use that current intent exactly once.
         if (sourceMediaBusy()) break;
@@ -616,17 +660,25 @@ bool Player::processPlayerCommands() {
           sourceManagerPlaylistSelectionCleared();
           break;
         }
+        if (requestP.payload == 0 && config.lastStation() == 0) {
+          consumeRadioPlayUnlessQueued();
+          sourceManagerPlaylistSelectionCleared();
+          setError("Wybierz stacje");
+          break;
+        }
         if (requestP.payload > count) requestP.payload = count;
         if (requestP.payload>0) {
           config.setLastStation((uint16_t)requestP.payload);
         }
         consumeRadioPlayUnlessQueued();
-        _play((uint16_t)abs(requestP.payload)); 
+        _play(requestP.payload == 0 ? config.lastStation()
+                                    : static_cast<uint16_t>(abs(requestP.payload)));
         if (player_on_station_change) player_on_station_change(); 
         break;
       }
       case PR_PREV:
       case PR_NEXT: {
+        if (sourceManagerActiveSource() != SourceId::Web) break;
         const uint16_t count = config.playlistLength();
         const uint16_t current = config.lastStation();
         const uint16_t target = requestP.type == PR_PREV
@@ -668,6 +720,29 @@ bool Player::processPlayerCommands() {
         // Wake-up only. URL bytes are owned by the one-slot mailbox below.
         break;
       }
+      case PR_SOURCE_PAUSE:
+        if (sourceMediaActive() && _sourceMediaPcmStarted &&
+            !_sourceMediaPaused &&
+            (_sourceMediaSource == SourceId::Dlna ||
+             _sourceMediaSource == SourceId::Local)) {
+          _sourceMediaPaused = true;
+          setTransportPaused(true);
+          setOutputPins(false);
+          voxone::folder_playback::pauseConfirmed(_sourceMedia.token());
+          sourceManagerPauseMedia();
+        }
+        break;
+      case PR_SOURCE_RESUME:
+        if (sourceMediaActive() && _sourceMediaPaused &&
+            sourceManagerActiveSource() == _sourceMediaSource) {
+          _sourceMediaPaused = false;
+          setTransportPaused(false);
+          voxone::folder_playback::resumeConfirmed(_sourceMedia.token());
+          sourceManagerBeginMedia(_sourceMediaSource, _sourceMediaTitle,
+                                  _sourceMediaArtist);
+          setOutputPins(true);
+        }
+        break;
           
       default: break;
     }
@@ -682,31 +757,55 @@ void Player::serviceSourceMedia() {
     xQueueReceive(_sourceMediaUrls, &mediaRequest, 0);
   portEXIT_CRITICAL(&playerCommandMux);
   if (mediaRequest) {
-    if (!systemUpdateAudioBlocked() && !connectionStopRequested())
-      playSourceMedia(mediaRequest->view());
+    const auto request = mediaRequest->view();
+    if (!systemUpdateAudioBlocked() && !connectionStopRequested() &&
+        powerManager.controlCommandsAllowed() &&
+        voxone::source_media::activeSourceAllowsMedia(
+            request.source, sourceManagerActiveSource()))
+      playSourceMedia(request);
     releaseSourceMediaRequest(mediaRequest);
   }
   if (connectionStopRequested()) return;
   // Backend EOF/error callbacks run synchronously inside these calls. They
   // signal this invocation's token; never reconnect from a decoder callback.
   _callbackToken = _sourceMedia.token();
-  if (!_sourceMedia.terminal()) Audio::loop();
+  if (!_sourceMedia.terminal() && !_sourceMediaPaused) Audio::loop();
   _callbackToken = 0;
+  if (const uint8_t resumeFailure = takePcmResumeFailure()) {
+    const uint32_t failedToken = _sourceMedia.token();
+    if (failedToken) {
+      _callbackToken = failedToken;
+      setError(resumeFailure == 2
+          ? "Resume position is beyond available audio"
+          : "Resume format changed or seek unsupported");
+      _callbackToken = 0;
+    }
+  }
   if (_radioReconnect.failures() && audioStreamStarted()) {
     serialCli.printf("##[RADIO]# stream recovered\n");
     _radioReconnect.reset();
   }
   if (sourceMediaActive()) {
-    voxone::source_media::serviceSourceMediaTransport(
+    if (!_sourceMediaPaused) voxone::source_media::serviceSourceMediaTransport(
         _sourceMedia, _sourceMediaProgress, millis(), transportProgressBytes(),
         isRunning(), transportConnected(), transportBodyComplete(),
         transportBufferedBytes(), transportBufferedFrameAvailable(),
         [this](uint32_t token) {
           serialCli.printf(
-              "##[SOURCE-MEDIA]# transport stalled token=%lu timeout=%lu ms\n",
+              "##[SOURCE-MEDIA]# transport stalled token=%lu source=%u timeout=%lu ms connected=%u bodyComplete=%u buffered=%u progress=%llu internal=%u internalMin=%u largest=%u dma=%u psram=%u\n",
               static_cast<unsigned long>(token),
+              static_cast<unsigned>(_sourceMediaSource),
               static_cast<unsigned long>(
-                  voxone::source_media::kInactivityTimeoutMs));
+                  voxone::source_media::kInactivityTimeoutMs),
+              static_cast<unsigned>(transportConnected()),
+              static_cast<unsigned>(transportBodyComplete()),
+              static_cast<unsigned>(transportBufferedBytes()),
+              static_cast<unsigned long long>(transportProgressBytes()),
+              static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
+              static_cast<unsigned>(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
+              static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
+              static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA)),
+              static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)));
         },
         [this](uint32_t token) {
           serialCli.printf(
@@ -728,6 +827,14 @@ void Player::servicePcmOutputActivation() {
   if (!_pcmOutputPending || !takePcmOutputReady()) return;
   _pcmOutputPending = false;
   if (_status != PLAYING || systemUpdateAudioBlocked()) return;
+  if (_sourceMedia.active()) {
+    _sourceMediaPcmStarted = true;
+    voxone::folder_playback::pcmStarted(_sourceMedia.token());
+    if (_sourceMediaSource == SourceId::Dlna ||
+        _sourceMediaSource == SourceId::Local)
+      sourceManagerBeginMedia(_sourceMediaSource, _sourceMediaTitle,
+                              _sourceMediaArtist);
+  }
   setOutputPins(true);
   if (player_on_start_play) player_on_start_play();
 }
@@ -741,11 +848,16 @@ void Player::serviceVolumePersistence() {
 
 void Player::stopForShutdown() {
   if (_shutdownSuspended) return;
-  _shutdownResumeRadio = sourceManagerRadioResumeAllowed();
   _shutdownSuspended = true;
   _radioReconnect.cancel();
-  cancelPendingConnection();
+  _pendingStationRefresh.reset();
+  _volTimer = false;  // beginShutdown persists once after audio is stopped.
+  setConnectionStopRequested(true);
   resetQueue();
+  portENTER_CRITICAL(&playerCommandMux);
+  _stopPending = false;
+  _stopPayload = PR_STOP_KEEP_STATION;
+  portEXIT_CRITICAL(&playerCommandMux);
   clearSourceMediaRequests();
   if (sourceMediaBusy()) {
     suppressSourceMediaReturn();
@@ -769,19 +881,20 @@ void Player::stopForShutdown() {
 
 void Player::resumeAfterShutdown() {
   if (!_shutdownSuspended) return;
-  const bool resumeRadio = _shutdownResumeRadio;
-  _shutdownResumeRadio = false;
+  _hasError = false;
+  remoteStationName = false;
+  _radioReconnect.reset();
+  _pendingStationRefresh.reset();
+  _sourceMediaReturnPending = false;
+  _sourceMediaReturnToPrevious = false;
+  setConnectionStopRequested(false);
   _shutdownSuspended = false;
   if (!startAudioTask())
     Serial.println("##[WARN]# AudioTask resume failed; using loop fallback");
-  if (resumeRadio && sourceManagerRadioResumeAllowed())
-    sendCommand({PR_RADIO_RESUME, config.lastStation()});
 }
 
 void Player::setOutputPins(bool isPlaying) {
   if(REAL_LEDBUILTIN!=255) digitalWrite(REAL_LEDBUILTIN, LED_INVERT?!isPlaying:isPlaying);
-  bool _ml = MUTE_LOCK?!MUTE_VAL:(isPlaying?!MUTE_VAL:MUTE_VAL);
-  if(MUTE_PIN!=255) digitalWrite(MUTE_PIN, _ml);
 }
 
 void Player::_play(uint16_t stationId, bool sourceResume) {
@@ -854,7 +967,10 @@ bool Player::requestSourceMedia(
   if (!_sourceMediaUrls ||
       !validResource ||
       !sourceManagerSourceAvailable(requestedSource) ||
-      systemUpdateAudioBlocked() || !_localAudioAvailable) return false;
+      systemUpdateAudioBlocked() || !_localAudioAvailable ||
+      !powerManager.controlCommandsAllowed() ||
+      !voxone::source_media::activeSourceAllowsMedia(
+          request.source, sourceManagerActiveSource())) return false;
   QueuedSourceMediaRequest* pending = copySourceMediaRequest(request);
   if (!pending) {
     serialCli.printf("##[SOURCE-MEDIA]# request allocation failed\n");
@@ -880,7 +996,7 @@ bool Player::requestSourceMedia(
 
 bool Player::sourceMediaEof() {
   if (!_callbackToken) return false;
-  _sourceMedia.signal(_callbackToken);
+  _sourceMedia.signal(_callbackToken, SourceMediaState::EndReason::Eof);
   return true;
 }
 
@@ -894,12 +1010,36 @@ bool Player::interruptSourceMediaForNetwork() {
 void Player::finishSourceMedia() {
   const uint32_t token = _sourceMedia.token();
   if (!token) return;
+  const SourceMediaState::EndReason endReason = _sourceMedia.terminal()
+      ? _sourceMedia.endReason() : SourceMediaState::EndReason::Cancelled;
+  const AudioPcmTelemetry pcm = pcmTelemetry();
+  serialCli.printf(
+      "##[SOURCE-MEDIA]# end source=%u token=%lu reason=%u pcmStarted=%u frames=%lu bytes=%lu decodedRate=%lu transportBytes=%llu resumeTarget=%lu resumeSkipped=%lu internal=%u internalMin=%u largest=%u dma=%u dmaLargest=%u psram=%u\n",
+      static_cast<unsigned>(_sourceMediaSource),
+      static_cast<unsigned long>(token), static_cast<unsigned>(endReason),
+      static_cast<unsigned>(_sourceMediaPcmStarted.load()),
+      static_cast<unsigned long>(pcm.framesWritten),
+      static_cast<unsigned long>(pcm.bytesWritten),
+      static_cast<unsigned long>(pcm.sampleRate),
+      static_cast<unsigned long long>(transportProgressBytes()),
+      static_cast<unsigned long>(pcmResumeTargetSamples()),
+      static_cast<unsigned long>(pcmResumeSkippedSamples()),
+      static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
+      static_cast<unsigned>(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
+      static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
+      static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA)),
+      static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA)),
+      static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)));
+  _sourceMediaPaused = false;
+  _sourceMediaPcmStarted = false;
+  setTransportPaused(false);
   _callbackToken = 0;
   // Stop/clear Player while it still owns I2S0. This is not a user RADIO STOP.
   _stop(false, RadioStopReason::SourceSwitch, true);
   remoteStationName = false;
   if (!_sourceMedia.finish(token)) return;
   sourceManagerEndMedia();
+  voxone::folder_playback::ended(token, endReason);
   _sourceMediaProgress.finish(token);
   _sourceMediaReturnPending = _sourceMediaReturnToPrevious;
   _sourceMediaReturnToPrevious = false;
@@ -926,6 +1066,21 @@ void Player::restoreSourceMediaBase() {
 
 void Player::playSourceMedia(const voxone::source_media::Request& request){
   if (connectionStopRequested()) return;
+  if (!voxone::source_media::activeSourceAllowsMedia(
+          request.source, sourceManagerActiveSource())) {
+    serialCli.printf("##[SOURCE-MEDIA]# rejected request=%lu reason=source active=%u\n",
+                     static_cast<unsigned long>(request.requestId),
+                     static_cast<unsigned>(sourceManagerActiveSource()));
+    return;
+  }
+  if ((request.source == voxone::source_media::Source::Dlna ||
+       request.source == voxone::source_media::Source::Local) &&
+      !voxone::folder_playback::requestCurrent(
+          sourceIdForMedia(request.source), request.requestId)) {
+    serialCli.printf("##[SOURCE-MEDIA]# rejected request=%lu reason=stale\n",
+                     static_cast<unsigned long>(request.requestId));
+    return;
+  }
 #if VOXONE_HAS_BT && VOXONE_PIN_MAP_COMPLETE && VOXONE_BT_I2S_RX_ENABLED
   if (!btAudioInput.acquirePlayerOutput()) {
     serialCli.printf("##ERROR#:\tSource media cannot acquire I2S0\n");
@@ -936,10 +1091,21 @@ void Player::playSourceMedia(const voxone::source_media::Request& request){
   const bool replacing = sourceMediaActive();
   if (!replacing) _sourceMediaPrevious = sourceManagerActiveSource();
   _sourceMediaReturnPending = false;
-  _sourceMediaReturnToPrevious = request.returnToPrevious;
+  _sourceMediaReturnToPrevious = voxone::source_media::returnToPreviousAllowed(
+      request.source, request.returnToPrevious);
   const uint32_t token = _sourceMedia.begin();
-  sourceManagerBeginMedia(sourceIdForMedia(request.source), request.title,
-                          request.artist);
+  _sourceMediaPaused = false;
+  _sourceMediaPcmStarted = false;
+  setTransportPaused(false);
+  _sourceMediaSource = sourceIdForMedia(request.source);
+  strlcpy(_sourceMediaTitle, request.title ? request.title : "",
+          sizeof(_sourceMediaTitle));
+  strlcpy(_sourceMediaArtist, request.artist ? request.artist : "",
+          sizeof(_sourceMediaArtist));
+  if (_sourceMediaSource == SourceId::HomeAssistant)
+    sourceManagerBeginMedia(_sourceMediaSource, request.title, request.artist);
+  else
+    sourceManagerEndMedia();
   _sourceMediaProgress.begin(token, millis(), transportProgressBytes());
   stopSong();
   _pcmOutputPending = false;
@@ -949,14 +1115,38 @@ void Player::playSourceMedia(const voxone::source_media::Request& request){
   config.setDspOn(1);
   display.putRequest(PSTOP);
   setOutputPins(false);
-  armPcmOutput();
-  _pcmOutputPending = true;
   _callbackToken = token;
   fs::FS* localFs = request.source == voxone::source_media::Source::Local
                         ? voxone::sd_card::filesystem() : nullptr;
   const bool connected = localFs ? connecttoFS(*localFs, request.url)
                                  : connecttohost(request.url);
+  if (connected && request.resumeSamples)
+    setPcmResumeTarget(request.resumeSamples, request.resumeSampleRate);
   _callbackToken = 0;
+  // Both connect paths call setDefaults() -> stopSong(), which clears the
+  // first-PCM latch. Arm it only after the new stream has been opened; neither
+  // connect path decodes audio before returning to Player::loop().
+  if (connected && !connectionStopRequested()) {
+    armPcmOutput();
+    _pcmOutputPending = true;
+  }
+  serialCli.printf(
+      "##[SOURCE-MEDIA]# opened source=%u request=%lu token=%lu active=%u connected=%u running=%u rate=%lu decodedRate=%lu internal=%u internalMin=%u largest=%u dma=%u dmaLargest=%u psram=%u\n",
+      static_cast<unsigned>(_sourceMediaSource),
+      static_cast<unsigned long>(request.requestId),
+      static_cast<unsigned long>(token),
+      static_cast<unsigned>(sourceManagerActiveSource()),
+      static_cast<unsigned>(connected), static_cast<unsigned>(isRunning()),
+      static_cast<unsigned long>(getSampleRate()),
+      static_cast<unsigned long>(decodedSampleRate()),
+      static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
+      static_cast<unsigned>(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
+      static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
+      static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA)),
+      static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA)),
+      static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)));
+  voxone::folder_playback::opened(_sourceMediaSource, request.requestId,
+                                  token, connected);
   if (connectionStopRequested()) return;
   if (connected){
     _status = PLAYING;
@@ -974,22 +1164,50 @@ void Player::playSourceMedia(const voxone::source_media::Request& request){
 
 bool Player::prev() {
   if (systemUpdateAudioBlocked()) return false;
+  const SourceId source = sourceManagerActiveSource();
+  if (source == SourceId::Dlna || source == SourceId::Local)
+    return voxone::folder_playback::command(
+        source, voxone::folder_playback::Command::Previous);
+  if (source != SourceId::Web) return false;
   return sendCommand({PR_PREV, 0});
 }
 
 bool Player::next() {
   if (systemUpdateAudioBlocked()) return false;
+  const SourceId source = sourceManagerActiveSource();
+  if (source == SourceId::Dlna || source == SourceId::Local)
+    return voxone::folder_playback::command(
+        source, voxone::folder_playback::Command::Next);
+  if (source != SourceId::Web) return false;
   return sendCommand({PR_NEXT, 0});
 }
 
 bool Player::toggle() {
   if (systemUpdateAudioBlocked()) return false;
+  const SourceId source = sourceManagerActiveSource();
+  if (source == SourceId::Dlna || source == SourceId::Local) {
+    if (sourceMediaBusy() && !_sourceMediaPcmStarted) return false;
+    if (sourceMediaBusy())
+      return sendCommand({_sourceMediaPaused ? PR_SOURCE_RESUME
+                                             : PR_SOURCE_PAUSE, 0});
+    return voxone::folder_playback::command(
+        source, voxone::folder_playback::Command::Play);
+  }
+  if (source != SourceId::Web) return false;
   if (sourceManagerRadioPlayIntent()) {
     return sendCommand({PR_STOP, 0});
   } else {
     const uint16_t selected = config.lastStation();
-    return sendCommand({PR_PLAY, selected == 0 ? 1 : selected});
+    return sendCommand({PR_PLAY, selected});
   }
+}
+
+bool Player::pauseSourceMedia() {
+  const SourceId source = sourceManagerActiveSource();
+  if ((source != SourceId::Dlna && source != SourceId::Local) ||
+      !sourceMediaActive() || !_sourceMediaPcmStarted ||
+      _sourceMediaPaused || systemUpdateAudioBlocked()) return false;
+  return sendCommand({PR_SOURCE_PAUSE, 0});
 }
 
 void Player::stepVol(bool up) {
@@ -1055,6 +1273,8 @@ void Player::setUserVol(uint8_t user) {
   if (systemUpdateAudioBlocked() ||
       config.runtimeSnapshot().lineOutEnabled) return;
   if (user > 100) user = 100;
+  const uint8_t maximum = config.runtimeSnapshot().maximumVolume;
+  if (user > maximum) user = maximum;
   _volTicks = millis();
   _volTimer = true;
   Config::WriteLock configLock(config._persistMutex);
@@ -1077,10 +1297,13 @@ void Player::stepUserVol(int8_t direction) {
   portENTER_CRITICAL(&playerVolumeMux);
   const uint8_t user = _mute.stepUserVolume(
       _mute.outputSnapshot().userVolume, direction);
-  config.userVolume = user;
-  config.store.lastUserVolume = user;
-  _effectiveOutputUser.store(user, std::memory_order_release);
-  _pendingVolume = user;
+  const uint8_t maximum = config.runtimeSnapshot().maximumVolume;
+  const uint8_t applied = user > maximum ? maximum : user;
+  _mute.setUserVolume(applied);
+  config.userVolume = applied;
+  config.store.lastUserVolume = applied;
+  _effectiveOutputUser.store(applied, std::memory_order_release);
+  _pendingVolume = applied;
   _pendingMode = 1;
   _volumePending = true;
   portEXIT_CRITICAL(&playerVolumeMux);
@@ -1111,7 +1334,7 @@ uint8_t Player::pendingRawAtMax(uint8_t maximum) {
   pending = _volumePending;
   portEXIT_CRITICAL(&playerVolumeMux);
   if (!pending || mode == 2) return config.runtimeSnapshot().volume;
-  if (mode == 1) return volumeUserToRaw(value, maximum);
+  if (mode == 1) return volumeUserToRaw(value > maximum ? maximum : value);
   const uint8_t ceiling = volumeRawMaximum(maximum);
   return value > ceiling ? ceiling : value;
 }

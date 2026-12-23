@@ -81,6 +81,30 @@ int main() {
   assert(noFallback.snapshot(1).phase == Phase::RollbackUnavailable);
   assert(noFallback.snapshot(1).reason == Failure::RollbackUnavailable);
 
+  // The current M0 combination must not validate, roll back or replace the
+  // historical NVS failure just because configuration evidence is unhealthy.
+  Evidence badConfiguration = healthy();
+  badConfiguration.configurationReady = false;
+  badConfiguration.fatalFailure = Failure::Configuration;
+  HealthGate configurationWithFallback;
+  configurationWithFallback.begin(ValidationMode::PendingVerify, true, 0);
+  assert(configurationWithFallback.evaluate(badConfiguration, 1) ==
+         Action::Rollback);
+  assert(configurationWithFallback.snapshot(1).reason ==
+         Failure::Configuration);
+  HealthGate configurationWithoutFallback;
+  configurationWithoutFallback.begin(ValidationMode::PendingVerify, false, 0);
+  assert(configurationWithoutFallback.evaluate(badConfiguration, 1) ==
+         Action::None);
+  assert(configurationWithoutFallback.evaluate(healthy(), kHealthTimeoutMs) ==
+         Action::None);
+  assert(configurationWithoutFallback.snapshot(kHealthTimeoutMs).phase ==
+         Phase::RollbackUnavailable);
+  assert(configurationWithoutFallback.snapshot(kHealthTimeoutMs).reason ==
+         Failure::RollbackUnavailable);
+  assert(!bootHealthAllowsUpdate(true, true, true,
+                                 Phase::RollbackUnavailable));
+
   // Both a validated local STA and Recovery AP are legal autonomous control
   // planes. A failed AP/STA startup is not.
   assert(bootControlPlaneReady(true, true, false));

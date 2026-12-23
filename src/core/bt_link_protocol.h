@@ -53,6 +53,7 @@ struct BtLinkState {
   BtOtaState otaState = BtOtaState::Missing;
   char firmwareVersion[48]{};
   char btName[97]{};
+  char btDefaultName[97]{};
   char capabilities[129]{};
   bool connected = false;
   char peerName[97]{};
@@ -63,9 +64,15 @@ struct BtLinkState {
   int16_t volume = -1;
   uint32_t volumeRevision = 0;
   uint32_t sampleRate = 0;
+  bool sampleRateFresh = false;
   uint16_t rawVuLeft = 0;
   uint16_t rawVuRight = 0;
   uint32_t rawVuLastMs = 0;
+  uint32_t controlEpoch = 0;
+  uint32_t controlGeneration = 0;
+  uint32_t controlRequest = 0;
+  char controlResult[24]{};
+  bool controlPending = false;
 };
 
 // SourceManager does not need firmware identity, capabilities, album or OTA
@@ -78,9 +85,11 @@ struct BtSourceSnapshot {
   int16_t volume = -1;
   uint32_t volumeRevision = 0;
   uint32_t sampleRate = 0;
+  bool sampleRateFresh = false;
   uint16_t rawVuLeft = 0;
   uint16_t rawVuRight = 0;
   uint32_t rawVuLastMs = 0;
+  char btName[sizeof(BtLinkState::btName)]{};
   char peerName[sizeof(BtLinkState::peerName)]{};
   char artist[sizeof(BtLinkState::artist)]{};
   char title[sizeof(BtLinkState::title)]{};
@@ -94,9 +103,11 @@ inline BtSourceSnapshot makeBtSourceSnapshot(const BtLinkState& state) {
   snapshot.volume = state.volume;
   snapshot.volumeRevision = state.volumeRevision;
   snapshot.sampleRate = state.sampleRate;
+  snapshot.sampleRateFresh = state.sampleRateFresh;
   snapshot.rawVuLeft = state.rawVuLeft;
   snapshot.rawVuRight = state.rawVuRight;
   snapshot.rawVuLastMs = state.rawVuLastMs;
+  memcpy(snapshot.btName, state.btName, sizeof(snapshot.btName));
   memcpy(snapshot.peerName, state.peerName, sizeof(snapshot.peerName));
   memcpy(snapshot.artist, state.artist, sizeof(snapshot.artist));
   memcpy(snapshot.title, state.title, sizeof(snapshot.title));
@@ -135,12 +146,20 @@ class BtLinkProtocol {
   void ping(uint32_t nowMs);
   bool play();
   bool pause();
+  bool stop();
+  bool standby();
+  bool wake();
+  bool clearBonds();
+  bool cancelControl();
   bool next();
   bool prev();
   bool setVolume(uint8_t absoluteVolume);
   bool setSessionVolume(const BtVolumeSessionCommand& command);
   bool takeVolumeSessionEvent(BtVolumeSessionEvent& event);
   bool volumeSessionCapable() const;
+  bool nameChangeCapable() const;
+  bool setBroadcastName(const char* name);
+  bool resetBroadcastName();
 
   const BtLinkState& state() const { return state_; }
   const BtLinkDiagnostics& diagnostics() const { return diagnostics_; }
@@ -154,6 +173,7 @@ class BtLinkProtocol {
   void goOffline();
   void send(const char* command);
   bool sendTransport(const char* command);
+  bool sendControl(const char* action, bool requireConnection);
   void notify(BtLinkEvent event);
   bool queueVolumeSessionEvent(const BtVolumeSessionEvent& event);
   void clearVolumeSessionEvents();
@@ -181,10 +201,14 @@ class BtLinkProtocol {
   bool unsupportedProtocolReported_ = false;
   bool diagnosticsRequested_ = false;
   bool volumeSessionHandshakeTrusted_ = false;
+  bool sampleRateRequiresFreshEvent_ = false;
   uint8_t diagnosticsFields_ = 0;
   uint32_t lastRxMs_ = 0;
   uint32_t lastProbeMs_ = 0;
   uint32_t lastPingMs_ = 0;
+  uint32_t nextControlRequest_ = 0;
+  uint32_t controlStartedMs_ = 0;
+  uint32_t lastObservedMs_ = 0;
   static constexpr uint8_t VolumeSessionQueueCapacity = 16;
   BtVolumeSessionEvent volumeSessionQueue_[VolumeSessionQueueCapacity]{};
   uint8_t volumeSessionHead_ = 0;

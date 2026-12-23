@@ -7,7 +7,7 @@
 #include <new>
 #include "scroll_text_state.h"
 #include "../../core/player.h"    //  for VU widget
-#if VOXONE_HAS_BT && VOXONE_PIN_MAP_COMPLETE && VOXONE_BT_I2S_RX_ENABLED
+#if VOXONE_HAS_BT && VOXONE_PIN_MAP_COMPLETE
 #include "../../core/source_manager.h"
 #endif
 #include "../../core/network.h"   //  for Clock widget
@@ -112,19 +112,6 @@ void TextWidget::_draw() {
 /************************
       SCROLL WIDGET
  ************************/
-#if VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7789_284X76
-static uint8_t st7789ScrollFrameSlot = 2;
-
-void ScrollWidget::setSt7789ScrollSlot(uint8_t slot) {
-  _st7789IndependentScroll = true;
-  _st7789ScrollSlot = slot;
-}
-
-void ScrollWidget::nextSt7789ScrollFrame() {
-  st7789ScrollFrameSlot = (st7789ScrollFrameSlot + 1) % 3;
-}
-#endif
-
 ScrollWidget::ScrollWidget(const char* separator, ScrollConfig conf, uint16_t fgcolor, uint16_t bgcolor) {
   init(separator, conf, fgcolor, bgcolor);
 }
@@ -270,11 +257,6 @@ void ScrollWidget::loop() {
   if (_coreControlled) return;
   if (_externallyScheduled) return;
   if (!_doscroll || _config.textsize == 0) return;
-#if VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7789_284X76
-  if (_st7789IndependentScroll) {
-    if (_st7789ScrollSlot != st7789ScrollFrameSlot) return;
-  } else
-#endif
 #if !(VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_OLED_128X64)
   if (dsp.getScrollId() != NULL && dsp.getScrollId() != this) return;
 #endif
@@ -408,17 +390,11 @@ void ScrollWidget::_calcX(uint8_t pixels) {
   uint16_t fbl = _frameBufferReady()?0:_config.left;
   if (-_x > _textwidth + _sepwidth - fbl) {
     _x = fbl;
-#if VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7789_284X76
-    if (!_st7789IndependentScroll)
-#endif
 #if !(VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_OLED_128X64)
     dsp.setScrollId(NULL);
 #endif
   } else {
 #if !(VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_OLED_128X64)
-#if VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7789_284X76
-    if (!_st7789IndependentScroll)
-#endif
     dsp.setScrollId(this);
 #endif
   }
@@ -444,9 +420,6 @@ void ScrollWidget::_reset(){
     #endif
     return;
   }
-#if VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7789_284X76
-  if (!_st7789IndependentScroll)
-#endif
   dsp.setScrollId(NULL);
   _x = _frameBufferReady()?0:_config.left;
   _scrolldelay = millis();
@@ -524,13 +497,17 @@ void VuWidget::_draw(){
   // VU is a full-frame bitmap.  Do not inherit a text widget's clipping
   // rectangle, otherwise only part of the old meter gets overwritten.
   dsp.clearClipping();
-  static uint16_t measL, measR;
+  uint16_t measL, measR;
   uint16_t bandColor;
   uint16_t dimension = _config.align?_bands.width:_bands.height;
   uint16_t vulevel;
   bool played;
-#if VOXONE_HAS_BT && VOXONE_PIN_MAP_COMPLETE && VOXONE_BT_I2S_RX_ENABLED
-  vulevel = sourceManagerGetVuLevel(dimension, played);
+#if VOXONE_HAS_BT && VOXONE_PIN_MAP_COMPLETE
+  const SourceVuView vu = sourceManagerDisplayVu(100);
+  played = vu.playing && sourceVuValueKnown(vu.state);
+  const uint8_t left = played ? dimension - vu.left * dimension / 100 : dimension;
+  const uint8_t right = played ? dimension - vu.right * dimension / 100 : dimension;
+  vulevel = static_cast<uint16_t>((left << 8) | right);
 #else
   const SourceVuResult radioVu = sourceVuSelect(
       false, player.isRunning(), player.get_VUlevel(dimension), false,
@@ -544,13 +521,9 @@ void VuWidget::_draw(){
   const uint8_t L = levelL >= dimension ? 0 : dimension - levelL;
   const uint8_t R = levelR >= dimension ? 0 : dimension - levelR;
   
-  if(played){
-    measL=(L>=measL)?measL + _bands.fadespeed:L;
-    measR=(R>=measR)?measR + _bands.fadespeed:R;
-  }else{
-    if(measL<dimension) measL += _bands.fadespeed;
-    if(measR<dimension) measR += _bands.fadespeed;
-  }
+  // CORE applies time-based 15/350 ms ballistics; no renderer-local fade.
+  measL=played?L:dimension;
+  measR=played?R:dimension;
   if(measL>dimension) measL=dimension;
   if(measR>dimension) measR=dimension;
   uint8_t h=(dimension/_bands.perheight)-_bands.vspace;
@@ -767,8 +740,7 @@ void NumWidget::_getBounds() {
     return;
   }
 #endif
-#if VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7796_480X320 || \
-    VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7789_284X76
+#if VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7796_480X320
   if (strcmp(_text, "MUTE") == 0) {
 #if VOXONE_MULTI_DISPLAY_HAS_ST7796
     if (runtimeSmallOled()) {
@@ -807,8 +779,7 @@ void NumWidget::_draw() {
     return;
   }
 #endif
-#if VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7796_480X320 || \
-    VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7789_284X76
+#if VOXONE_DISPLAY_PROFILE == VOXONE_DISPLAY_PROFILE_ST7796_480X320
   if (strcmp(_text, "MUTE") == 0) {
 #if VOXONE_MULTI_DISPLAY_HAS_ST7796
     if (!runtimeSmallOled()) {
@@ -1154,7 +1125,7 @@ void BitrateWidget::_draw(){
   _clear();
   if(!_active) return;
   if(_custom) {
-    if(!_customTop[0] || !_customBottom[0]) return;
+    if(!_customTop[0] && !_customBottom[0]) return;
   } else if(_format == BF_UNKNOWN || _bitrate == 0) {
     return;
   }

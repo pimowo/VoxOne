@@ -17,10 +17,6 @@ SOURCES = {
         DISPLAY_ASSETS / "boot-oled-128x64-rowmajor-msb.bin",
         "e13fc35b86d0c9c05372723343b9b105f0e2311d368a28057b71432dfb608773",
     ),
-    "st7789": (
-        DISPLAY_ASSETS / "boot-st7789-284x76-RGB565-LE.bin",
-        "7059b8b7f5fa4d7186f03c076268422dc1cb9491c3a2a54cf4b8cbf1dac2c6b9",
-    ),
     "st7796": (
         DISPLAY_ASSETS / "boot-st7796-480x320-RGB565-LE.bin",
         "bd061415eea99cb7be549183cf212b5620e721b706d8a17e4c0427beaed27700",
@@ -240,9 +236,6 @@ def generated_files() -> dict[Path, str]:
     return {
         OUTPUT_DIR / "voxone_boot_logo_oled_128x64.h": oled_header(),
         OUTPUT_DIR / "voxone_boot_logo_oled_128x32.h": oled32_header(),
-        OUTPUT_DIR / "voxone_boot_logo_st7789_284x76.h": tft_header(
-            "st7789", "boot-st7789-284x76-RGB565-LE.bin", 284, 76,
-            (53, 18, 178, 40), 4),
         OUTPUT_DIR / "voxone_boot_logo_st7796_480x320.h": tft_header(
             "st7796", "boot-st7796-480x320-RGB565-LE.bin", 480, 320,
             (36, 115, 408, 89), 115),

@@ -695,22 +695,31 @@ def otadata_summary(
     }
 
 
-def inspect_image(image_path: Path, output_dir: Path | None = None) -> dict[str, object]:
+VOXONE_PARTITION_LAYOUT = {
+    "nvs": (0x9000, 0x5000),
+    "otadata": (0xE000, 0x2000),
+    "app0": (0x10000, 0x1E0000),
+    "app1": (0x1F0000, 0x1E0000),
+    "spiffs": (0x3D0000, 0x30000),
+}
+
+
+def inspect_image(
+    image_path: Path,
+    output_dir: Path | None = None,
+    required_layout: dict[str, tuple[int, int]] | None = None,
+    allow_erased_spiffs: bool = False,
+) -> dict[str, object]:
     image = image_path.read_bytes()
     partitions = parse_partitions(image)
     partition_table = validate_partition_table(image)
     by_label = {str(part["label"]): part for part in partitions}
-    required = {
-        "nvs": (0x9000, 0x5000),
-        "otadata": (0xE000, 0x2000),
-        "app0": (0x10000, 0x1E0000),
-        "app1": (0x1F0000, 0x1E0000),
-        "spiffs": (0x3D0000, 0x30000),
-    }
+    required = required_layout or VOXONE_PARTITION_LAYOUT
+    layout_name = "required layout" if required_layout is not None else "VoxOne layout"
     for label, expected in required.items():
         actual = by_label.get(label)
         if actual is None or (actual["offset"], actual["size"]) != expected:
-            raise HilError(f"partition {label} does not match VoxOne layout {expected}")
+            raise HilError(f"partition {label} does not match {layout_name} {expected}")
         if int(actual["offset"]) + int(actual["size"]) > len(image):
             raise HilError(f"partition {label} extends beyond captured flash")
 
@@ -750,6 +759,13 @@ def inspect_image(image_path: Path, output_dir: Path | None = None) -> dict[str,
         and "VALID" in app["recordedStates"]
     ]
 
+    spiffs_raw = image[int(by_label["spiffs"]["offset"]):
+                       int(by_label["spiffs"]["offset"]) + int(by_label["spiffs"]["size"])]
+    spiffs_integrity = (
+        {"valid": True, "erased": True, "formatted": False}
+        if allow_erased_spiffs and spiffs_raw == b"\xff" * len(spiffs_raw)
+        else validate_spiffs(spiffs_raw)
+    )
     report: dict[str, object] = {
         "source": image_path.name,
         "size": len(image),
@@ -768,12 +784,7 @@ def inspect_image(image_path: Path, output_dir: Path | None = None) -> dict[str,
                 int(by_label["nvs"]["offset"]) + int(by_label["nvs"]["size"])
             ]
         ),
-        "spiffsIntegrity": validate_spiffs(
-            image[
-                int(by_label["spiffs"]["offset"]):
-                int(by_label["spiffs"]["offset"]) + int(by_label["spiffs"]["size"])
-            ]
-        ),
+        "spiffsIntegrity": spiffs_integrity,
         "conservativePreviousValidCandidates": previous_candidates,
         "limitations": [
             "selectedBootSlot is inferred from otadata captured after manual ROM-loader entry",

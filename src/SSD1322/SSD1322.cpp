@@ -27,6 +27,7 @@
 
 #include <Adafruit_GFX.h>
 #include "SSD1322.h"
+#include "ssd1322_dirty_rows.h"
 #include "../displays/display_backend_memory.h"
 //#include "splash.h"
 
@@ -139,6 +140,10 @@ void Jamis_SSD1322::ssd1322_command(uint8_t c) {
   TRANSACTION_START
   ssd1322_command1(c);
   TRANSACTION_END
+#if defined(VOXONE_PROFILE_M0) && VOXONE_PROFILE_M0
+  // Rebuild panel RAM after wake even if its controller lost contents asleep.
+  if (c == SSD1322_DISPLAYON) previousFrameValid_ = false;
+#endif
 }
 
 // ALLOCATE & INIT DISPLAY -------------------------------------------------
@@ -174,6 +179,9 @@ boolean Jamis_SSD1322::begin(boolean reset, boolean periphBegin) {
     return false;
 
   clearDisplay();
+#if defined(VOXONE_PROFILE_M0) && VOXONE_PROFILE_M0
+  previousFrameValid_ = false;
+#endif
 
 
   // Setup pin directions
@@ -528,6 +536,28 @@ uint8_t *Jamis_SSD1322::getBuffer(void) {
             of graphics commands, as best needed by one's own application.
 */
 void Jamis_SSD1322::display(void) {
+#if defined(VOXONE_PROFILE_M0) && VOXONE_PROFILE_M0
+  if (previousFrameValid_ && WIDTH == 256 && HEIGHT == 64) {
+    voxone::ssd1322::changedRows(
+        buffer, previousFrame_, WIDTH, HEIGHT,
+        [this](uint16_t row, uint16_t first, uint16_t last,
+               const uint8_t* pixels, uint16_t count) {
+          TRANSACTION_START
+          ssd1322_command1(0x15);
+          ssd1322_data1(static_cast<uint8_t>(0x70 / 4 + first));
+          ssd1322_data1(static_cast<uint8_t>(0x70 / 4 + last));
+          ssd1322_command1(0x75);
+          ssd1322_data1(static_cast<uint8_t>(row));
+          ssd1322_data1(static_cast<uint8_t>(row));
+          ssd1322_command1(0x5C);
+          SSD1322_MODE_DATA
+          for (uint16_t i = 0; i < count; ++i) SPIwrite(pixels[i]);
+          TRANSACTION_END
+        });
+    memcpy(previousFrame_, buffer, sizeof(previousFrame_));
+    return;
+  }
+#endif
   TRANSACTION_START
 
   // Set column address: Set_Column_Address(0x00, MAXCOLS-1);
@@ -552,6 +582,12 @@ void Jamis_SSD1322::display(void) {
   SSD1322_MODE_DATA
   while(count--) SPIwrite(*ptr++);
   TRANSACTION_END
+#if defined(VOXONE_PROFILE_M0) && VOXONE_PROFILE_M0
+  if (WIDTH == 256 && HEIGHT == 64) {
+    memcpy(previousFrame_, buffer, sizeof(previousFrame_));
+    previousFrameValid_ = true;
+  }
+#endif
 }
 
 void Jamis_SSD1322::invertDisplay(boolean flag) {

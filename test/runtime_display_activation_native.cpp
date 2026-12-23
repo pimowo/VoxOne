@@ -73,6 +73,13 @@ int main() {
   noDisplayEc11.input = RuntimeInput::Ec11;
   assert(validateRuntimeHardwareConfig(noDisplayEc11,
                                        hardware.capabilities) ==
+         (hardware.capabilities.supportsInput(LocalInputKind::Ec11)
+              ? RuntimeHardwareValidation::Valid
+              : RuntimeHardwareValidation::Unsupported));
+  RuntimeHardwareConfig noDisplayButtons = noneDisplay;
+  noDisplayButtons.input = RuntimeInput::Buttons3;
+  assert(validateRuntimeHardwareConfig(noDisplayButtons,
+                                       hardware.capabilities) ==
          RuntimeHardwareValidation::Valid);
   RuntimeHardwareConfig displayNoInput = defaults;
   displayNoInput.input = RuntimeInput::None;
@@ -186,7 +193,7 @@ assert(compiled.contains(ControllerId::Ch1116g));
 
   RuntimeHardwareConfig unsupported = defaults;
 #if defined(VOXONE_PROFILE_L0)
-  unsupported.display = RuntimeDisplay::St7789_284x76;
+  unsupported.display = RuntimeDisplay::St7920_128x64;
 #else
   unsupported.display = RuntimeDisplay::St7796s_480x320;
 #endif

@@ -1,9 +1,13 @@
-# Pełny ROM backup i restore S0/L0
+# Pełny ROM backup i restore MAIN/VoxOneBT
 
 Ta procedura opisuje fail-closed workflow narzędzia
-`scripts/rom_flash_recovery.py`. Obsługiwane są wyłącznie profile S0 i L0.
+`scripts/rom_flash_recovery.py`. Profile MAIN to M0, S0, DIN0 i L0.
+M0_BT i DIN0_BT mają adapter klasycznego ESP32 oraz osobny POSTCHECK UART.
+Kwalifikacja software nie oznacza wykonania ani zaliczenia fizycznego restore.
+Szczególna procedura oraz bramki M0/DIN0 są opisane w
+[`M0_DIN0_CLEAN_INSTALL.md`](M0_DIN0_CLEAN_INSTALL.md).
 Narzędzie nie jest automatycznym flasherem: operator ręcznie wprowadza właściwy
-ESP32-S3 do ROM Download Mode, a skrypt używa zawsze `--before no_reset`,
+ESP32-S3 lub ESP32 do ROM Download Mode, a skrypt używa zawsze `--before no_reset`,
 `--after no_reset` i `--no-stub`.
 
 `no_reset` wyłącza sekwencję resetu esptool, ale samo otwarcie pyserial może
@@ -16,7 +20,7 @@ Sama obecność USB, poprawna ścieżka `by-id` ani pomyślne IDENTIFY nie dowod
 zweryfikowanego backupu, pełnym readbacku, ręcznym uruchomieniu aplikacji i
 POSTCHECK na tym samym urządzeniu.
 
-## Kontrakt pamięci
+## Kontrakt pamięci MAIN
 
 S0 i L0 używają tej samej tablicy `partitions_voxone.csv` w pierwszych
 4 MiB:
@@ -40,6 +44,130 @@ Dlatego obraz S0 nie może przejść preflightu L0, a obraz L0 nie może przejś
 preflightu S0. Dodatkowo każdy bootowalny slot musi zawierać dokładnie token
 profilu oczekiwany przez plan (`S0` albo `L0`) i nie może zawierać tokenu
 innego profilu.
+
+Te same rozmiary fizyczne i tablicę MAIN mają odpowiednio DIN0 (4 MiB) oraz
+M0 (16 MiB), ale token aplikacji pozostaje profilowy. Obraz M0/DIN0 nie jest
+zamienny z L0/S0.
+
+Profile M0_BT i DIN0_BT dotyczą klasycznego ESP32 4 MiB. Oczekują
+bootloadera od `0x1000`, partycji NVS `0x9000/0x5000`, otadata
+`0xe000/0x2000`, app0 `0x10000/0x140000`, app1 `0x150000/0x140000`, SPIFFS
+`0x290000/0x160000` i coredump `0x3f0000/0x10000`. Każda bootowalna aplikacja
+musi zawierać jeden poprawny manifest produktu VoxOneBT. Rozdzielenie dwóch
+profili BT wiąże backup z właściwą rolą USB i stanowiskiem.
+
+## Adapter BT: bezpieczeństwo i POSTCHECK UART
+
+Ścieżka klasycznego ESP32 używa `chip_id`, `flash_id` i `read_mem` wyłącznie
+dla publicznych rejestrów kontrolnych BLOCK0. Nie wywołuje nieobsługiwanego
+przez klasyczny ROM `get_security_info`, nie czyta kluczy i nie uruchamia
+stuba. Secure boot, szyfrowanie, read protection lub ograniczenia download
+dają STOP. Hasz tożsamości bezpieczeństwa obejmuje kanoniczne wartości
+rejestrów, nie zmienne czasy połączenia wypisane przez esptool.
+
+Backup może być zachowany do analizy nawet gdy nie nadaje się do restore.
+VERIFY/restore-preflight dopuszcza BT VALID, CRC-valid UNDEFINED oraz
+całkowicie puste otadata z poprawnym app0. NEW/PENDING_VERIFY, uszkodzenia,
+nieznane stany i niezgodny PROTO blokują kwalifikację. MAIN nadal wymaga VALID.
+Osobno rozpoznawany jest dokładny, przypięty SHA-256 szablon Arduino-ESP32
+2.0.17 `boot_app0.bin`: `f94c5d786a7a8fab06ac5d10e33bf37711a6697636dc037559ea19cc410a17f0`.
+Ma seq=1/app0 i seq=0/app1 w UNDEFINED; przy poprawnym app0 i pustym app1
+może być odtworzony, ale **nie zapewnia rollbacku**. Ostrzeżenie
+`ROLLBACK_RECORD_WITHOUT_BOOTABLE_IMAGE` zostaje w inspekcji; tylko ten
+dokładny wzorzec jest dopuszczony. Zmienione bajty/padding lub inne otadata
+z brakującym obrazem rollback nadal blokują restore.
+Pełny backup ma dokładnie rozmiar wykrytego Flash; role i MAC muszą zgadzać się
+na każdym etapie. Restore jest odtworzeniem backupu, nie instalatorem nowego
+obrazu ani poleceniem erase.
+
+`postcheck-bt` analizuje istniejące prywatne dowody, nie otwiera UART:
+
+```text
+python scripts/rom_flash_recovery.py postcheck-bt \
+  --restore-result /PRIVATE/restore/restore-result.json \
+  --verified-manifest /PRIVATE/backup/verified-backup.json \
+  --uart-evidence /PRIVATE/capture/capture.json \
+  --output /PRIVATE/capture/postcheck.json --confirm-manual-app-boot
+```
+
+`capture.json` ma schemat `voxone-bt-uart-capture-v1` i pola:
+
+| Pole | Wymaganie |
+|---|---|
+| `device` | dokładny obiekt tożsamości tego restore: profil, rola, MAC, by-id, security/toolchain hashes |
+| `source` | literalnie `VoxOneBT UART2 TX17`; USB UART0 nie zastępuje UART2 |
+| `physicalAssociationConfirmed` | `true` tylko po rzeczywistym potwierdzeniu połączenia |
+| `operator`, `approvalId` | osoba i identyfikator sesji pomiarowej |
+| `startedAt`, `endedAt` | UTC ISO-8601, capture po restore, nie z przyszłości |
+| `uart` | `{ "file": "uart.log", "size": <bajty>, "sha256": "<64 hex>" }` |
+
+Log to surowe linie ASCII RX protokołu UART2 z tej sesji: jedno READY,
+minimum dwa pełne STATUS_BEGIN/END i DIAG_BEGIN/END, monotoniczny uptime
+oddalony o ≥60 s. GET_STATUS/GET_DIAG i capture są czynnościami **późniejszej,
+osobno dozwolonej sesji**. Nie wolno syntetyzować logu, składać różnych
+urządzeń ani deklarować fizycznego połączenia na podstawie nazwy BT.
+
+PROTO 2 nie raportuje MAC ani running-slot. Dlatego pozytywna analiza daje
+`RESULT PARTIAL` (exit 0 = analiza wykonana, nie pełny HIL PASS),
+`physicalRestoreQualified=false`. NVS/SPIFFS są porównane w readbacku sprzed
+startu aplikacji; nie oznacza to logicznej walidacji konfiguracji po boocie.
+Odsłuch, niezależny PCM, komunikacja MAIN↔BT i fizyczna kwalifikacja ROM
+pozostają osobnymi bramkami.
+
+## Offsite SSH bez mountu na Raspberry
+
+`verify` akceptuje alternatywnie `--offsite-output` (stary kontrakt lokalnego
+mountu) albo `--offsite-ssh-config`. Nie zmieniać istniejących manifestów.
+Konfiguracja SSH poza repozytorium, `0600`, ma postać:
+
+```json
+{
+  "schema": "voxone-recovery-ssh-v1",
+  "proxmox": {"host": "POTWIERDZONY_HOST", "user": "recovery"},
+  "omv": {"host": "POTWIERDZONY_HOST", "user": "recovery"},
+  "root": "/POTWIERDZONY/PRYWATNY/KATALOG",
+  "bundle": "UNIKALNA-SESJA-URZADZENIE",
+  "knownHosts": "/PRYWATNY/known_hosts",
+  "knownHostsSha256": "SHA256_ZWERYFIKOWANEGO_PLIKU",
+  "identityFile": "/PRYWATNY/id_ed25519",
+  "identityFileSha256": "SHA256_KLUCZA_KLIENTA",
+  "expectedStorage": {}
+}
+```
+
+To szablon, nie konfiguracja do użycia bez uzupełnienia. Osobne wpisy
+known_hosts obu hostów muszą być sprawdzone niezależnym kanałem; narzędzie
+nie stosuje TOFU/accept-new. Klucz klienta musi umożliwiać nieinteraktywny,
+ograniczony dostęp do obu hostów; agent jest wyłączony i nie jest przekazywany.
+Hosty używają portu SSH 22. Na Proxmox potrzebny jest wyłącznie forwarding
+do OMV:22; raw backup nie jest tam utrwalany. OMV potrzebuje Python 3,
+findmnt/lsblk i prywatnego katalogu na kwalifikowanym bezpośrednim dysku
+ext4/XFS z UUID i WWN/serial. Nie obsługuje się automatycznie RAID/LVM/ZFS.
+
+Po zatwierdzeniu trasy i kluczy można wykonać read-only (bez portów MCU):
+
+```text
+python scripts/rom_flash_recovery.py offsite-probe \
+  --config /PRIVATE/ssh.json --output /PRIVATE/omv-observation.json
+```
+
+Zaobserwowany obiekt `storage` należy porównać z fizycznym OMV i wpisać
+jako `expectedStorage` w **nowej** konfiguracji. Atestacja offsite zachowuje
+dotychczasowy schemat `voxone-rom-offsite-attestation-v1` i musi wiązać
+`benchFailureDomain` z magazynem bridge oraz `offsiteFailureDomain` z OMV.
+Sam różny hostname/UUID nie dowodzi niezależności nośnika — wymagane są
+`independentPhysicalMediaConfirmed`, `offBenchCopyConfirmed`, operator,
+approvalId i confirmedAt. Następny VERIFY wymaga osobnej sesji ROM.
+
+Odbiorca tworzy wyłącznie nowe pliki/katalogi, sprawdza właściciela i prawa,
+odrzuca symlinki/hardlinki, wykonuje fsync oraz zdalne SHA/readback. SSH
+jest przypięte do host keys i klucza klienta, ma timeout i jedną próbę.
+Nie przesyła klucza klienta; bundle zawiera jego ścieżkę/hash, aby późniejsze
+sprawdzenie wymagało tego samego kontrolowanego transportu. Po przeniesieniu
+bundle/zmianie kluczy potrzebna jest osobna procedura rekwalifikacji, nie
+ręczna edycja hashy. Niedostępny offsite blokuje restore przed portem MCU.
+Ochrona to SSH oraz prawa Unix, nie szyfrowanie danych w spoczynku: OMV
+musi mieć odpowiednią kontrolę dostępu/retencję. Nigdy nie publikować raw NVS.
 
 ## Stan zachowanych artefaktów
 
@@ -396,3 +524,30 @@ otwiera portów i nie dowodzi działania fizycznego ROM loadera, zapisu ani boot
 
 Każdy profil (S0 i L0) przechodzi Q1–Q3 osobno. SOFTWARE PASS ani Q0 nie
 uprawniają automatycznie do Q1–Q3.
+
+## Pakiet inspekcji M0 na bridge
+
+Nie kopiować pojedynczych modułów z historycznej instalacji DIN0: ścieżki
+zależności są wyznaczane względem katalogu pakietu. Pakiet zależności
+repozytorium tworzy się w nowym katalogu poza repo:
+
+```sh
+python3 scripts/m0_preflight_bundle.py create /PRIVATE/new-m0-bundle --mkspiffs /PRIVATE/mkspiffs_espressif32_arduino
+python3 /PRIVATE/new-m0-bundle/scripts/m0_preflight_bundle.py check /PRIVATE/new-m0-bundle
+python3 test/m0_preflight_bundle_test.py
+```
+
+Przenieść cały katalog na bridge i ponowić `check` przed otwarciem portu.
+Manifest obejmuje CSV partycji, moduły inspekcji, adapter SSH wraz z odbiorcą,
+blokadę ponowień zapisu i manifest toolchainu. Wynik tego polecenia potwierdza
+wyłącznie kompletność i SHA plików pakietu, nie gotowość do flashowania.
+Zewnętrzny Python/esptool wymaga osobnego `resolve_esptool_runtime()`;
+pakiet v2 zawiera przypięty SHA-256 program ARM `bin/mkspiffs` (arduino-esp32,
+meta length 4). Przed inspekcją dodać katalog `bin` pakietu do PATH i sprawdzić
+`mkspiffs --version` na Raspberry. Manifest obejmuje także ten plik wykonywalny.
+Walidator MAIN akceptuje dokładnie jeden znacznik
+`VOXONE_PROFILE_IDENTITY:v1:<profil>` zakończony NUL; brak, duplikaty,
+konflikty i nieznane wersje są odrzucane. Stary NUL-profil-NUL nie jest akceptowany.
+Pełny smoke test na zachowanej kopii Flash musi przejść przed nową sesją ROM.
+Pakiet nie obejmuje generowania assetów release ani pełnego workflow CLI
+backup/restore. Nie zastępuje kontroli tożsamości, partycji i stanu OTA.

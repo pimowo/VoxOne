@@ -292,12 +292,6 @@ void writePreviewSet(const char* directory) {
   renderPlayer(frame, dlna, "DLNA", "PINK FLOYD", "TIME", "USER");
   save("dlna");
 
-  auto aux = baseView(DisplaySourceKind::Aux,
-                      DisplayPlaybackState::Playing);
-  aux.vu = vu(SourceVuValueState::Unavailable, 0, 0, false);
-  renderPlayer(frame, aux, "AUX", "", "", "FLAT");
-  save("aux");
-
   auto stop = radio;
   stop.playback = DisplayPlaybackState::Stopped;
   stop.audioInfo.bitrateState = DisplayAudioInfo::ValueState::Stale;
@@ -372,10 +366,6 @@ int main(int argc, char** argv) {
   renderPlayer(frame, dlna, "DLNA", "ARTIST", "TITLE");
   assert(!frame.containsPrint("1411") && frame.containsPrint("FLAC"));
 
-  auto aux = baseView(DisplaySourceKind::Aux,
-                      DisplayPlaybackState::Playing);
-  renderPlayer(frame, aux, "AUX", "", "");
-  assert(frame.containsPrint("AUX") && !frame.containsPrint("1411"));
   for (const std::string& value : frame.printed) {
     assert(value.find("192.168.") == std::string::npos);
     assert(value.find(":") == std::string::npos);

@@ -37,25 +37,20 @@ int main() {
   homeAssistant.beginHomeAssistant("Home Assistant", "Automatyzacja");
   homeAssistant.displayView(display, true);
   status = selectWebStatusView(display, "Radio A", "Artysta - Utwór",
-                               "Artysta", "Utwór", "MP3", 320);
+                               "Artysta", "Utwór", "MP3", 320, 0,
+                               "AAC", 128, 44100, 7, 28672);
   assert(std::strcmp(status.source, "HA") == 0);
   assert(std::strcmp(status.activeSource, "ha") == 0);
   assert(std::strcmp(status.name, "Home Assistant") == 0);
   assert(std::strcmp(status.artist, "Automatyzacja") == 0);
   assert(std::strcmp(status.title, "Home Assistant") == 0);
   assert(std::strcmp(status.transport, "playing") == 0);
-  assert(status.bitrate == 0 && status.codec[0] == '\0');
+  assert(std::strcmp(status.codec, "AAC") == 0 && status.bitrate == 128);
+  assert(status.sampleRate == 44100 && status.pcmFrames == 7 &&
+         status.pcmBytes == 28672);
 
-  SourceManagerState aux;
+
   BtLinkState noBt{};
-  assert(aux.select(ActiveSource::Aux, noBt).activeChanged);
-  aux.displayView(display);
-  status = selectWebStatusView(display, "Radio A", "", "", "", "MP3", 320);
-  assert(std::strcmp(status.source, "AUX") == 0);
-  assert(std::strcmp(status.activeSource, "aux") == 0);
-  assert(std::strcmp(status.name, "AUX") == 0);
-  assert(std::strcmp(status.transport, "stopped") == 0);
-
   SourceManagerState local;
   assert(local.select(ActiveSource::SOURCE_LOCAL, noBt).activeChanged);
   local.displayView(display);
@@ -63,30 +58,36 @@ int main() {
                                "MP3", 320);
   assert(std::strcmp(status.source, "SD") == 0);
   assert(std::strcmp(status.activeSource, "local") == 0);
-  assert(std::strcmp(status.name, "SD / Local") == 0);
+  assert(std::strcmp(status.name, "Karta SD") == 0);
   assert(std::strcmp(status.transport, "stopped") == 0);
   assert(status.metadata[0] == '\0' && status.codec[0] == '\0');
 
   SourceManagerState dlna;
   dlna.beginDlna("Koncert.flac", "audio/flac");
   dlna.displayView(display, true);
-  status = selectWebStatusView(display, "Radio A", "", "", "", "MP3", 320);
+  status = selectWebStatusView(display, "Radio A", "", "", "", "MP3", 320,
+                               0, "FLAC", 1100, 48000, 3, 12288);
   assert(std::strcmp(status.source, "DLNA") == 0);
   assert(std::strcmp(status.activeSource, "dlna") == 0);
-  assert(std::strcmp(status.name, "DLNA") == 0);
+  assert(std::strcmp(status.name, "Koncert.flac") == 0);
   assert(std::strcmp(status.artist, "audio/flac") == 0);
   assert(std::strcmp(status.title, "Koncert.flac") == 0);
   assert(std::strcmp(status.transport, "playing") == 0);
-  assert(status.bitrate == 0 && status.codec[0] == '\0');
+  assert(std::strcmp(status.codec, "FLAC") == 0 && status.bitrate == 1100);
+  assert(status.sampleRate == 48000 && status.pcmFrames == 3 &&
+         status.pcmBytes == 12288);
 
   bt.runtimeAvailable = true;
   bt.connected = true;
   bt.playback = BtPlayback::Playing;
   bt.sampleRate = 44100;
+  bt.sampleRateFresh = true;
+  std::strcpy(bt.btName, "VoxOneBT MAIN");
   std::strcpy(bt.peerName, "Telefon");
   std::strcpy(bt.artist, "BT Artysta");
   std::strcpy(bt.title, "BT Utwór");
-  sources.observe(bt);  // RADIO -> BT; report remote playback.
+  sources.observe(bt);
+  sources.select(ActiveSource::Bluetooth, bt);
   sources.displayView(display);
   status = selectWebStatusView(display, "Radio A", "Artysta - Utwór", "Artysta", "Utwór", "MP3", 320);
   assert(std::strcmp(status.source, "BT") == 0);
@@ -114,25 +115,27 @@ int main() {
   assert(std::strcmp(status.transport, "paused") == 0);
 
   bt.connected = false;
-  sources.observe(bt);  // BT -> RADIO; current radio data returns immediately.
+  sources.observe(bt);  // BT remains selected with empty peer metadata.
   sources.displayView(display, false);
   status = selectWebStatusView(display, "Radio B", "Nowe metadata", "", "", "AAC", 128,
                                44100);
-  assert(std::strcmp(status.source, "WEB") == 0);
-  assert(std::strcmp(status.name, "Radio B") == 0);
-  assert(std::strcmp(status.metadata, "Nowe metadata") == 0);
-  assert(status.artist[0] == '\0' && status.title[0] == '\0');
-  assert(std::strcmp(status.codec, "AAC") == 0 && status.bitrate == 128);
-  assert(std::strcmp(status.playback, "STOP") == 0);
-  assert(std::strcmp(status.transport, "stopped") == 0);
+  assert(std::strcmp(status.source, "BT") == 0);
+  assert(std::strcmp(status.name, "Bluetooth") == 0);
+  assert(status.metadata[0] == '\0');
+  assert(std::strcmp(status.artist, "VoxOneBT MAIN") == 0 &&
+         status.title[0] == '\0');
+  assert(status.codec[0] == '\0' && status.bitrate == 0);
+  assert(status.playback[0] == '\0');
+  assert(std::strcmp(status.transport, "unavailable") == 0);
   assert(status.sampleRate == 0);
 
-  sources.cycle(bt);  // Manual BT selection while the phone is disconnected.
+  sources.select(ActiveSource::Bluetooth, bt);  // Idempotent while disconnected.
   sources.displayView(display);
   status = selectWebStatusView(display, "Radio B", "Nowe metadata", "", "", "AAC", 128);
   assert(std::strcmp(status.source, "BT") == 0 && !status.btConnected);
   assert(std::strcmp(status.name, "Bluetooth") == 0);
-  assert(status.metadata[0] == '\0' && status.artist[0] == '\0' &&
+  assert(status.metadata[0] == '\0' &&
+         std::strcmp(status.artist, "VoxOneBT MAIN") == 0 &&
          status.title[0] == '\0' && status.playback[0] == '\0');
   assert(std::strcmp(status.transport, "unavailable") == 0);
   assert(status.codec[0] == '\0' && status.bitrate == 0 && status.sampleRate == 0);
