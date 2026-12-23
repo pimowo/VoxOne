@@ -1,0 +1,36 @@
+SPIKE-P2: M4A progressive (moov before mdat): mdat header subtracted twice
+Base: tag 4.0.1 (5bf3392) + SPIKE-P0 + SPIKE-P1. Same defect in 3.4.7g (83a007a)
+  and on master 60148c1 (checked 2026-12-23).
+Cause: read_M4A_Header() stores sizeof_mdat = atom_size - 8 for a progressive
+  file and the M4A_MDAT step subtracts the 8-byte header again, so
+  m_audioDataSize is 8 bytes short. The last AAC frame is cut to (size - 8)
+  bytes, faad rejects it and sendBytes() skips it one byte per audio-task cycle.
+Reproduction (L0, media/fs/fs10.m4a, ffmpeg faststart, mdat 160089 B at 2526):
+  library "Audio-Length: 160073" (payload is 160081); last packet 341 B at
+  162274; PCM frames delivered 440320 of 441000 (last frame lost) and EOF
+  1433..1435 ms after the last PCM (EOFSTAT), 200+ faad errors in the debug log.
+  Same over HTTP (m4a/a128_10s_fast.m4a). moov-at-end files are not affected.
+Fix: keep the raw atom size in the progressive branch, as the non-progressive
+  branch already does; M4A_MDAT then subtracts 8 (or 16 for extended size) once.
+  Side effect: the extended-size (size==1, files > 4 GiB) branch becomes
+  reachable for progressive files; before it was dead code.
+Test: EOFSTAT frames == file sample count (+-1 frame), lastPcmToEofMs < 200 ms,
+  for fs10.m4a (LittleFS) and m4a/*.m4a over HTTP.
+Removal: when upstream fixes the mdat size (re-check read_M4A_Header on update).
+Cost: none.
+
+diff --git a/src/Audio.cpp b/src/Audio.cpp
+index d2ebf8d..614ecec 100644
+--- a/src/Audio.cpp
++++ b/src/Audio.cpp
+@@ -2953,7 +2953,9 @@ int Audio::read_M4A_Header(uint8_t* data, size_t len) {
+                 return -1;
+             }
+             if (atom_struct) { AUDIO_LOG_WARN("atom {} @ {}, size: {}, ends @ {}", atom_name.c_get(), m_m4aHdr.headerSize, atom_size.to_uint32(16), m_m4aHdr.headerSize + atom_size.to_uint32(16)); }
+-            m_m4aHdr.sizeof_mdat = atom_size.to_uint32(16) - 8;
++            // SPIKE-P2: keep the raw atom size like the non-progressive branch; the
++            // 8-byte (or 16-byte extended) header is subtracted once in M4A_MDAT.
++            m_m4aHdr.sizeof_mdat = atom_size.to_uint32(16);
+             m_m4aHdr.retvalue += 8;
+             m_m4aHdr.headerSize += 8;
+             m_controlCounter = M4A_MDAT;

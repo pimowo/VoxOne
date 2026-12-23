@@ -1,0 +1,58 @@
+SPIKE-P8: Vorbis - audio packets lost around the last Ogg page
+Base: tag 4.0.1 (5bf3392) + SPIKE-P0..P7. Same code in master 60148c1 (vorbisDecodePage4()).
+Cause (two defects in the m_f_oggLastPage branch of vorbisDecodePage4()):
+  a) the last segment of every page is kept in lastSegmentTable and played when the next page
+     starts (joined if 'continued'); the last-page branch ignores it -> one packet lost;
+  b) it decodes only packets with segmentLength > 1; libvorbis emits valid 1-byte audio packets
+     in digital silence (decoded on all other pages) -> dropped on the last page, and the next
+     block is then overlapped against the wrong window.
+Reproduction (L0, 4.0.1+P0..P7, scripts/mark_run.py; marker media = 100 ms silence at every full
+  second): mk_q4.ogg / mk_q0.ogg markers 1..8 at 0 frame offset, 9th marker (last page starts at
+  granule 399552) 2175/2176 frames early; fs10.ogg / fs10_cbr128.ogg 104 frames short of ffmpeg.
+  After (a) only: 9th marker still 1151/1152 frames early; temporary decoder log showed
+  "lastPage sl 1 -> 0 samples" on the last page (diag only, not part of the patch).
+Fix: in the last-page branch decode (or join) the saved segment first, as the regular branch
+  does, and skip only empty packets.
+Test: mark_run.py: all 9 markers at 0 offset for Vorbis q0/q4 over HTTP; FS files complete;
+  other codecs unchanged.
+Removal: drop when upstream handles the saved segment and 1-byte packets on the last page.
+Cost: none.
+
+diff --git a/src/vorbis_decoder/vorbis_decoder.cpp b/src/vorbis_decoder/vorbis_decoder.cpp
+index d552190..4b5288b 100644
+--- a/src/vorbis_decoder/vorbis_decoder.cpp
++++ b/src/vorbis_decoder/vorbis_decoder.cpp
+@@ -265,7 +265,32 @@ int32_t VorbisDecoder::vorbisDecodePage4(uint8_t* inbuf, int32_t* bytesLeft, uin
+     uint16_t outBuffSize = 4608 * 2;
+ 
+     if (m_f_oggLastPage) {
+-        if (segmentLength > 1) {
++        // SPIKE-P8: the last segment of the previous page was saved (see below) and is normally
++        // played when the next page starts; on the last page it was dropped -> one packet lost.
++        if (m_ogg_items.lastSegmentTableLen) {
++            if (m_f_oggContinuedPage) { // packet continues on this page: join and decode once
++                m_f_oggContinuedPage = false;
++                memcpy(m_ogg_items.lastSegmentTable.get() + m_ogg_items.lastSegmentTableLen, inbuf, segmentLength);
++                bitReader_setData(m_ogg_items.lastSegmentTable.get(), m_ogg_items.lastSegmentTableLen + segmentLength);
++                ret = vorbis_dsp_synthesis(m_ogg_items.lastSegmentTable.get(), m_ogg_items.lastSegmentTableLen + segmentLength, outbuf);
++                m_vorbisValidSamples = vorbis_dsp_pcmout(outbuf, outBuffSize);
++                m_ogg_items.lastSegmentTableLen = 0;
++                goto exit;
++            }
++            bitReader_setData(m_ogg_items.lastSegmentTable.get(), m_ogg_items.lastSegmentTableLen);
++            ret = vorbis_dsp_synthesis(m_ogg_items.lastSegmentTable.get(), m_ogg_items.lastSegmentTableLen, outbuf);
++            m_vorbisValidSamples = vorbis_dsp_pcmout(outbuf, outBuffSize);
++            m_ogg_items.lastSegmentTableLen = 0;
++            if (segmentLength > 0) {
++                bitReader_setData(inbuf, segmentLength);
++                ret = vorbis_dsp_synthesis(inbuf, segmentLength, outbuf);
++                m_vorbisValidSamples += vorbis_dsp_pcmout(outbuf + (m_vorbisValidSamples * m_vorbisChannels), outBuffSize);
++            }
++            goto exit;
++        }
++        // SPIKE-P8: a 1-byte packet is a valid (silent) audio packet - libvorbis emits them in
++        // digital silence - and is decoded on all other pages; only skip empty packets here.
++        if (segmentLength > 0) {
+             bitReader_setData(inbuf, segmentLength);
+             ret = vorbis_dsp_synthesis(inbuf, segmentLength, outbuf);
+             m_vorbisValidSamples = vorbis_dsp_pcmout(outbuf, outBuffSize);

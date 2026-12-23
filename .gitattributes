@@ -1,4 +1,2 @@
-# Keep audited font bytes and generated asset inputs identical across Windows checkouts.
-assets/yoradio_glcdfont.c -text
-web-src/* text eol=lf
-web-src/*.png -text
+# Vendored upstream sources and patches must stay byte-identical (hashes in the lock file).
+third_party/** -text

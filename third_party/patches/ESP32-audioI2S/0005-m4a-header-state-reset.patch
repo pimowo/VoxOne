@@ -1,0 +1,44 @@
+SPIKE-P5: M4A header parser reads stale/uninitialised state (HTTP 416, header timeout, "ftyp not found")
+Base: tag 4.0.1 (5bf3392) + SPIKE-P0..P4. Defect also present in 83a007a (3.4.7g) and master 60148c1.
+Cause: audiolib::m4aHdr_t m_m4aHdr has no initialiser and Audio is created with `new`, so its
+  content is indeterminate; read_M4A_Header() evaluates m_m4aHdr.retvalue (pending skip)
+  BEFORE the memset() in the M4A_BEGIN state. A garbage retvalue > 65535 triggers
+  audioFileSeek(garbage headerSize): over HTTP a Range request past EOF -> 416, on a local
+  file the header bytes are skipped -> "audioHeader reading timeout". After such an aborted
+  parse (or a stop/track change during header parsing) the state is left behind and the next
+  M4A gets "begin: ftyp not found".
+Reproduction (L0): spike /fill?v=90 (Audio storage pre-filled with 0x5A before the constructor,
+  models non-zero heap) then /playfs?path=/fs10.m4a and /play?url=.../m4a/a128_fast.m4a.
+  Seen without the fill in the 4.0.1 matrix (m4a_fs: header timeout, then "ftyp not found").
+Fix: clear m_m4aHdr at the start of read_M4A_Header() whenever m_controlCounter == M4A_BEGIN
+  (start of every M4A header parse), i.e. before the pending-skip logic.
+Test: with /fill?v=90 and /fill?v=0, M4A FS and HTTP (faststart + moov-at-end) start every time,
+  repeated plays + seek + track change without 416 (scripts/m4a_series.py).
+Removal: drop when upstream initialises/clears m_m4aHdr before use.
+Cost: one memset of sizeof(m4aHdr_t) (~170 B) per M4A header parse; no memory.
+
+diff --git a/src/Audio.cpp b/src/Audio.cpp
+index 7c4af55..6fbdc7a 100644
+--- a/src/Audio.cpp
++++ b/src/Audio.cpp
+@@ -2864,6 +2864,10 @@ int Audio::read_M4A_Header(uint8_t* data, size_t len) {
+            |
+          mdat contains the audio data                                                      */
+ 
++    // SPIKE-P5: reset the parser state at the start of every M4A header parse, before the
++    // pending-skip logic below reads it. m_m4aHdr has no initialiser (indeterminate after
++    // `new Audio`) and is not cleared when a previous parse was aborted.
++    if (m_controlCounter == M4A_BEGIN) memset(&m_m4aHdr, 0, sizeof(audiolib::m4aHdr_t));
+     if (m_m4aHdr.retvalue) {
+         if (m_m4aHdr.retvalue > UINT16_MAX) {
+             int res = audioFileSeek(m_m4aHdr.headerSize);
+@@ -2886,8 +2890,7 @@ int Audio::read_M4A_Header(uint8_t* data, size_t len) {
+         }
+     }
+     // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+-    if (m_controlCounter == M4A_BEGIN) { // init
+-        memset(&m_m4aHdr, 0, sizeof(audiolib::m4aHdr_t));
++    if (m_controlCounter == M4A_BEGIN) { // init (state already cleared above, SPIKE-P5)
+ 
+         atom_size.big_endian(data, 4);
+         atom_name.copy_from(data + 4, 4);

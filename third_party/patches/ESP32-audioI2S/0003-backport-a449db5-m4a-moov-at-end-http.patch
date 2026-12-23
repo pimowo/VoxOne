@@ -1,0 +1,61 @@
+SPIKE-P3: backport upstream a449db5 (#1442) - M4A with moov at the end over HTTP stalls
+Base: tag 4.0.1 (5bf3392) + SPIKE-P0..P2. Upstream fix: a449db56451288f21c4da296312853f2b5a10f5e
+  (master, 2026-11-29, "M4A with moov at the end stalls with audioHeader reading timeout #1442").
+Cause: after the Range request to the moov atom (non-progressive file) the response
+  carries less than maxFrameSize bytes, so readAudioHeader() is never called and
+  processWebFile() hits the 8 s "audioHeader reading timeout".
+Reproduction (L0, 4.0.1+P0..P2, diag build): http .../m4a/a128_10s_moovend.m4a ->
+  "skip 160089 bytes", Range bytes=160125- (2490 B), then "audioHeader reading
+  timeout" after 8 s; no audio.
+Fix: identical logic to upstream a449db5 (m_rangeEndPos + rangeComplete); version
+  banner and whitespace hunks of the upstream commit are not taken.
+Test: moov-at-end M4A over HTTP starts, plays to EOF; faststart M4A unchanged.
+Removal: drop when the pinned upstream tag contains a449db5.
+Cost: one uint32_t member; negligible CPU.
+
+diff --git a/src/Audio.cpp b/src/Audio.cpp
+index 614ecec..72098e8 100644
+--- a/src/Audio.cpp
++++ b/src/Audio.cpp
+@@ -4884,6 +4884,7 @@ void Audio::processWebFile() {
+         m_pwf.newFilePos = 0;
+         m_pwf.ctime = millis();
+         m_audioFilePosition = 0;
++        m_rangeEndPos = 0; // SPIKE-P3 (upstream a449db5)
+         m_audioDataSize = 0;
+         m_audioDataStart = 0;
+         m_f_allDataReceived = false;
+@@ -4920,7 +4921,12 @@ void Audio::processWebFile() {
+                 stopSong();
+                 return;
+             }
+-            if (InBuff.bufferFilled() > m_pwf.maxFrameSize || (InBuff.bufferFilled() == m_audioFileSize) || m_f_allDataReceived) { // at least one complete frame or the file is smaller
++            // SPIKE-P3 (upstream a449db5, #1442): after a Range request to a moov at the end, the
++            // range may be complete with less data than maxFrameSize -> parse it anyway
++            bool m4aContainer = m_controlCounter == M4A_MOOV || m_controlCounter == M4A_UDTA || m_controlCounter == M4A_META || m_controlCounter == M4A_TRAK || m_controlCounter == M4A_MDIA ||
++                                m_controlCounter == M4A_MINF || m_controlCounter == M4A_STBL;
++            bool rangeComplete = m_rangeEndPos && m_audioFilePosition >= m_rangeEndPos && (InBuff.bufferFilled() > 0 || (m_codec == CODEC_M4A && m4aContainer));
++            if (InBuff.bufferFilled() > m_pwf.maxFrameSize || (InBuff.bufferFilled() == m_audioFileSize) || m_f_allDataReceived || rangeComplete) {
+                 InBuff.bytesWasRead(readAudioHeader(InBuff.readSpace()));
+             }
+             if (m_controlCounter == 100) {
+@@ -6714,6 +6720,7 @@ int32_t Audio::audioFileSeek(uint32_t position, size_t len) {
+                 return 0;
+             }
+             m_audioFilePosition = position;
++            m_rangeEndPos = position + m_audioFileSize; // SPIKE-P3 (upstream a449db5): content-length of this range
+             return position;
+         }
+     }
+diff --git a/src/Audio.h b/src/Audio.h
+index 85de473..5772dd0 100644
+--- a/src/Audio.h
++++ b/src/Audio.h
+@@ -621,6 +621,7 @@ class Audio {
+     uint32_t m_samples_since_start = 0;   //
+ 
+     int32_t  m_resumeFilePos = -1;       // the return value from stopSong(), (-1) is idle
++    uint32_t m_rangeEndPos = 0;          // SPIKE-P3 (upstream a449db5): end of the last HTTP range response
+     int32_t  m_fileStartTime = -1;       // may be set in connecttoFS()
+     uint16_t m_m3u8_targetDuration = 10; //
+     uint32_t m_stsz_numEntries = 0;      // num of entries inside stsz atom (uint32_t)

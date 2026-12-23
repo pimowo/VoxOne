@@ -1,0 +1,93 @@
+SPIKE-P4: Ogg (Vorbis/Opus/FLAC-in-Ogg) as HTTP file never starts; tail lookup defects
+Base: tag 4.0.1 (5bf3392) + SPIKE-P0..P3. Same pattern in 3.4.7g (83a007a) and on
+  master 60148c1 (processWebFile still calls initializeDecoder() on first call).
+Cause 1: processWebFile() calls initializeDecoder() on its first call, before any
+  byte is in InBuff. For CODEC_OGG determineCodec() sniffs "OggS"/"OpusHead"/
+  "vorbis" in the empty buffer, returns CODEC_NONE -> "unknown decoder" ->
+  stopSong(). Deterministic for every Ogg file served with Content-Length.
+  (Local files and streams wait for > 127 bytes and are not affected.)
+Cause 2: getLastGranulePosition() (end-of-file read for the duration):
+  - rangeStart = size - 65535 - 1 is negative for files < 64 KiB -> local: seek
+    past EOF and a 3 s blocking read timeout in loop() + error log; HTTP: Range
+    beyond EOF (416);
+  - "OggS" not found -> buff[-1 + 5] read;
+  - over HTTP the Range response overwrites m_audioFileSize with the range length,
+    so m_audioDataSize would be too small and EOF would come early;
+  - over HTTP without Range support the 64 KiB read would consume the stream.
+Reproduction (L0, 4.0.1+P0): vorbis_http, vorbis128_http, opus_http -> codec
+  "unknown", no PCM (deterministic, also on 3.4.7g 2/2); vorbis_fs (40 KiB file)
+  -> 3 s stall + "timeout, len: 65535 != bytes_has_read: 0" per open.
+Fix: (1) for CODEC_OGG defer initializeDecoder() to the existing "> 127 bytes"
+  step (other codecs unchanged); (2) clamp the tail window to the file size, guard
+  the page position, restore m_audioFileSize, skip the lookup for web files
+  without Range support; unsigned byte read of the granule.
+Test: Vorbis q4 (small), Vorbis 128k and Opus over HTTP, LittleFS and stream play
+  with correct codec, L/R, EOF at file end; no 3 s stall for small local Ogg;
+  no regression for MP3/AAC/FLAC/WAV/M4A/HLS (full S1a matrix).
+Removal: when upstream initializes Ogg web files after data arrival and fixes
+  getLastGranulePosition(); re-test Ogg HTTP files on every update.
+Cost: none at runtime except the existing tail read (now also for HTTP Ogg).
+
+diff --git a/src/Audio.cpp b/src/Audio.cpp
+index 72098e8..7c4af55 100644
+--- a/src/Audio.cpp
++++ b/src/Audio.cpp
+@@ -4889,8 +4889,12 @@ void Audio::processWebFile() {
+         m_audioDataStart = 0;
+         m_f_allDataReceived = false;
+         m_pwf.timeout = 8000; // ms
+-        if (!initializeDecoder()) return;
+-        m_pwf.maxFrameSize = InBuff.getMaxBlockSize(); // every frame is not bigger
++        // SPIKE-P4: an Ogg container (Vorbis/Opus/FLAC) is identified from its first page in
++        // determineCodec(); InBuff is still empty here, so defer to the "> 127 bytes" step below.
++        if (m_codec != CODEC_OGG) {
++            if (!initializeDecoder()) return;
++            m_pwf.maxFrameSize = InBuff.getMaxBlockSize(); // every frame is not bigger
++        }
+     }
+ 
+     if (m_resumeFilePos >= 0) { // we have a resume file position
+@@ -4911,6 +4915,7 @@ void Audio::processWebFile() {
+     // AUDIO_LOG_ERROR("m_audioFilePosition {} >= m_audioDataSize {}, m_f_allDataReceived {}", m_audioFilePosition, m_audioDataSize, m_f_allDataReceived);
+     if (!m_decoder && InBuff.bufferFilled() > 127) {
+         if (!initializeDecoder()) return;
++        m_pwf.maxFrameSize = InBuff.getMaxBlockSize(); // SPIKE-P4: deferred (Ogg) init
+     }
+ 
+     if (!m_f_stream) {
+@@ -6780,21 +6785,29 @@ uint32_t Audio::get_total_samples_in_file() {
+ uint64_t Audio::getLastGranulePosition(uint8_t codec) {
+     if (codec != CODEC_OPUS && codec != CODEC_VORBIS && codec != CODEC_FLAC) return 0;
+     if (m_audioFileSize == 0) { return 0; } // only files
++    // SPIKE-P4: a web file without Range support cannot be read at its end (the read would
++    // consume the audio stream); a Range response also overwrites m_audioFileSize with the
++    // length of the range, so it is saved and restored; files smaller than the window are
++    // read from 0 (before: negative start -> seek past EOF / HTTP 416, 3 s read timeout).
++    if (m_dataMode != AUDIO_LOCALFILE && !m_f_acceptRanges) { return 0; }
+     uint32_t     afp = m_audioFilePosition;
++    uint32_t     fileSize = m_audioFileSize;
+     uint64_t     granulePos = 0;
+     ps_ptr<char> buff;
+     buff.alloc(UINT16_MAX, "buff");
+ 
+-    int rangeStart = m_audioFileSize - UINT16_MAX - 1;
+-    audioFileSeek(rangeStart, UINT16_MAX);
+-    audioFileRead((uint8_t*)buff.get(), UINT16_MAX, 3000);
++    uint32_t tailLen = fileSize > UINT16_MAX ? (uint32_t)UINT16_MAX : fileSize;
++    uint32_t rangeStart = fileSize - tailLen;
++    audioFileSeek(rangeStart, tailLen);
++    int32_t got = audioFileRead((uint8_t*)buff.get(), tailLen, 3000);
+ 
+-    int32_t pos = buff.last_special_index_of("OggS", UINT16_MAX);
+-    if (buff[pos + 5] & 0x04) { // is last page;
+-        for (int j = 0; j < 8; j++) { granulePos |= ((uint64_t)buff[pos + 6 + j] << (j * 8)); }
++    int32_t pos = (got > 14) ? buff.last_special_index_of("OggS", (uint32_t)got) : -1;
++    if (pos >= 0 && pos + 14 <= got && (buff[pos + 5] & 0x04)) { // is last page;
++        for (int j = 0; j < 8; j++) { granulePos |= ((uint64_t)(uint8_t)buff[pos + 6 + j] << (j * 8)); }
+     }
+     AUDIO_LOG_DEBUG("granulePos {}", granulePos);
+     audioFileSeek(afp); // restore
++    m_audioFileSize = fileSize;
+     return granulePos;
+ }
+ // —————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————

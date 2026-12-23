@@ -1,0 +1,40 @@
+SPIKE-P7: Ogg (Vorbis/Opus/FLAC-in-Ogg) files lose the last page(s) - EOF one header length early
+Base: tag 4.0.1 (5bf3392) + SPIKE-P0..P6. Same code in master 60148c1 (setDecoderItems()).
+Cause: for Ogg the header pages are fed through the decoder, so m_audioDataReadPtr counts them
+  from byte 0 of the file; setDecoderItems() then takes m_audioDataStart from the decoder and
+  shortens m_audioDataSize = fileSize - audioDataStart. playAudioData() ends the file when
+  m_audioDataSize <= m_audioDataReadPtr, i.e. audioDataStart bytes (~4.4 KB of codebooks) early:
+  the last ~4 KB of audio are never decoded (0.26 s at 128 kbit/s, 1.1-1.4 s at q4/q0).
+Reproduction (L0, 4.0.1+P0..P6, scripts/mark_run.py, marker media = 100 ms silence at every
+  full second): mark/mk_q4.ogg 391616 of 441000 frames (ffmpeg), 9th marker (9.1 s) missing;
+  mk_q0.ogg 379328 of 441000; fs10_cbr128.ogg 429632 of 441000; identical on FS and HTTP,
+  deterministic. M4A/FLAC exact, so the tap/measurement is not the cause.
+Fix: when the decoder sets m_audioDataStart, subtract the same amount once from
+  m_audioDataReadPtr (relative to the audio data start, as newInBuffStart()/seek already assume).
+Test: mark_run.py: Vorbis/Opus frame count = reference (+/- packet granularity), all 9 markers at
+  0 frame offset; FS + HTTP; seek in Ogg files still lands at the requested time.
+Removal: drop when upstream keeps m_audioDataReadPtr and m_audioDataSize in the same reference.
+Cost: none (one subtraction per file start).
+
+diff --git a/src/Audio.cpp b/src/Audio.cpp
+index b94c1a1..ff374f2 100644
+--- a/src/Audio.cpp
++++ b/src/Audio.cpp
+@@ -6071,7 +6071,16 @@ void Audio::setDecoderItems() {
+ 
+     if (m_decoder->arg1()) info(*this, evt_info, "{}", m_decoder->arg1());
+     if (m_decoder->getAudioDataStart() > 0) { // only flac-ogg, native flac sets audioDataStart in readFlacHeader()
+-        m_audioDataStart = m_decoder->getAudioDataStart();
++        // SPIKE-P7: Ogg header pages went through the decoder and are counted in m_audioDataReadPtr,
++        // but m_audioDataSize is shortened by them below. Make the read pointer relative to the
++        // audio data start (as audioFileSeek/newInBuffStart already assume), otherwise EOF is hit
++        // m_audioDataStart bytes early and the last Ogg page(s) are never decoded.
++        uint32_t newStart = m_decoder->getAudioDataStart();
++        if (isFile() && newStart > m_audioDataStart) {
++            uint32_t d = newStart - m_audioDataStart;
++            m_audioDataReadPtr = m_audioDataReadPtr > d ? m_audioDataReadPtr - d : 0;
++        }
++        m_audioDataStart = newStart;
+     }
+     if (isFile() && m_audioDataSize > 0) {
+         if (m_audioDataSize == m_audioFileSize) { m_audioDataSize = m_audioFileSize - m_audioDataStart; }

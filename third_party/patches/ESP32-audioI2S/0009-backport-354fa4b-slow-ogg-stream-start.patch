@@ -1,0 +1,117 @@
+SPIKE-P9: backport upstream 354fa4b - a slow Ogg stream starts after 2 s, not after 64 KB
+Base: tag 4.0.1 (5bf3392) + SPIKE-P0..P8. Upstream fix: 354fa4b8ccbe7f2d3c77e08fda87cae199edb5f0
+  (master, 2026-12-17, "A slow Ogg stream starts after 2 s, not after 64 KB").
+Cause: processWebStream() sets "stream ready" only after maxFrameSize (65535 B for Ogg) is
+  buffered and playAudioData() decodes a stream only with >= 64 KB in InBuff; at 29 kbit/s
+  (Vorbis q0/q4 radio) that is ~18 s of silence before the first sample.
+Reproduction (L0, matrix final1_core0, 4.0.1+P0..P4): vorbis_stream (Icecast-like local stream,
+  29 kbit/s Vorbis): first PCM after 19.3 s (gate: 5 s); vorbis128_stream 4.2 s.
+Fix: identical logic to upstream 354fa4b (firstDataTime, settings.OGG_STREAM_START_MS = 2000,
+  oggPageComplete() for the decode and streamDetection() conditions); version banner and
+  unrelated hunks are not taken.
+Test: Vorbis q4 / 128k and Opus streams start <= 5 s, no steady-state starvation over 60 s;
+  Ogg files and non-Ogg streams unchanged (full S1a matrix).
+Removal: drop when the pinned upstream tag contains 354fa4b.
+Cost: 4 B in pwst_t, 2 B in settings; one Ogg page header scan per decode call on Ogg streams.
+
+diff --git a/src/Audio.cpp b/src/Audio.cpp
+index ff374f2..eea830a 100644
+--- a/src/Audio.cpp
++++ b/src/Audio.cpp
+@@ -4785,6 +4785,7 @@ void Audio::processWebStream() {
+         readMetadata(0, &readedBytes, true);
+         getChunkSize(0, true);
+         m_audioFilePosition = 0;
++        m_pwst.firstDataTime = 0; // SPIKE-P9 (upstream 354fa4b)
+     }
+ 
+     m_pwst.availableBytes = m_client->available(); // available from stream
+@@ -4835,6 +4836,7 @@ void Audio::processWebStream() {
+             if (m_metaint) m_metacount -= bytesAddedToBuffer;
+             if (m_f_chunked) m_pwst.chunkSize -= bytesAddedToBuffer;
+             InBuff.bytesWritten(bytesAddedToBuffer);
++            if (!m_pwst.firstDataTime) m_pwst.firstDataTime = millis() | 1; // SPIKE-P9 (upstream 354fa4b)
+         }
+     }
+ 
+@@ -4854,7 +4856,10 @@ void Audio::processWebStream() {
+     }
+ 
+     // start audio decoding - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+-    if (((InBuff.bufferFilled() > m_pwst.maxFrameSize) || (m_f_allDataReceived)) && !m_f_stream) { // waiting for buffer filled
++    // SPIKE-P9 (upstream 354fa4b): an Ogg stream needs only whole pages (see playAudioData()), so a slow one starts after
++    // OGG_STREAM_START_MS instead of waiting for maxFrameSize (64 KB); the time is the margin against late pages.
++    bool oggStart = m_f_ogg && m_decoder && m_pwst.firstDataTime && millis() - m_pwst.firstDataTime >= settings.OGG_STREAM_START_MS;
++    if (((InBuff.bufferFilled() > m_pwst.maxFrameSize) || (m_f_allDataReceived) || oggStart) && !m_f_stream) { // waiting for buffer filled
+         info(*this, evt_info, "stream ready");
+         m_f_stream = true; // ready to play the audio data
+     }
+@@ -5345,7 +5350,9 @@ void Audio::playAudioData() {
+                 m_pad.bytesDecoded = sendBytes(InBuff.getReadPtr(), m_pad.bytesToDecode);
+             } else {
+                 m_pad.bytesToDecode = InBuff.readSpace();
+-                if (m_pad.bytesToDecode >= InBuff.getMaxBlockSize()) { m_pad.bytesDecoded = sendBytes(InBuff.getReadPtr(), m_pad.bytesToDecode); }
++                // SPIKE-P9 (upstream 354fa4b): Ogg: a whole page is enough; maxBlockSize is the largest possible page
++                bool ready = m_pad.bytesToDecode >= InBuff.getMaxBlockSize() || (m_f_ogg && oggPageComplete(InBuff.getReadPtr(), m_pad.bytesToDecode));
++                if (ready) { m_pad.bytesDecoded = sendBytes(InBuff.getReadPtr(), m_pad.bytesToDecode); }
+             }
+         }
+ 
+@@ -8023,9 +8030,24 @@ fail:
+ }
+ 
+ // —————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————-
++// SPIKE-P9 (upstream 354fa4b)
++bool Audio::oggPageComplete(const uint8_t* data, size_t len) {
++    // The Ogg decoders take the packets of a page straight from InBuff, so a page may be started only when all of it is there.
++    // Inside a page the rest is there already: the page was complete when it was started.
++    if (memcmp(data, "OggS", std::min(len, (size_t)4)) != 0) return true;
++    if (len < 27) return false;
++    size_t size = 27 + data[26]; // header and segment table
++    if (len < size) return false;
++    for (int i = 0; i < data[26]; i++) size += data[27 + i];
++    return len >= size;
++}
++// —————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————
+ boolean Audio::streamDetection(uint32_t bytesAvail) {
+ 
+-    if (InBuff.bufferFilled() < InBuff.getMaxBlockSize()) {
++    // SPIKE-P9 (upstream 354fa4b): a slow Ogg stream keeps only a few seconds in the buffer: low means the next page is missing
++    bool low = InBuff.bufferFilled() < InBuff.getMaxBlockSize();
++    if (low && m_f_ogg) low = !oggPageComplete(InBuff.getReadPtr(), InBuff.readSpace());
++    if (low) {
+         if (m_sdet.cnt_slow == 0) { m_sdet.tmr_slow = millis(); }
+         m_sdet.cnt_slow++;
+     } else {
+diff --git a/src/Audio.h b/src/Audio.h
+index 5772dd0..acabd65 100644
+--- a/src/Audio.h
++++ b/src/Audio.h
+@@ -411,6 +411,7 @@ class Audio {
+     uint32_t                  streamavail() { return m_client ? m_client->available() : 0; }
+     bool                      ts_parsePacket(uint8_t* packet, uint8_t* packetStart, uint8_t* packetLength);
+     uint64_t                  getLastGranulePosition(uint8_t codec);
++    bool                      oggPageComplete(const uint8_t* data, size_t len); // SPIKE-P9 (upstream 354fa4b)
+ 
+     //+++ create a T A S K  for playAudioData(), output via I2S +++
+   public:
+@@ -528,6 +529,7 @@ class Audio {
+         bool     VOLUME_CONTROL = true;            // true: volume and balance control is enabled
+         float    VOL_FADING_SPEED = 50.0;          // mute, volume fading 1.0f (fast) ... 100.0f (slow)
+         uint32_t BUFFER_TRESHOLD_HLS = UINT16_MAX; // Level at which the HLS-TS stream starts and is reloaded
++        uint16_t OGG_STREAM_START_MS = 2000;       // SPIKE-P9 (upstream 354fa4b): a slow Ogg stream starts after this time (ms)
+     } settings;
+ 
+     std::atomic<uint32_t> m_dmaFreeDesc = 0;
+diff --git a/src/audiolib_structs.hpp b/src/audiolib_structs.hpp
+index 215633a..f9e0a60 100644
+--- a/src/audiolib_structs.hpp
++++ b/src/audiolib_structs.hpp
+@@ -208,6 +208,7 @@ typedef struct _tspp { // used in ts_parsePacket
+ 
+ struct pwst_t { // used in processWebStream
+     uint16_t maxFrameSize;
++    uint32_t firstDataTime; // SPIKE-P9 (upstream 354fa4b): millis() of the first audio byte, 0 = none yet
+     uint32_t chunkSize = 0;
+     bool     f_skipCRLF = false;
+     uint32_t availableBytes;

@@ -1,0 +1,34 @@
+SPIKE-P0: Arduino-ESP32 3.x compile compatibility for audioI2S 4.0.1
+Base: schreibfaul1/ESP32-audioI2S tag 4.0.1 = 5bf339285bf681d8be2cc84a5f7529a12f2f7514
+Cause: commit b702081 ("Arduino V4 ready") selects the TLS client setup with a
+  runtime `if (ESP_ARDUINO_VERSION_MAJOR < 4)`; both branches must compile and
+  NetworkClientSecure::useBuiltinCACertBundle() does not exist in Arduino 3.3.7.
+Reproduction: build env spike_a with the pristine 4.0.1 tree ->
+  Audio.cpp:727: error: 'class NetworkClientSecure' has no member named 'useBuiltinCACertBundle'
+Fix: the same choice made by the preprocessor; on Arduino 3.x behaviour is
+  identical to the runtime branch that would run (setInsecure()).
+Removal: drop when the pinned upstream tag builds on Arduino 3.x (master already
+  removed this code in ec0582f "add tcp_client") or when moving to Arduino 4.
+Cost: none (no code generated differently on Arduino 3.x).
+
+diff --git a/src/Audio.cpp b/src/Audio.cpp
+index 0c64fd2..9687b08 100644
+--- a/src/Audio.cpp
++++ b/src/Audio.cpp
+@@ -721,11 +721,11 @@ Audio::Audio(uint8_t i2sPort) {
+     m_f_I2S_init = false;
+     mutex_audioTask = xSemaphoreCreateMutex();
+     mutex_audioTaskIsDecoding = xSemaphoreCreateMutex();
+-    if (ESP_ARDUINO_VERSION_MAJOR < 4) {
+-        clientsecure.setInsecure();
+-    } else {
+-        clientsecure.useBuiltinCACertBundle();
+-    }
++#if ESP_ARDUINO_VERSION_MAJOR < 4 // SPIKE-P0: compile-time branch, the Arduino 4 API does not exist on 3.x
++    clientsecure.setInsecure();
++#else
++    clientsecure.useBuiltinCACertBundle();
++#endif
+     m_i2s_items.i2s_num = i2sPort; // i2s port number
+ 
+     i2s_event_callbacks_t cbs = {};

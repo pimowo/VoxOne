@@ -1,0 +1,32 @@
+SPIKE-P1: build-configurable AudioTask stack size
+Base: tag 4.0.1 (5bf339285bf681d8be2cc84a5f7529a12f2f7514) + SPIKE-P0
+Cause: the AudioTask stack is a hard-coded constexpr (4100). On ESP-IDF the
+  FreeRTOS StackType_t is uint8_t, so this is 4100 BYTES, not words. Measured on
+  L0 (4.0.1+P0, CORE_DEBUG_LEVEL=1, fresh task per test): only 500..1112 B free
+  (MP3 500 B, Opus 548..552 B). Requirement: >= 4 KiB and >= 20 % free.
+Reproduction: run_matrix.sh with --reboot; field audioStackFreeB in /stats
+  (uxTaskGetStackHighWaterMark of the audio task).
+Fix: AUDIO_TASK_STACK_SIZE (bytes) can be given with -D; default stays 4100.
+  The spike sets the value in platformio.ini (see report for the chosen size).
+Removal: drop when upstream exposes the stack size (setting or macro) or ships a
+  default that meets the margin; re-measure HWM on every upstream update.
+Cost: + (N - 4100) bytes of internal SRAM (.bss, static stack); no CPU cost.
+
+diff --git a/src/Audio.cpp b/src/Audio.cpp
+index 9687b08..d2ebf8d 100644
+--- a/src/Audio.cpp
++++ b/src/Audio.cpp
+@@ -34,7 +34,12 @@ constexpr size_t m_frameSizeVORBIS = UINT16_MAX; // OGG length is normally 4080
+ constexpr size_t m_outbuffSize = 4608 * 2;
+ constexpr size_t m_resamplesBuffSize = m_outbuffSize * 8; // SRmin: 6KHz -> SRmax: 48K
+ 
+-constexpr size_t AUDIO_STACK_SIZE = 4100;
++// SPIKE-P1: AudioTask stack size can be set by the build (bytes on ESP-IDF, where
++// StackType_t is uint8_t); default unchanged.
++#ifndef AUDIO_TASK_STACK_SIZE
++#define AUDIO_TASK_STACK_SIZE 4100
++#endif
++constexpr size_t AUDIO_STACK_SIZE = AUDIO_TASK_STACK_SIZE;
+ 
+ // static allocations for Audio task
+ StaticTask_t __attribute__((unused)) xAudioTaskBuffer;

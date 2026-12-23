@@ -3,6 +3,30 @@
 Jedyne kanoniczne otwarte zadania. ID są trwałe. Każdy odsyłacz prowadzi do pełnej pierwotnej treści, której warunki zakończenia i odnośniki do dowodów pozostają obowiązujące. Status sprzętowy: [HIL_STATUS.md](HIL_STATUS.md). Plan wersji: [ROADMAP.md](ROADMAP.md).
 
 
+## GEN2 (gałąź `gen2`)
+
+Zadania GEN1 poniżej dotyczą kodu zamrożonego na `main` / tagu `gen1-r11c-hw07`; na `gen2`
+ten kod nie istnieje.
+
+- [ ] <a id="g2-m2a"></a> **G2-M2A** OWNER: wizualnie potwierdzić na L0 wzór testowy obrazu
+  `voxone-bench` M2a — napis TOP i czerwony pasek u góry, BOTTOM i niebieski u dołu, LEFT i
+  zielony po lewej, RIGHT i żółty po prawej, biały kwadrat w lewym górnym rogu, próbki R/G/B
+  w kolorach czerwonym/zielonym/niebieskim, licznik FRAME rośnie, znacznik jedzie od lewej do
+  prawej. Dopiero po potwierdzeniu M2a jest zamknięte; przy błędzie orientacji poprawić
+  `defaultRotation` w deskryptorze płyty i test `test_orientation`. Dowody: pakiet
+  `VOXONE-GEN2-03-M2A-*`.
+- [ ] <a id="g2-m2b"></a> **G2-M2B** (nierozpoczęte) Włączyć zweryfikowane drzewo
+  ESP32-audioI2S 4.0.1 + P0–P9 do buildu `voxone-bench` (materializacja przez
+  `scripts/audio_patchset.py` przed buildem, bez edycji `third_party/`), wybrać LittleFS lub
+  SPIFFS dla partycji danych, dodać własną przestrzeń NVS GEN2 i pierwszą usługę audio
+  zgodnie z [VOXONE_SPEC.md](VOXONE_SPEC.md); zakres i zgoda — osobne polecenie.
+- [ ] <a id="g2-board"></a> **G2-BOARD** Deskryptor płyty `voxone` (VoxOne / VoxOne-DIN)
+  dopiero po ustaleniu pinmapy PCB; bez zgadywania pinów. `voxone-bench` usunąć przed Stable.
+- [ ] <a id="g2-upstream"></a> **G2-UPSTREAM** Przy każdej aktualizacji ESP32-audioI2S sprawdzić
+  kryteria usunięcia P0–P9 z [rejestru](../third_party/UPSTREAM-AUDIO.md); defekty P2, P4, P5,
+  P7, P8 są nadal w upstream master 60148c1. Zgłoszenia upstream tylko po decyzji OWNER.
+
+
 ## VU — następne prace po audycie read-only 2026-11-26
 
 

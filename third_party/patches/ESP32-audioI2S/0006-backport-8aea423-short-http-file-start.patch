@@ -1,0 +1,29 @@
+SPIKE-P6: backport upstream 8aea423 (#1488) - short HTTP files never start
+Base: tag 4.0.1 (5bf3392) + SPIKE-P0..P5. Upstream fix: 8aea423476decde819056605246a1483ed188f49
+  (master, 2026-12-21, "Short HTTP audio files with Content-Length are never started when
+  smaller than the buffer threshold #1488").
+Cause: processWebFile() sets "stream ready" only when InBuff holds > 2 * maxBlockSize; for
+  Ogg (Vorbis/Opus/FLAC-in-Ogg) maxBlockSize is 65535, so an HTTP file < 128 KiB never starts
+  (all data received, decoder idle); for AAC/M4A the limit is 36000 B.
+Reproduction (L0, 4.0.1+P0..P4): http .../small/fs10_q4.ogg (40083 B) and
+  .../small/fs10_32k.opus: codec detected, inbuf 40083, fps_pcm 0 for 25 s (matrix final1_core0).
+Fix: identical condition to upstream 8aea423 (also ready when the whole file has been read);
+  version banner and whitespace hunks of the upstream commit are not taken.
+Test: small Vorbis/Opus/M4A HTTP files start and loop; large files unchanged.
+Removal: drop when the pinned upstream tag contains 8aea423.
+Cost: none.
+
+diff --git a/src/Audio.cpp b/src/Audio.cpp
+index 6fbdc7a..b94c1a1 100644
+--- a/src/Audio.cpp
++++ b/src/Audio.cpp
+@@ -4944,7 +4944,8 @@ void Audio::processWebFile() {
+             return;
+         } else {
+             if (m_resumeFilePos == -1) {
+-                if (InBuff.bufferFilled() > 2 * InBuff.getMaxBlockSize()) {
++                // SPIKE-P6 (upstream 8aea423, #1488): a file smaller than the threshold is complete
++                if (InBuff.bufferFilled() > 2 * InBuff.getMaxBlockSize() || (m_audioFileSize > 0 && m_audioFilePosition >= m_audioFileSize)) {
+                     m_f_stream = true;
+                     info(*this, evt_info, "stream ready");
+                 }

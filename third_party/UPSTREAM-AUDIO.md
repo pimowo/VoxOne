@@ -1,0 +1,45 @@
+# ESP32-audioI2S — rejestr upstream i łatek
+
+| Pole | Wartość |
+|---|---|
+| Upstream | https://github.com/schreibfaul1/ESP32-audioI2S |
+| Baza | tag `4.0.1` = `5bf339285bf681d8be2cc84a5f7529a12f2f7514` (tag lekki) |
+| Licencja | GPL-3.0, plik `ESP32-audioI2S/LICENSE`; nagłówki źródeł bez zmian |
+| Zawartość `ESP32-audioI2S/` | `git archive 4.0.1` bez `examples/`, `additional_info/`, `.github/` (niebudowane); 42 plików, bez żadnej edycji |
+| Hash drzewa upstream | `60a9aa7597eb2fd9a76289bddfe4d31d31f400637a7eb150a45944292034f000` |
+| Seria | `patches/ESP32-audioI2S/0000…0009`, stosowane w kolejności nazw, `git apply` bez fuzz |
+| Hash drzewa po P0–P9 | `2080a4a2ddd1e39a2af8442e3fd253faaf80cd11d070da44cee89b9767c06bf2` (42 plików) |
+| Zgodność z GEN2-02 | to samo drzewo co obraz `final2` z VOX-GEN2-02 (S1a 35/35); tam hash w formacie `find \| sort \| sha256sum` = `704c88c6…3ef8` |
+| Weryfikacja | `python3 -I scripts/audio_patchset.py verify`; test `test/py/test_audio_patchset.py` |
+
+Metoda hasha drzewa: sha256 z linii `<sha256 pliku>  <ścieżka względna>\n`, ścieżki
+sortowane bajtowo (niezależnie od locale). Hashe i kolejność są zapisane w
+`ESP32-audioI2S.lock.json`; zmiana dowolnego pliku upstream, łatki lub ich liczby
+przerywa weryfikację.
+
+Zasady: kodu upstream nie edytuje się w `third_party/ESP32-audioI2S/`; każda zmiana to
+nowa łatka z opisem przyczyny, reprodukcją, testem i kryterium usunięcia, a lock
+aktualizuje się świadomie razem z nią. Nic nie jest wysyłane do upstream bez osobnej
+decyzji OWNER. Stan upstream na podstawie lokalnego klonu: master `60148c1`
+(2026-12-22); żaden tag poza 4.0.1 nie zawiera backportów.
+
+W M2a biblioteka nie jest linkowana do obrazu (odtwarzanie audio jest poza zakresem);
+integracja z buildem `voxone-bench` należy do M2b.
+
+| # | Plik | sha256 | Cel | Test | Kryterium usunięcia | Stan upstream |
+|---|---|---|---|---|---|---|
+| P0 | `0000-arduino3-compile-ca-bundle.patch` | `910fdc84166c6f95240b0a05c3e6e2e549898364495193fb16f7d5b89fa2cff3` | kompilacja 4.0.1 na Arduino 3.x: wybór klienta TLS przez preprocesor zamiast `if` w runtime (`useBuiltinCACertBundle()` nie istnieje w 3.3.7) | build `spike_a` / `voxone-bench` z biblioteką | tag upstream kompilujący się na Arduino 3.x albo przejście na Arduino 4 | master usunął ten kod w ec0582f (inną drogą); brak w tagu |
+| P1 | `0001-audiotask-stack-size-configurable.patch` | `b7371c603817acac7f1ac4d8b5f4913f1f5bddbb7376be2f5354dfc0b18e5e8a` | rozmiar stosu AudioTask z `-DAUDIO_TASK_STACK_SIZE` (bajty; domyślnie bez zmian 4100) | HWM stosu AudioTask w macierzy S1a (wymóg ≥ 4 KiB i ≥ 20 % wolnego) | upstream udostępnia rozmiar stosu albo domyślny spełnia zapas | brak w upstream (funkcja konfiguracyjna) |
+| P2 | `0002-m4a-progressive-mdat-size.patch` | `6f2f44abc46ae9edf9ee7462d6d21241094990a237f9660f38b843b139762988` | M4A progresywne: nagłówek `mdat` odejmowany dwukrotnie → ucięta ostatnia ramka, EOF ~1,4 s za późno | EOFSTAT: ramki = liczba próbek pliku (±1 ramka), lastPcmToEof < 200 ms; FS i HTTP | upstream poprawia rozmiar `mdat` | **defekt nadal w master 60148c1** |
+| P3 | `0003-backport-a449db5-m4a-moov-at-end-http.patch` | `6395124a4dc9a22a6b7e16924e8297b0a8705b41a5f32786c938727bec7b7f86` | backport a449db5 (#1442): M4A z `moov` na końcu po HTTP utyka na timeoucie nagłówka | moov-at-end M4A po HTTP startuje i gra do EOF | przypięty tag zawiera a449db5 | naprawione w master (a449db5), brak w tagu |
+| P4 | `0004-ogg-http-file-deferred-codec-detection.patch` | `2d7a3c6f5511906da3efdce46bd010f3fe7223393267c3dfd15994983491a719` | Ogg (Vorbis/Opus/FLAC-in-Ogg) jako plik HTTP nigdy nie startuje; błędy odczytu końca pliku (granule) | Vorbis/Opus po HTTP, FS i stream: właściwy kodek, L/R, EOF na końcu; brak 3 s blokady dla małych plików | upstream odracza detekcję kodeka Ogg i poprawia `getLastGranulePosition()` | **defekt nadal w master 60148c1** |
+| P5 | `0005-m4a-header-state-reset.patch` | `0ce68f3527ff5e894dc69d8a74a8c83ad961e5a8ecb4167c9718e429638c7252` | parser M4A czyta niezainicjowany `m_m4aHdr` (HTTP 416, timeout nagłówka, „ftyp not found”) | `/fill?v=90` i `/fill?v=0`: M4A FS/HTTP startuje za każdym razem (`m4a_series.py`) | upstream inicjuje/czyści `m_m4aHdr` przed użyciem | **defekt nadal w master 60148c1** |
+| P6 | `0006-backport-8aea423-short-http-file-start.patch` | `9ba2f85e1e8696032064f0c65d0b017c4f0a0930851f8d53cd3aa1c347951595` | backport 8aea423 (#1488): krótkie pliki HTTP (< 128 KiB Ogg, < 36 kB AAC) nie startują | małe pliki Vorbis/Opus/M4A po HTTP startują | przypięty tag zawiera 8aea423 | naprawione w master (8aea423), brak w tagu |
+| P7 | `0007-ogg-eof-readptr-relative-to-data-start.patch` | `c54556ebc94ad948aab3d91cf0cea586764785d1230275efb79eb15fd76007ce` | Ogg traci ostatnie strony: EOF o długość nagłówków (~4 KB) za wcześnie | `mark_run.py`: liczba ramek = referencja, 9 markerów z offsetem 0; FS + HTTP | upstream trzyma `m_audioDataReadPtr` i `m_audioDataSize` w jednym układzie odniesienia | **defekt nadal w master 60148c1** |
+| P8 | `0008-vorbis-last-page-saved-segment.patch` | `206adc912e38b4bb80abc63ba4257428841258ee77f18fbafc48bcb68d79cd04` | Vorbis: zgubione pakiety na ostatniej stronie Ogg (zapisany segment, pakiety 1-bajtowe) | `mark_run.py`: 9 markerów z offsetem 0 dla Vorbis q0/q4 | upstream obsługuje zapisany segment i pakiety 1-bajtowe na ostatniej stronie | **defekt nadal w master 60148c1** |
+| P9 | `0009-backport-354fa4b-slow-ogg-stream-start.patch` | `f0ce0842eabc8b6ccd6a5ebe60e77c36bf20065078fdfb6c0926c141a1131578` | backport 354fa4b: wolny stream Ogg startuje po 2 s zamiast po 64 KB (~18 s ciszy przy 29 kbit/s) | stream Vorbis q4/128k i Opus startuje ≤ 5 s, bez głodzenia przez 60 s | przypięty tag zawiera 354fa4b | naprawione w master (354fa4b), brak w tagu |
+
+Defekty nadal obecne w upstream (master 60148c1): **P2, P4, P5, P7, P8**. P3, P6, P9 to
+backporty z master (a449db5, 8aea423, 354fa4b); P0 rozwiązuje master inaczej (ec0582f);
+P1 jest lokalną funkcją konfiguracyjną. Pełne reprodukcje i dowody: pakiet
+`VOXONE-GEN2-02-S1-RETRY-20261223T095516Z` (`b_patches/`, macierz S1a).

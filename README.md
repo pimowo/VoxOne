@@ -1,84 +1,45 @@
-# VoxOne
+# VoxOne — GEN2 (gałąź `gen2`)
 
-VoxOne to firmware radia sieciowego dla ESP32-S3. Bieżąca
-linia rozwojowa ma wersję `1.0.0-rc2`; Stable 1.0.0 nie został jeszcze wydany.
-Projekt rozwija bazę yoRadio, zachowując jej atrybucję i zgodność tam, gdzie
-jest ona nadal częścią działającego kodu.
+Nowe, czyste firmware VoxOne dla ESP32-S3. Etap **M2a**: szkielet platformy, start,
+panel ST7796S z wzorem testowym orientacji. Brak WWW, API, odtwarzania audio, BT,
+konfiguracji i UI — te warstwy powstają w kolejnych etapach (lista prac:
+[docs/TODO.md](docs/TODO.md)).
 
-Punkt wejścia dla operatora i agenta: [mapa dokumentacji](docs/README.md).
-Statusy poniżej dotyczą kodu, nie automatycznej kwalifikacji fizycznej.
+Aplikacja GEN1 (profile DIN0/S0/M0/L0, `src/`, WWW, 125 testów, bramka G1–G7) jest
+zamrożona na tagu `gen1-r11c-hw07` i na `main`; na `gen2` nie jest kompilowana ani
+przenoszona. Dokumenty w `docs/` poza `TODO.md`, `VOXONE_SPEC.md` i `HIL_LAB.md`
+opisują GEN1. `reference/` jest tylko do odczytu.
 
-## Obsługiwane profile builda
+## Struktura
 
-| Profil | Platforma i bieżący display | Rola Stable 1.0.0 |
-|---|---|---|
-| `m0` | ESP32-S3 N16R8 DevKit, domyślnie SSD1322 256×64 | zachowany standardowy build; częściowy fizyczny HIL, OTA nadal do sprawdzenia |
-| `l0` | istniejąca PCB V-Tom, ESP32-S3 N16R8, ST7796S 480×320, VoxOneBT | obowiązkowy fizyczny HIL; hardware i GPIO bez zmian |
-| `s0` | ESP32-S3 Zero 4 MiB/2 MiB, SSD1306 128×64, VoxOneBT w profilu | obowiązkowy fizyczny HIL; MAIN→BT update wyłączone |
-| `din0` | ESP32-S3 Zero 4 MiB/2 MiB, runtime default `display=none`, `input=none`; kompilowany testowy SSD1306 128×32 | zachowany standardowy build; fizyczne stanowisko i HIL wymagają rozróżnienia od defaultu kodu |
+| Ścieżka | Zawartość |
+|---|---|
+| `firmware/platform/` | fakty o układzie, pamięci i obrazie, health przy starcie |
+| `firmware/board/` | deskryptor płyty (jedyne miejsce z numerami GPIO) i jego walidacja |
+| `firmware/drivers/` | sterowniki sprzętu (ST7796S po SPI) |
+| `firmware/gfx/` | interfejs wyjścia graficznego, orientacja, font 5×7, tekst |
+| `firmware/app/` | `setup()/loop()`, wersja, wzór testowy M2a |
+| `third_party/` | upstream ESP32-audioI2S 4.0.1 bez zmian + seria P0–P9 ([rejestr](third_party/UPSTREAM-AUDIO.md)) |
+| `partitions/` | tablica partycji 16 MB (OTA app0/app1, NVS, coredump, dane) |
+| `test/` | testy hosta ([manifest](test/README.md)) |
+| `scripts/` | `build_id.py`, `audio_patchset.py`, narzędzia stanowiska HIL |
 
-S1, DIN1 i XL są przyszłymi wariantami; wybrane dodatkowe wyświetlacze są już
-capability obecnych profili, ale wymagają osobnego HIL. Aktywne są ST7796S,
-SSD1322, SSD1306 128×64/128×32, SSD1309, SH1106 i CH1116G; GC9A01A i ST7920 są
-planowane i niekompilowane. Dokładny pinout i granice wsparcia zawiera
-[dokument sprzętowy](docs/HARDWARE_TARGETS.md).
+## Target
 
-## Bieżący zakres
+Jedyny env firmware to `voxone-bench`: laboratoryjny DevKit ESP32-S3 N16R8 + ST7796S
+480×320 (stanowisko L0). Nie jest profilem produktu i zniknie przed Stable. Produktem
+jest **VoxOne**, docelowo **VoxOne-DIN**; deskryptor płyty `voxone` powstanie po
+ustaleniu pinmapy PCB.
 
-Firmware zawiera RADIO przez I2S, panel WWW i WebSocket, listę stacji,
-konfigurację runtime obsługiwanych display/input, Config v7, backup/restore
-`.vxcf`, MQTT, lokalny Web Update, Recovery AP i obrazy z rollbackiem OTA.
-Profile L0, M0, S0 i DIN0 deklarują VoxOneBT. S0 używa UART1 i I2S1,
-a moduł aktualizuje przez osobne USB. Zasady wspólnego CORE i granice
-rendererów opisuje [ARCHITECTURE.md](docs/ARCHITECTURE.md); zachowanie
-wyświetlaczy opisuje [DISPLAY_CONTRACT.md](docs/DISPLAY_CONTRACT.md).
-
-Formalny release gate obejmuje 12 grup: obowiązkowe profile S0 i L0 oraz
-dziesięć wspólnych grup. M0 i DIN0 pozostają częścią czteroprofilowego
-software gate, ale nie wymagają końcowego fizycznego HIL przed Stable.
-
-Standardowe profile M0/L0/S0/DIN0 mają włączony produkcyjny enforcement
-SECURITY: OPEN działa bez hasła, a PROTECTED wymaga ważnej sesji dla
-chronionego HTTP/API i WebSocket. Software gate ma PASS, natomiast końcowy HIL
-produkcyjnej ochrony pozostaje wymagany. Online Update, DLNA, DSPmini,
-Multiroom, natywne HA oraz Installer są pracami przyszłymi.
-Kanoniczny i aktualny zakres otwartych prac znajduje się wyłącznie w
-[docs/TODO.md](docs/TODO.md).
-
-## Build i walidacja
-
-Wymagane są PlatformIO, Python 3, PowerShell (`pwsh`) oraz kompilator C++ dla
-testów native. Przykładowy build profilu:
+Toolchain przypięty: pioarduino 55.03.37 (Arduino-ESP32 3.3.7, ESP-IDF 5.5.2, GCC 14.2.0).
 
 ```sh
-pio run -e l0
+pio run -e voxone-bench                         # obraz; kod projektu z -Wall -Wextra -Werror
+pio test -e native                              # testy orientacji i deskryptora
+python3 -I -m unittest discover -s test/py -v   # integralność audioI2S 4.0.1 + P0–P9
+python3 -I scripts/audio_patchset.py verify
 ```
 
-Pełny software gate (testy native, sanitizery, headless WWW, spójność zasobów
-i cztery standardowe buildy):
-
-```sh
-pwsh ./tools/verify.ps1
-```
-
-Kompletny obraz instalacyjny buduje target `fullimage`, np.:
-
-```sh
-pio run -e l0 -t fullimage
-```
-
-Samo powodzenie builda nie jest HIL PASS. Układ partycji, przeznaczenie full
-image, FIRST BOOT, WWW, aktualizację, backup i SECURITY Recovery opisuje
-[instrukcja instalacji i odzyskiwania](docs/FULL_IMAGE.md), a bramki wydania
-[docs/STABLE_CONTRACT.md](docs/STABLE_CONTRACT.md).
-
-## Zasoby WWW i bezpieczeństwo pracy
-
-Źródła panelu znajdują się w `web-src/`; build odtwarza deterministyczne
-zasoby `data/www/*.gz`. Nie należy edytować gzipów ręcznie ani używać obrazu
-innego profilu. Pełna instalacja może skasować NVS, Wi-Fi, `otadata` i
-SPIFFS, dlatego wymaga właściwego backupu i osobno zatwierdzonej procedury.
-
-Nie commituj haseł, tokenów, zrzutów Flash ani logów zawierających dane
-prywatne. Repozytorium jest udostępniane na
-warunkach [GPLv3](LICENSE); zależności zachowują własne licencje.
+Samo powodzenie builda nie jest HIL PASS. Repozytorium jest udostępniane na warunkach
+[GPLv3](LICENSE); ESP32-audioI2S zachowuje własną licencję GPLv3
+(`third_party/ESP32-audioI2S/LICENSE`).

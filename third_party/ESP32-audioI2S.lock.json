@@ -1,0 +1,54 @@
+{
+  "name": "ESP32-audioI2S",
+  "upstream": "https://github.com/schreibfaul1/ESP32-audioI2S",
+  "license": "GPL-3.0 (third_party/ESP32-audioI2S/LICENSE)",
+  "tag": "4.0.1",
+  "commit": "5bf339285bf681d8be2cc84a5f7529a12f2f7514",
+  "source": "git archive 4.0.1 without examples/, additional_info/, .github/ (not built, not changed)",
+  "pristineTree": "60a9aa7597eb2fd9a76289bddfe4d31d31f400637a7eb150a45944292034f000",
+  "pristineFiles": 42,
+  "patches": [
+    {
+      "file": "0000-arduino3-compile-ca-bundle.patch",
+      "sha256": "910fdc84166c6f95240b0a05c3e6e2e549898364495193fb16f7d5b89fa2cff3"
+    },
+    {
+      "file": "0001-audiotask-stack-size-configurable.patch",
+      "sha256": "b7371c603817acac7f1ac4d8b5f4913f1f5bddbb7376be2f5354dfc0b18e5e8a"
+    },
+    {
+      "file": "0002-m4a-progressive-mdat-size.patch",
+      "sha256": "6f2f44abc46ae9edf9ee7462d6d21241094990a237f9660f38b843b139762988"
+    },
+    {
+      "file": "0003-backport-a449db5-m4a-moov-at-end-http.patch",
+      "sha256": "6395124a4dc9a22a6b7e16924e8297b0a8705b41a5f32786c938727bec7b7f86"
+    },
+    {
+      "file": "0004-ogg-http-file-deferred-codec-detection.patch",
+      "sha256": "2d7a3c6f5511906da3efdce46bd010f3fe7223393267c3dfd15994983491a719"
+    },
+    {
+      "file": "0005-m4a-header-state-reset.patch",
+      "sha256": "0ce68f3527ff5e894dc69d8a74a8c83ad961e5a8ecb4167c9718e429638c7252"
+    },
+    {
+      "file": "0006-backport-8aea423-short-http-file-start.patch",
+      "sha256": "9ba2f85e1e8696032064f0c65d0b017c4f0a0930851f8d53cd3aa1c347951595"
+    },
+    {
+      "file": "0007-ogg-eof-readptr-relative-to-data-start.patch",
+      "sha256": "c54556ebc94ad948aab3d91cf0cea586764785d1230275efb79eb15fd76007ce"
+    },
+    {
+      "file": "0008-vorbis-last-page-saved-segment.patch",
+      "sha256": "206adc912e38b4bb80abc63ba4257428841258ee77f18fbafc48bcb68d79cd04"
+    },
+    {
+      "file": "0009-backport-354fa4b-slow-ogg-stream-start.patch",
+      "sha256": "f0ce0842eabc8b6ccd6a5ebe60e77c36bf20065078fdfb6c0926c141a1131578"
+    }
+  ],
+  "patchedTree": "2080a4a2ddd1e39a2af8442e3fd253faaf80cd11d070da44cee89b9767c06bf2",
+  "patchedFiles": 42
+}
