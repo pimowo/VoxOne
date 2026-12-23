@@ -1,0 +1,30 @@
+{
+  "schema": "voxone-gen2-tests-v1",
+  "abis": ["native", "native-uchar"],
+  "gates": {
+    "host": "every commit on gen2: scripts/gen2_tests.py must end with fail=0",
+    "hil": "on-target tests on L0 through the HIL bridge (docs/HIL_LAB.md); evidence in voxone-hil packages"
+  },
+  "tests": [
+    {"path": "test/test_orientation/test_main.cpp", "kind": "unity", "gate": "host", "area": "gfx"},
+    {"path": "test/test_board/test_main.cpp", "kind": "unity", "gate": "host", "area": "board"},
+    {"path": "test/test_catalog/test_main.cpp", "kind": "unity", "gate": "host", "area": "catalog"},
+    {"path": "test/test_config_file/test_main.cpp", "kind": "unity", "gate": "host", "area": "config"},
+    {"path": "test/test_settings_store/test_main.cpp", "kind": "unity", "gate": "host", "area": "config"},
+    {"path": "test/test_json/test_main.cpp", "kind": "unity", "gate": "host", "area": "api"},
+    {"path": "test/py/test_audio_patchset.py", "kind": "python", "gate": "host", "area": "third_party"},
+    {"path": "test/py/test_gen2_tests.py", "kind": "python", "gate": "host", "area": "gate"},
+    {"path": "test/http/test_api_http.py", "kind": "http", "gate": "host", "area": "api"},
+    {"path": "test/js/view.test.mjs", "kind": "node", "gate": "host", "area": "web"},
+    {"path": "test/web/test_page_chromium.py", "kind": "chromium", "gate": "host", "area": "web"},
+    {"path": "test/device/test_storage/test_main.cpp", "kind": "device", "gate": "hil", "area": "storage",
+     "skip": "on-target (L0): built with pio test -e voxone-bench, flashed through the HIL bridge; not part of the host run"}
+  ],
+  "support": [
+    "test/README.md",
+    "test/manifest.json",
+    "test/support/memory_fs.h",
+    "test/support/posix_fs.h",
+    "test/support/host_api_server.cpp"
+  ]
+}

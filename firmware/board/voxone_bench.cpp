@@ -6,6 +6,9 @@ namespace voxone {
 
 namespace {
 
+// Confirmed on L0: the ST7796S panel (M2a) and the PCM5102A DAC used by the VOX-GEN2-02 spike.
+constexpr const char* kFitted[] = {"st7796s_480x320", "pcm5102a"};
+
 constexpr BoardDescriptor kVoxoneBench = {
     .name = "voxone-bench",
     .psramBytes = 8u * 1024u * 1024u,
@@ -23,6 +26,8 @@ constexpr BoardDescriptor kVoxoneBench = {
             .defaultRotation = gfx::rotate180(gfx::Rotation::Landscape),
         },
     .audioOut = {.bclk = 5, .lrck = 6, .dout = 4},
+    .fitted = kFitted,
+    .fittedCount = sizeof(kFitted) / sizeof(kFitted[0]),
 };
 
 }  // namespace

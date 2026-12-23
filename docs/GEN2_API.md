@@ -1,0 +1,100 @@
+# GEN2 — konfiguracja sprzętu, katalog możliwości, API v2
+
+Dotyczy gałęzi `gen2` (od M2b). Treść katalogu nie jest tu powtarzana — jedynym źródłem jest
+`firmware/config/catalog.cpp`. Bieżący stan dla płyty zwraca `GET /api/v2/catalog`.
+
+## Magazyn
+
+- Partycja `voxone` (data/littlefs, 0xC10000, 3,8 MiB) z `partitions/voxone_16MB.csv`.
+  Montowana jako LittleFS przez `firmware/storage/data_partition.cpp`.
+- Formatowanie następuje tylko wtedy, gdy partycja jest pusta (wymazana, 0xFF).
+  Partycja z danymi, której nie da się zamontować, zostaje nietknięta (`mount_failed`).
+- Pliki GEN2 leżą w katalogu `/voxone`. NVS nie jest używane, NVS GEN1 nie jest czytane.
+
+## Plik `/voxone/hardware.cfg` (format v1)
+
+Nagłówek ma 16 B (LE):
+- magic `VXHW`;
+- wersja `1`;
+- rozmiar nagłówka `16`;
+- długość danych (≤ 512);
+- CRC-32 (ISO-HDLC) liczone z bajtów 0–11 nagłówka i danych.
+
+Dane to linie `klucz=wartość\n`. Każdy klucz występuje dokładnie raz:
+- `display`, `audio_out`, `input`, `power` — tekstowe id z katalogu albo pusto, gdy na danej
+  płycie i w danym buildzie nic nie da się wybrać;
+- `options` — posortowana lista włączonych opcji, rozdzielona przecinkami.
+
+Identyfikatory są tekstowe i stabilne; liczby z enumów nie trafiają do pliku. Kodowanie jest
+kanoniczne: ten sam wybór daje te same bajty.
+
+Przykład (domyślny `voxone-bench`):
+
+```
+display=st7796s_480x320
+audio_out=audio_none
+input=input_none
+power=
+options=
+```
+
+| Sytuacja przy starcie | `load.status` | Działanie |
+|---|---|---|
+| plik poprawny | `ok` | nic nie jest zapisywane |
+| brak pliku | `created` | zapis wartości domyślnych |
+| brak pliku, zapis nieudany | `create_failed` | wartości domyślne tylko w RAM |
+| zły magic, wersja, nagłówek, CRC, długość albo struktura | `rejected` + `load.reason` | wartości domyślne; pliku nie zmienia się |
+| błąd odczytu | `read_failed` | wartości domyślne; pliku nie zmienia się |
+| brak systemu plików | `storage_unavailable` | wartości domyślne; zmiany są odrzucane |
+
+Zapis jest atomowy:
+1. zapis do `hardware.cfg.tmp`;
+2. odczyt kontrolny;
+3. `rename` na `hardware.cfg`.
+
+Pozostałość `.tmp` jest usuwana przy starcie. Pierwszy zapis po odrzuceniu pliku zachowuje go
+jako `hardware.cfg.rejected`.
+
+Wartości zapisane, ale niedozwolone (nieznane, planowane, niedostępne) nie są używane.
+Działa wtedy wartość domyślna, a wpis trafia do `issues`. Zmiana wyboru przez usługę
+wewnętrzną (`SettingsStore::select/setOption`) dotyczy następnego startu, a
+`restartRequired = true`. W M2b nie ma żadnej ścieżki zapisu przez sieć.
+
+## Katalog i możliwości
+
+Pozycja katalogu ma:
+- id;
+- nazwę PL;
+- kategorię (`display`, `audio_out`, `input`, `option`, `power`);
+- dojrzałość: `supported`, `experimental` albo `planned`;
+- wymagane mechanizmy firmware;
+- wymóg obecności na płycie (`boardFitted`) albo opcji (`option`);
+- flagę domyślności docelowej.
+
+Pozycja jest **dostępna**, gdy:
+1. nie jest `planned`;
+2. wszystkie jej mechanizmy są wkompilowane (`firmware/app/mechanisms.cpp`);
+3. płyta deklaruje ją jako zamontowaną (`board.fitted`), jeśli tego wymaga;
+4. wymagana opcja jest włączona.
+
+`capabilities` to wyłącznie pozycje dostępne.
+
+Domyślna wartość slotu to pierwsza z listy:
+1. dostępna, nieeksperymentalna pozycja docelowo domyślna;
+2. dostępna pozycja „brak” danej kategorii;
+3. pusto.
+
+Kody odmowy zmiany: `unknown_id`, `wrong_category`, `planned`, `unavailable`,
+`storage_unavailable`, `storage_failed`; brak zmiany to `unchanged`.
+
+## API v2 (tylko odczyt)
+
+| Metoda i ścieżka | Treść |
+|---|---|
+| `GET /api/v2/catalog` | kategorie, pozycje ze stanem dostępności i powodem, `capabilities` |
+| `GET /api/v2/config` | `format`, `load`, `stored`, `effective`, `default`, `issues`, `restartRequired`, `services`, `writable:false` |
+| `GET /api/v2/system` | produkt, firmware, build, płyta, chip, pamięć, magazyn, stan sieci (bez sekretów) |
+| `GET /`, `/app.mjs`, `/view.mjs`, `/app.css` | strona „Sprzęt” (pliki z `web/`, osadzane przy buildzie) |
+
+Każda inna metoda daje `405` z nagłówkiem `Allow: GET` i kodem `method_not_allowed`. Nieznana
+ścieżka daje `404` z kodem `not_found`. Błąd ma postać `{"error":{"code":…,"message":…}}`.

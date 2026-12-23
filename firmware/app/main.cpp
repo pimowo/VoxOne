@@ -1,27 +1,101 @@
-// VoxOne GEN2 boot image (M2a): platform facts, board check, ST7796S orientation test pattern.
-// No network, storage, audio or UI services are started.
-#include <Arduino.h>
+// VoxOne GEN2 boot image (M2b): platform facts, board check, data partition, hardware config and
+// capability catalog, ST7796S orientation test pattern, read-only HTTP API v2 + "Sprzęt" page.
+// No audio, input, menu or write path over the network.
+//
+// PIO_UNIT_TESTING: on-target test images (test/device/*) provide their own setup()/loop().
+#ifndef PIO_UNIT_TESTING
 
+#include <Arduino.h>
+#include <esp_heap_caps.h>
+#include <LittleFS.h>
+#include <esp_psram.h>
+
+#include "api/api_v2.h"
+#include "api/web_assets.h"
+#include "app/mechanisms.h"
 #include "app/test_pattern.h"
 #include "app/version.h"
 #include "board/board.h"
 #include "board/board_check.h"
+#include "config/settings_store.h"
 #include "drivers/st7796s.h"
+#include "net/http_server.h"
+#include "net/wifi_sta.h"
 #include "platform/system_report.h"
+#include "storage/data_partition.h"
+#include "storage/littlefs_file_system.h"
+
+// Lab-only build input (scripts/bench_wifi_flags.py); never stored in the repository.
+#ifndef VOXONE_BENCH_WIFI_SSID
+#define VOXONE_BENCH_WIFI_SSID ""
+#define VOXONE_BENCH_WIFI_PSK ""
+#endif
 
 namespace {
 
 constexpr uint32_t kConsoleWaitMs = 3000;  // give the USB host time to open the CDC port
 constexpr uint32_t kFramePeriodMs = 100;
 constexpr uint32_t kStatusPeriodMs = 10000;
+constexpr const char* kConfigDir = "/voxone";
+constexpr const char* kPanelId = "st7796s_480x320";
 
 const voxone::BoardDescriptor& gBoard = voxone::board();
+const voxone::config::BuildContext gCtx{voxone::config::catalog(), voxone::builtMechanisms(),
+                                        {gBoard.fitted, gBoard.fittedCount}};
 voxone::St7796s gPanel(gBoard.displayBus, gBoard.panel);
 voxone::TestPattern gPattern(gPanel);
+voxone::storage::LittleFsFileSystem gFs;
+voxone::storage::MountResult gMount{};
+voxone::config::SettingsStore* gSettings = nullptr;
+voxone::api::ServiceStates gServices{"absent", "absent", "absent", "absent"};
+voxone::api::Sources* gApi = nullptr;
 bool gPanelUp = false;
+bool gHttpUp = false;
 uint32_t gFrame = 0;
 uint32_t gNextFrameMs = 0;
 uint32_t gNextStatusMs = 0;
+
+voxone::api::SystemInfo systemInfo() {
+  voxone::api::SystemInfo i;
+  i.firmware = voxone::kFirmwareVersion;
+  i.build = voxone::kBuildId;
+  i.chip = "esp32s3";
+  i.psramBytes = static_cast<uint32_t>(esp_psram_get_size());
+  i.flashBytes = ESP.getFlashChipSize();
+  i.uptimeS = millis() / 1000;
+  i.heapFree = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+  i.heapMin = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);
+  i.storageState = voxone::storage::mountStatusId(gMount.status);
+  i.storageTotal = gMount.totalBytes;
+  i.storageUsed = gMount.ok() ? static_cast<uint32_t>(LittleFS.usedBytes()) : 0;
+  i.networkState = voxone::net::wifiStateId(voxone::net::wifiState());
+  i.ip = voxone::net::wifiIp();
+  return i;
+}
+
+void reportConfig() {
+  using namespace voxone::config;
+  const SettingsStore& s = *gSettings;
+  Serial.printf("CONFIG load=%s reason=%s writes=%lu restart_required=%d\n", loadStatusId(s.loadStatus()),
+                decodeErrorId(s.decodeError()), static_cast<unsigned long>(s.writes()),
+                s.restartRequired() ? 1 : 0);
+  for (Slot slot : kSlots) {
+    Serial.printf("CONFIG %s stored=%s effective=%s\n", slotKey(slot), s.stored().slot(slot).c_str(),
+                  s.effective().slot(slot).c_str());
+  }
+  Serial.printf("CONFIG options=%u issues=%u\n", static_cast<unsigned>(s.effective().options.size()),
+                static_cast<unsigned>(s.issues().size()));
+  for (const Issue& i : s.issues()) {
+    Serial.printf("CONFIG issue key=%s value=%s code=%s\n", i.key.c_str(), i.value.c_str(), i.code);
+  }
+  Serial.printf("CATALOG items=%u capabilities=", static_cast<unsigned>(gCtx.catalog.count));
+  for (size_t n = 0; n < gCtx.catalog.count; ++n) {
+    if (availability(gCtx, gCtx.catalog.items[n], s.effective()).available()) {
+      Serial.printf("%s ", gCtx.catalog.items[n].id);
+    }
+  }
+  Serial.println();
+}
 
 }  // namespace
 
@@ -37,7 +111,23 @@ void setup() {
   const voxone::BoardCheck check = voxone::checkBoard(gBoard);
   Serial.printf("BOARD check=%s signal=%s pin=%d\n", voxone::boardErrorName(check.error),
                 check.signal ? check.signal : "-", check.pin);
-  if (check.error == voxone::BoardError::None) {
+
+  gMount = voxone::storage::mountDataPartition();
+  Serial.printf("STORAGE fs=littlefs label=%s state=%s partition=%lu total=%lu used=%lu mount_ms=%lu "
+                "format_ms=%lu\n",
+                voxone::storage::kDataLabel, voxone::storage::mountStatusId(gMount.status),
+                static_cast<unsigned long>(gMount.partitionBytes), static_cast<unsigned long>(gMount.totalBytes),
+                static_cast<unsigned long>(gMount.usedBytes), static_cast<unsigned long>(gMount.mountMs),
+                static_cast<unsigned long>(gMount.formatMs));
+
+  static voxone::config::SettingsStore settings(gCtx, gMount.ok() ? &gFs : nullptr, kConfigDir);
+  gSettings = &settings;
+  settings.load();
+  reportConfig();
+
+  // The panel runs only if the validated config selects it (catalog -> mechanism).
+  if (check.error == voxone::BoardError::None &&
+      settings.effective().slot(voxone::config::Slot::Display) == kPanelId) {
     gPanel.begin();
     gPattern.drawStatic(voxone::kBuildId);
     gPanelUp = true;
@@ -46,13 +136,25 @@ void setup() {
                   static_cast<unsigned>(gPanel.rotation()),
                   static_cast<unsigned long>(gBoard.panel.spiHz));
   }
+  gServices[static_cast<size_t>(voxone::config::Slot::Display)] = gPanelUp ? "ready" : "absent";
+
+  static voxone::api::Sources api{gCtx, settings, gBoard.name, gServices, systemInfo, voxone::api::findWebAsset};
+  gApi = &api;
+  if (VOXONE_BENCH_WIFI_SSID[0] != '\0') {
+    const bool started = voxone::net::startWifi(VOXONE_BENCH_WIFI_SSID, VOXONE_BENCH_WIFI_PSK);
+    Serial.printf("NET wifi=%s\n", started ? "starting" : "failed");
+  } else {
+    Serial.println("NET wifi=off reason=no-credentials-in-build");
+  }
 
   // loopTask is watched by the task watchdog (5 s, panic) on top of the CPU0 idle task.
   enableLoopWDT();
   voxone::reportTasks();
-  const bool ready = health.ok() && gPanelUp;
-  Serial.printf("%s fw=%s build=%s board=%s\n", ready ? "READY" : "DEGRADED",
-                voxone::kFirmwareVersion, voxone::kBuildId, gBoard.name);
+  const bool ready = health.ok() && gPanelUp && gMount.ok();
+  Serial.printf("%s fw=%s build=%s board=%s storage=%s config=%s\n", ready ? "READY" : "DEGRADED",
+                voxone::kFirmwareVersion, voxone::kBuildId, gBoard.name,
+                voxone::storage::mountStatusId(gMount.status),
+                voxone::config::loadStatusId(settings.loadStatus()));
   gNextFrameMs = millis();
   gNextStatusMs = millis() + kStatusPeriodMs;
 }
@@ -63,9 +165,17 @@ void loop() {
     gPattern.drawFrame(gFrame++);
     gNextFrameMs += kFramePeriodMs;
   }
+  if (!gHttpUp && voxone::net::wifiState() == voxone::net::WifiState::Connected) {
+    voxone::net::startHttp(*gApi);
+    gHttpUp = true;
+    Serial.printf("NET http=listening ip=%s port=80\n", voxone::net::wifiIp().c_str());
+  }
+  if (gHttpUp) voxone::net::pollHttp();
   if (static_cast<int32_t>(now - gNextStatusMs) >= 0) {
     voxone::reportStatus(gFrame);
     gNextStatusMs += kStatusPeriodMs;
   }
   delay(5);
 }
+
+#endif  // PIO_UNIT_TESTING

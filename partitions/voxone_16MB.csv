@@ -1,11 +1,11 @@
 # VoxOne GEN2, 16 MB flash (N16R8).
-# Same layout as the VOX-GEN2-01/02 spike (already on L0), so flashing GEN2 does not move or
-# erase NVS. GEN2 does not read GEN1 Config v7 keys; it will use its own NVS namespace.
-# The data partition filesystem (LittleFS vs SPIFFS) is decided in M2b.
+# Offsets/sizes as in the VOX-GEN2-01/02 spike and M2a, so flashing GEN2 does not move or erase
+# NVS, otadata or the app slots. GEN2 never reads GEN1 NVS (Config v7, Wi-Fi).
+# "voxone" = GEN2 data partition, LittleFS (M2b), mounted by firmware/storage/data_partition.
 # Name,   Type, SubType,  Offset,   Size
 nvs,      data, nvs,      0x9000,   0x5000
 otadata,  data, ota,      0xE000,   0x2000
 app0,     app,  ota_0,    0x10000,  0x600000
 app1,     app,  ota_1,    0x610000, 0x600000
-spiffs,   data, spiffs,   0xC10000, 0x3D0000
+voxone,   data, littlefs, 0xC10000, 0x3D0000
 coredump, data, coredump, 0xFE0000, 0x20000

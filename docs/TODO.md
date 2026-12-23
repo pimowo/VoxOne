@@ -8,18 +8,23 @@ Jedyne kanoniczne otwarte zadania. ID są trwałe. Każdy odsyłacz prowadzi do 
 Zadania GEN1 poniżej dotyczą kodu zamrożonego na `main` / tagu `gen1-r11c-hw07`; na `gen2`
 ten kod nie istnieje.
 
-- [ ] <a id="g2-m2a"></a> **G2-M2A** OWNER: wizualnie potwierdzić na L0 wzór testowy obrazu
-  `voxone-bench` M2a — napis TOP i czerwony pasek u góry, BOTTOM i niebieski u dołu, LEFT i
-  zielony po lewej, RIGHT i żółty po prawej, biały kwadrat w lewym górnym rogu, próbki R/G/B
-  w kolorach czerwonym/zielonym/niebieskim, licznik FRAME rośnie, znacznik jedzie od lewej do
-  prawej. Dopiero po potwierdzeniu M2a jest zamknięte; przy błędzie orientacji poprawić
-  `defaultRotation` w deskryptorze płyty i test `test_orientation`. Dowody: pakiet
-  `VOXONE-GEN2-03-M2A-*`.
-- [ ] <a id="g2-m2b"></a> **G2-M2B** (nierozpoczęte) Włączyć zweryfikowane drzewo
-  ESP32-audioI2S 4.0.1 + P0–P9 do buildu `voxone-bench` (materializacja przez
-  `scripts/audio_patchset.py` przed buildem, bez edycji `third_party/`), wybrać LittleFS lub
-  SPIFFS dla partycji danych, dodać własną przestrzeń NVS GEN2 i pierwszą usługę audio
-  zgodnie z [VOXONE_SPEC.md](VOXONE_SPEC.md); zakres i zgoda — osobne polecenie.
+- [ ] <a id="g2-net-hil"></a> **G2-NET-HIL** Smoke HTTP/WWW `voxone-bench` na L0 (API v2 i strona
+  „Sprzęt” przez Wi-Fi) — NOT RUN w M2b: brak zatwierdzonego źródła poświadczeń Wi-Fi (jedyne
+  na L0 są w NVS GEN1, którego GEN2 nie czyta). Potrzebne: decyzja OWNER o źródle (zmienne
+  `VOXONE_BENCH_WIFI_SSID/PSK` w środowisku buildu albo provisioning w późniejszym etapie).
+  Przed pierwszym startem Wi-Fi rozstrzygnąć, czy kalibracja PHY ESP-IDF
+  (`CONFIG_ESP_PHY_CALIBRATION_AND_DATA_STORAGE=y`, przestrzeń `phy` w domyślnym NVS) może
+  zapisywać do partycji NVS GEN1. Obraz z poświadczeniami (build `-wifi`) nie trafia do pakietów.
+- [ ] <a id="g2-auth"></a> **G2-AUTH** (M2c) Uwierzytelnianie/sesja dla API v2; dopiero potem
+  endpointy zapisu konfiguracji sprzętu (usługa `SettingsStore::select/setOption` istnieje i jest
+  testowana, przez sieć brak zapisu). Wraz z tym kontrolki zapisu na stronie „Sprzęt”.
+- [ ] <a id="g2-audio"></a> **G2-AUDIO** (M3) Włączyć zweryfikowane ESP32-audioI2S 4.0.1 + P0–P9
+  do buildu `voxone-bench` (materializacja `scripts/audio_patchset.py`, bez edycji
+  `third_party/`), usługa audio i mechanizm wyjścia PCM5102A; status w katalogu zmienić dopiero
+  razem z działającym kodem i testem.
+- [ ] <a id="g2-tests"></a> **G2-TESTS** (M2c/M3) Przejrzeć 125 testów GEN1 (tag
+  `gen1-r11c-hw07`) i przyjąć do `test/manifest.json` tylko te, które dotyczą kodu GEN2; bez
+  harnessów wycinających funkcje z tekstu źródła.
 - [ ] <a id="g2-board"></a> **G2-BOARD** Deskryptor płyty `voxone` (VoxOne / VoxOne-DIN)
   dopiero po ustaleniu pinmapy PCB; bez zgadywania pinów. `voxone-bench` usunąć przed Stable.
 - [ ] <a id="g2-upstream"></a> **G2-UPSTREAM** Przy każdej aktualizacji ESP32-audioI2S sprawdzić
