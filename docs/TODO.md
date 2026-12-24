@@ -8,16 +8,12 @@ Jedyne kanoniczne otwarte zadania. ID są trwałe. Każdy odsyłacz prowadzi do 
 Zadania GEN1 poniżej dotyczą kodu zamrożonego na `main` / tagu `gen1-r11c-hw07`; na `gen2`
 ten kod nie istnieje.
 
-- [ ] <a id="g2-net-hil"></a> **G2-NET-HIL** Smoke HTTP/WWW `voxone-bench` na L0 (API v2 i strona
-  „Sprzęt” przez Wi-Fi) — NOT RUN w M2b: brak zatwierdzonego źródła poświadczeń Wi-Fi (jedyne
-  na L0 są w NVS GEN1, którego GEN2 nie czyta). Potrzebne: decyzja OWNER o źródle (zmienne
-  `VOXONE_BENCH_WIFI_SSID/PSK` w środowisku buildu albo provisioning w późniejszym etapie).
-  Przed pierwszym startem Wi-Fi rozstrzygnąć, czy kalibracja PHY ESP-IDF
-  (`CONFIG_ESP_PHY_CALIBRATION_AND_DATA_STORAGE=y`, przestrzeń `phy` w domyślnym NVS) może
-  zapisywać do partycji NVS GEN1. Obraz z poświadczeniami (build `-wifi`) nie trafia do pakietów.
 - [ ] <a id="g2-auth"></a> **G2-AUTH** (M2c) Uwierzytelnianie/sesja dla API v2; dopiero potem
   endpointy zapisu konfiguracji sprzętu (usługa `SettingsStore::select/setOption` istnieje i jest
-  testowana, przez sieć brak zapisu). Wraz z tym kontrolki zapisu na stronie „Sprzęt”.
+  testowana, przez sieć brak zapisu). Wraz z tym kontrolki zapisu na stronie „Sprzęt”. Przy
+  okazji warstwy HTTP: Arduino `WebServer` parsuje ciało żądań POST/PUT/PATCH przed odpowiedzią
+  405 i loguje `E … _parseArguments(): arg missing value` (G2-NET-HIL, pakiet
+  `VOXONE-GEN2-06-NET-HIL-20261224T110032Z`); ustalić limit ciała i odrzucanie przed parsowaniem.
 - [ ] <a id="g2-audio"></a> **G2-AUDIO** (M3) Włączyć zweryfikowane ESP32-audioI2S 4.0.1 + P0–P9
   do buildu `voxone-bench` (materializacja `scripts/audio_patchset.py`, bez edycji
   `third_party/`), usługa audio i mechanizm wyjścia PCM5102A; status w katalogu zmienić dopiero
