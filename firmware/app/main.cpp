@@ -328,8 +328,47 @@ bool benchNetCommand(const char* line, size_t len) {
   return true;
 }
 
+// Lab-only fault for the M3b-2 HIL (VXFAULT1 stations-corrupt): flips one byte of the CRC field
+// of stations.bin in place, so the next boot finds a damaged list (RADIO stations load=rejected
+// reason=crc_mismatch). The HIL keeps the list in its own memory and restores it through the API.
+// Only the physical USB console of the bench image reaches it; it touches nothing else.
+bool benchFaultCommand(const char* line, size_t len) {
+  static constexpr char kCmd[] = "VXFAULT1 stations-corrupt";
+  while (len > 0 && (line[len - 1] == '\r' || line[len - 1] == ' ')) --len;
+  if (len < 9 || std::memcmp(line, "VXFAULT1 ", 9) != 0) return false;
+  const char* code = nullptr;
+  if (len != sizeof(kCmd) - 1 || std::memcmp(line, kCmd, len) != 0) {
+    code = "bad_format";
+  } else {
+    ApiLock lock(pdMS_TO_TICKS(3000));
+    if (!lock.held()) {
+      code = "busy";
+    } else if (gStations == nullptr || !gMount.ok()) {
+      code = "storage_unavailable";
+    } else {
+      std::string bytes;
+      const voxone::storage::ReadResult rr = gFs.read(gStations->path(), bytes, voxone::radio::kMaxFileSize);
+      if (rr == voxone::storage::ReadResult::Missing) {
+        code = "missing";
+      } else if (rr != voxone::storage::ReadResult::Ok || bytes.size() < voxone::radio::kStationsHeaderSize) {
+        code = "read_failed";
+      } else {
+        bytes[12] = static_cast<char>(bytes[12] ^ 0x5A);
+        if (!gFs.write(gStations->path(), bytes)) code = "write_failed";
+      }
+    }
+  }
+  if (code == nullptr) {
+    Serial.println("FAULT result=ok cmd=stations-corrupt applies_after_restart=1");
+  } else {
+    Serial.printf("FAULT result=error code=%s\n", code);
+  }
+  return true;
+}
+
 bool benchOtherCommand(const char* line, size_t len) {
   if (factoryResetCommand(line, len)) return true;
+  if (benchFaultCommand(line, len)) return true;
 #if VOXONE_BENCH_AUDIO_CONTROL
   if (benchAudioCommand(line, len)) return true;
 #endif

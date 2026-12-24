@@ -360,12 +360,17 @@ zalogowaniu (`POST /api/v2/playback`, sekcja „Radio”); strumień uruchomiony
 ```
 VXAUDIO1 play <http(s)://…>   VXAUDIO1 stop   VXAUDIO1 volume <0-100>   VXAUDIO1 status
 VXNET1 drop <ms>              (1–600000: rozłącz Wi-Fi i wstrzymaj ponowne łączenie)
+VXFAULT1 stations-corrupt     (test HIL: przekłamuje 1 bajt CRC w stations.bin; efekt po restarcie)
 ```
 
 Odpowiedzi: `AUDIO result=ok cmd=…` (dla `play` tylko `source=<origin>`), `AUDIO result=error
 code=<bad_format|bad_url|bad_volume|busy>` albo linia stanu `AUDIO state=… error=… cause=…
-class=… http=… retries=n/max retry_in_ms=… session=… attempts=… recoveries=… hls=… …
+class=… http=… retries=n/max retry_in_ms=… session=… attempts=… recoveries=… net_stalls=… hls=… …
 lib_reconnects=…`.
+`VXFAULT1` (tylko obraz bench, tylko konsola USB): `FAULT result=ok cmd=stations-corrupt
+applies_after_restart=1` albo `FAULT result=error code=<bad_format|busy|storage_unavailable|missing|
+read_failed|write_failed>`; po restarcie lista jest odrzucona (`RADIO stations load=rejected`),
+a pierwszy zapis przez API przenosi plik do `stations.rejected`.
 `VXNET1`: `NET result=ok cmd=drop ms=…` albo `NET result=error
 code=<bad_format|bad_duration|not_connected>`; przejścia stanu Wi-Fi: `NET wifi=<stan>
 uptime_ms=…`. Zdarzenia: `AUDIO event=…`; okresowo `AUDIOSTAT …` (stan, klasa, sesja, próby,

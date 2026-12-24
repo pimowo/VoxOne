@@ -1,0 +1,255 @@
+"""HIL procedure (M3b-2): saved stations and the authenticated playback API against the real L0.
+
+Imported by the HIL orchestrator, which owns the secrets (password, session ids, CSRF tokens) in
+its own memory; nothing here prints, logs or returns a secret, and results name stations by id,
+never by URL. Each phase returns {check_name: {"pass": bool, ...non-secret details}}.
+
+Phases:
+  add_stations(base, auth, stations)      POST each (name, url) -> ids; list with URLs only for the
+                                          administrator, 401 without a session, no URL in public JSON
+  play_each(base, auth, ids)              play by id: 202 + ticket, outcome from GET /api/v2/audio
+                                          (requests.applied >= ticket, state, stationId), then sound
+                                          evidence: PCM frames advancing, bitrate, VU, codec
+  queue(base, auth, ids)                  next/previous with wrap, unchanged replays, volume, stop,
+                                          errors (404/400/409), a burst of next -> one stream
+  unauthorized(base, auth, other)         401/403/405 matrix: list and audio requests unchanged
+  after_restart(base, password, old, ids) list persisted, old session 401, nothing plays by itself
+  after_corrupt(base, password, stations) load=rejected (crc_mismatch), empty list, restored via API
+"""
+
+import json
+import time
+
+from l0_auth_flow import L0, check, code_of, cookie_of
+
+PUBLIC_PATHS = ("/api/v2/audio", "/api/v2/config", "/api/v2/system", "/api/v2/auth/session", "/api/v2/catalog")
+
+
+class Admin:
+    def __init__(self, base: str, sid: str, csrf: str):
+        self.d, self.sid, self.csrf = L0(base), sid, csrf
+
+    def call(self, method, path, body=None, **kw):
+        return self.d.request(method, path, body, cookie=self.sid, csrf=self.csrf, **kw)
+
+    def stations(self):
+        return self.d.request("GET", "/api/v2/stations", cookie=self.sid)[2]
+
+    def playback(self, body):
+        st, h, doc, dt = self.call("POST", "/api/v2/playback", body)
+        return st, doc, dt
+
+
+def login(base: str, password: str) -> tuple[str, str, int]:
+    st, headers, doc, _ = L0(base).request("POST", "/api/v2/auth/login", {"password": password}, timeout=30)
+    return cookie_of(headers), (doc or {}).get("csrfToken") or "", st
+
+
+def audio(d: L0) -> dict:
+    return d.request("GET", "/api/v2/audio")[2]
+
+
+def wait_applied(d: L0, ticket: int, want_state: str, station=None, timeout=25.0) -> tuple[dict | None, float]:
+    t0 = time.monotonic()
+    last = None
+    while time.monotonic() - t0 < timeout:
+        a = audio(d)
+        last = a
+        if a["requests"]["applied"] >= ticket and a["state"] == want_state and (
+                station is None or a["radio"]["stationId"] == station):
+            return a, time.monotonic() - t0
+        time.sleep(0.25)
+    return last, -1.0
+
+
+def sound_evidence(d: L0, seconds=6.0) -> dict:
+    """Samples GET /api/v2/audio: frames must advance, VU must move at least once."""
+    samples = []
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        samples.append(audio(d))
+        time.sleep(0.5)
+    frames = [s["pcmFrames"] for s in samples]
+    vu = [max(s["vu"]["left"], s["vu"]["right"]) for s in samples]
+    last = samples[-1]
+    return {"state": last["state"], "codec": last["codec"], "bitrate": last["bitrate"],
+            "sampleRate": last["sampleRate"], "channels": last["channels"],
+            "frames_advanced": all(b > a for a, b in zip(frames, frames[1:])), "frames_delta": frames[-1] - frames[0],
+            "vu_max": max(vu), "vu_nonzero_samples": sum(1 for v in vu if v > 0), "samples": len(samples),
+            "all_playing": all(s["state"] == "playing" for s in samples)}
+
+
+def no_url_in_public(d: L0, needles: list[str]) -> list[str]:
+    leaks = []
+    for path in PUBLIC_PATHS:
+        st, _, doc, _ = d.request("GET", path)
+        raw = json.dumps(doc)
+        leaks += [f"{path}:{i}" for i, n in enumerate(needles) if n and n in raw]
+    return leaks
+
+
+def add_stations(base: str, auth: tuple[str, str], stations: list[tuple[str, str]], private_needles: list[str]) -> tuple[dict, list[int]]:
+    a, r = Admin(base, *auth), {}
+    ids = []
+    for i, (name, url) in enumerate(stations):
+        st, _, doc, _ = a.call("POST", "/api/v2/stations", {"name": name, "url": url})
+        ok = st == 201 and doc["result"] == "created"
+        ids.append(doc["id"] if ok else None)
+        check(r, f"add_{i}", ok, status=st, id=doc and doc.get("id"))
+    lst = a.stations()
+    check(r, "list_admin_has_urls", [s["url"] for s in lst["stations"]] == [u for _, u in stations] and
+          [s["id"] for s in lst["stations"]] == ids, count=lst["count"], load=lst["load"])
+    st, _, _, _ = L0(base).request("GET", "/api/v2/stations")
+    check(r, "list_without_session_401", st == 401, status=st)
+    st, _, doc, _ = a.call("POST", "/api/v2/stations", {"name": "Dup", "url": stations[0][1]})
+    check(r, "duplicate_url_409", (st, code_of(doc)) == (409, "duplicate_url"), status=st, code=code_of(doc))
+    st, _, doc, _ = a.call("POST", "/api/v2/stations", {"name": "Cred", "url": "http://u:p@example.com/x"})
+    check(r, "credentials_in_url_400", (st, code_of(doc)) == (400, "url_credentials"), status=st, code=code_of(doc))
+    st, _, doc, _ = a.call("POST", "/api/v2/stations", {"name": "Ftp", "url": "ftp://example.com/x"})
+    check(r, "non_http_url_400", (st, code_of(doc)) == (400, "invalid_url"), status=st, code=code_of(doc))
+    st, _, doc, _ = a.call("POST", "/api/v2/stations", {"name": " x", "url": "http://example.com/n"})
+    check(r, "bad_name_400", (st, code_of(doc)) == (400, "invalid_name"), status=st, code=code_of(doc))
+    check(r, "list_unchanged_by_errors", a.stations() == lst)
+    leaks = no_url_in_public(a.d, private_needles)
+    check(r, "no_url_in_public_json", not leaks, leaks=len(leaks))
+    return r, ids
+
+
+def play_each(base: str, auth: tuple[str, str], ids: list[int], labels: list[str]) -> dict:
+    a, r = Admin(base, *auth), {}
+    for sid_, label in zip(ids, labels):
+        st, doc, dt = a.playback({"action": "play", "stationId": sid_})
+        accepted = st == 202 and doc["result"] == "accepted" and isinstance(doc["ticket"], int)
+        snap, secs = wait_applied(a.d, doc["ticket"], "playing", sid_) if accepted else (None, -1.0)
+        ev = sound_evidence(a.d) if secs >= 0 else {}
+        ok = accepted and secs >= 0 and ev.get("all_playing") and ev.get("frames_advanced") and \
+            ev.get("bitrate", 0) > 0 and ev.get("vu_max", 0) > 0
+        check(r, f"play_{label}", ok, status=st, http_answer_s=round(dt, 3), seconds_to_playing=round(secs, 2),
+              last_state=snap and snap["state"], error=snap and snap["error"], **ev)
+    return r
+
+
+def queue(base: str, auth: tuple[str, str], ids: list[int]) -> dict:
+    a, r = Admin(base, *auth), {}
+    st, doc, _ = a.playback({"action": "play", "stationId": ids[0]})
+    first, _ = wait_applied(a.d, doc["ticket"], "playing", ids[0])
+    st, doc, _ = a.playback({"action": "play", "stationId": ids[0]})
+    check(r, "same_station_unchanged", (st, doc["result"], doc["ticket"]) == (200, "unchanged", None), status=st)
+    st, _, doc, _ = a.call("DELETE", f"/api/v2/stations/{ids[0]}")
+    check(r, "delete_active_409", (st, code_of(doc)) == (409, "station_in_use"), status=st, code=code_of(doc))
+    seen = []
+    for action, want in (("next", ids[1]), ("previous", ids[0]), ("previous", ids[-1]), ("next", ids[0])):
+        st, doc, _ = a.playback({"action": action})
+        snap, secs = wait_applied(a.d, doc["ticket"], "playing", want)
+        seen.append({"action": action, "target": doc.get("station", {}).get("id"), "want": want, "status": st,
+                     "seconds_to_playing": round(secs, 2)})
+    check(r, "next_previous_wrap", all(x["target"] == x["want"] and x["status"] == 202 and x["seconds_to_playing"] >= 0
+                                       for x in seen), steps=seen)
+    st, doc, _ = a.playback({"action": "volume", "volume": 40})
+    snap, _ = wait_applied(a.d, doc["ticket"], "playing")
+    check(r, "volume_40", st == 202 and snap["volume"] == 40, status=st, volume=snap and snap["volume"])
+    st, doc, _ = a.playback({"action": "volume", "volume": 101})
+    check(r, "volume_101_400", (st, code_of(doc)) == (400, "invalid_volume"), status=st, code=code_of(doc))
+    st, doc, _ = a.playback({"action": "volume", "volume": 25.5})
+    check(r, "volume_fraction_400", st == 400, status=st, code=code_of(doc))
+    st, doc, _ = a.playback({"action": "play", "stationId": 999999})
+    check(r, "play_unknown_404", (st, code_of(doc)) == (404, "station_not_found"), status=st, code=code_of(doc))
+    st, doc, _ = a.playback({"action": "play", "url": "http://example.com/x"})
+    check(r, "play_url_refused_400", st == 400, status=st, code=code_of(doc))
+    st, doc, _ = a.playback({"action": "raw", "command": "x"})
+    check(r, "unknown_action_400", st == 400, status=st, code=code_of(doc))
+    before = audio(a.d)
+    tickets = [a.playback({"action": "next"})[1] for _ in range(3)]
+    want = tickets[-1]["station"]["id"]
+    snap, secs = wait_applied(a.d, tickets[-1]["ticket"], "playing", want)
+    check(r, "burst_next_one_stream", secs >= 0 and snap["session"] - before["session"] <= 3 and
+          snap["requests"]["applied"] >= tickets[-1]["ticket"], sessions_opened=snap["session"] - before["session"],
+          target=want)
+    st, doc, _ = a.playback({"action": "stop"})
+    snap, secs = wait_applied(a.d, doc["ticket"], "idle")
+    check(r, "stop_idle", st == 202 and secs >= 0 and snap["radio"]["stationId"] is None and not snap["source"],
+          status=st, state=snap and snap["state"])
+    st, doc, _ = a.playback({"action": "stop"})
+    check(r, "stop_again_unchanged", (st, doc["result"]) == (200, "unchanged"), status=st)
+    return r
+
+
+def unauthorized(base: str, auth: tuple[str, str], other: tuple[str, str], ids: list[int]) -> dict:
+    a, r = Admin(base, *auth), {}
+    d = a.d
+    lst0, a0 = a.stations(), audio(d)
+    sid, csrf = auth
+    osid, ocsrf = other
+    sid_ = ids[0]
+    cases = [("POST", "/api/v2/stations", {"name": "X", "url": "http://x.example/"}),
+             ("PATCH", f"/api/v2/stations/{sid_}", {"name": "Y"}),
+             ("DELETE", f"/api/v2/stations/{sid_}", None),
+             ("POST", "/api/v2/playback", {"action": "play", "stationId": sid_}),
+             ("POST", "/api/v2/playback", {"action": "volume", "volume": 99}),
+             ("POST", "/api/v2/playback", {"action": "next"})]
+    rows = []
+    for method, path, body in cases:
+        got = [d.request(method, path, body)[0],
+               d.request(method, path, body, cookie=sid)[0],
+               d.request(method, path, body, cookie=sid, csrf="0" * 64)[0],
+               d.request(method, path, body, cookie=sid, csrf=ocsrf)[0],
+               d.request(method, path, body, cookie=osid, csrf=csrf)[0],
+               d.request(method, path, body, cookie=sid, csrf=csrf, headers={"Origin": "http://evil.example"})[0]]
+        rows.append({"method": method, "path": path.replace(str(sid_), "{id}"), "statuses": got})
+    check(r, "matrix_401_403", all(x["statuses"] == [401, 403, 403, 403, 403, 403] for x in rows), rows=rows)
+    st = d.request("GET", "/api/v2/stations")[0]
+    check(r, "get_stations_without_session_401", st == 401, status=st)
+    m = [d.request("PUT", "/api/v2/stations", {}, cookie=sid, csrf=csrf)[0],
+         d.request("GET", "/api/v2/playback", cookie=sid)[0],
+         d.request("PUT", "/api/v2/playback", {"action": "stop"}, cookie=sid, csrf=csrf)[0],
+         d.request("POST", f"/api/v2/stations/{sid_}", {"name": "z"}, cookie=sid, csrf=csrf)[0]]
+    check(r, "wrong_methods_405", m == [405, 405, 405, 405], statuses=m)
+    st, _, doc, _ = d.request("POST", "/api/v2/stations", b'{"name":"a","url":"http://a.example/"}', cookie=sid,
+                              csrf=csrf, ctype="text/plain")
+    check(r, "wrong_type_415", st == 415, status=st)
+    st, _, doc, _ = d.request("POST", "/api/v2/stations", {"name": "a", "url": "http://a.example/" + "x" * 3000},
+                              cookie=sid, csrf=csrf)
+    check(r, "too_large_413", st == 413, status=st)
+    lst1, a1 = a.stations(), audio(d)
+    check(r, "list_unchanged", lst1 == lst0)
+    check(r, "audio_requests_unchanged", a1["requests"] == a0["requests"] and a1["volume"] == a0["volume"],
+          requests=a1["requests"])
+    return r
+
+
+def after_restart(base: str, password: str, old: tuple[str, str], expected: list[dict]) -> tuple[dict, tuple[str, str]]:
+    d, r = L0(base), {}
+    st = d.request("GET", "/api/v2/stations", cookie=old[0])[0]
+    check(r, "old_session_401", st == 401, status=st)
+    st = d.request("POST", "/api/v2/playback", {"action": "next"}, cookie=old[0], csrf=old[1])[0]
+    check(r, "old_session_playback_401", st == 401, status=st)
+    a = audio(d)
+    check(r, "no_autoplay", a["state"] == "idle" and not a["source"] and a["radio"]["stationId"] is None and
+          a["requests"]["accepted"] == 0, state=a["state"], source=a["source"])
+    sid, csrf, st = login(base, password)
+    check(r, "login", st == 200 and len(sid) == 64, status=st)
+    lst = Admin(base, sid, csrf).stations()
+    check(r, "list_persisted", [(s["id"], s["name"], s["url"]) for s in lst["stations"]] ==
+          [(s["id"], s["name"], s["url"]) for s in expected] and lst["load"] == {"status": "ok", "reason": None},
+          count=lst["count"], load=lst["load"])
+    return r, (sid, csrf)
+
+
+def after_corrupt(base: str, password: str, stations: list[tuple[str, str]]) -> tuple[dict, tuple[str, str], list[int]]:
+    d, r = L0(base), {}
+    sid, csrf, st = login(base, password)
+    check(r, "login", st == 200, status=st)
+    a = Admin(base, sid, csrf)
+    lst = a.stations()
+    check(r, "load_rejected_empty", lst["load"] == {"status": "rejected", "reason": "crc_mismatch"} and
+          lst["count"] == 0, load=lst["load"], count=lst["count"])
+    st, doc, _ = a.playback({"action": "next"})
+    check(r, "next_on_empty_409", (st, code_of(doc)) == (409, "no_stations"), status=st, code=code_of(doc))
+    ids = []
+    for name, url in stations:
+        st, _, doc, _ = a.call("POST", "/api/v2/stations", {"name": name, "url": url})
+        ids.append(doc.get("id") if st == 201 else None)
+    lst = a.stations()
+    check(r, "restored_via_api", [(s["name"], s["url"]) for s in lst["stations"]] == stations and
+          lst["load"]["status"] == "ok", count=lst["count"], load=lst["load"], ids=ids)
+    return r, (sid, csrf), ids

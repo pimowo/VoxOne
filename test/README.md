@@ -40,6 +40,11 @@ format `VXST`/CRC/uszkodzone pliki, magazyn z awariami zapisu, odtwarzacz na pra
 wątki, macierz auth/CSRF/origin dla nowych tras), `http/test_radio_http.py` (przepływ przez
 gniazda z symulowanym backendem audio w serwerze hosta, wynik odczytywany z `GET /api/v2/audio`,
 nieautoryzowane zapisy bez skutków, restart, uszkodzony plik, brak URL w logach i publicznym JSON).
+`test_audio` sprawdza też szybkie ponowne połączenie po świeżej utracie Wi‑Fi (`network_stall`:
+tylko strumień zwykły, tylko po rzeczywistej utracie sieci, okno 120 s, HLS bez zmian). Na L0
+procedurę stacji i odtwarzania wykonuje `test/hil/l0_radio_flow.py` (orkiestrator HIL trzyma
+sesję i CSRF w pamięci; uszkodzenie pliku na L0 robi laboratoryjna linia `VXFAULT1
+stations-corrupt` obrazu bench).
 
 Testy GEN1 (125) i bramka G1–G7 pozostają na tagu `gen1-r11c-hw07`. Manifest przyjmie je
 później jako kolejne wpisy z własnym `area`.

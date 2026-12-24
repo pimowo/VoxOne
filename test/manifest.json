@@ -34,7 +34,9 @@
     {"path": "test/hil/test_l0_http.py", "kind": "device", "gate": "hil", "area": "net",
      "skip": "HIL (L0 on Wi-Fi): VOXONE_L0_URL against voxone-bench provisioned over the USB console; run by the G2-NET-HIL procedure, not part of the host run"},
     {"path": "test/hil/l0_auth_flow.py", "kind": "device", "gate": "hil", "area": "auth",
-     "skip": "HIL procedure (L0 on Wi-Fi, M2c auth): imported by the HIL orchestrator, which holds the passwords and the setup code in memory; not part of the host run"}
+     "skip": "HIL procedure (L0 on Wi-Fi, M2c auth): imported by the HIL orchestrator, which holds the passwords and the setup code in memory; not part of the host run"},
+    {"path": "test/hil/l0_radio_flow.py", "kind": "device", "gate": "hil", "area": "radio",
+     "skip": "HIL procedure (L0 on Wi-Fi, M3b-2 stations + playback): imported by the HIL orchestrator, which holds the session and CSRF in memory; not part of the host run"}
   ],
   "support": [
     "test/README.md",
