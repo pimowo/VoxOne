@@ -73,7 +73,10 @@ class L0HttpTest(unittest.TestCase):
         self.assertIn(audio["state"], ("idle", "connecting", "playing", "retrying", "waiting_network", "error"))
         self.assertTrue(0 <= audio["volume"] <= 100)
         self.assertEqual(set(audio["vu"]), {"left", "right"})
-        for word in (b"http", b"url", b"token"):
+        self.assertIn(audio["errorClass"], ("none", "permanent", "transient", "network"))
+        self.assertEqual(audio["maxRetries"], 10)
+        # Values only: the key "httpStatus" is a field name, not a URL.
+        for word in (b"http:", b"https:", b"://", b"url", b"token"):
             self.assertNotIn(word, body.lower())
 
     def test_02_catalog_matches_code(self):
