@@ -197,6 +197,7 @@ std::string audioJson(const audio::Snapshot& s, const char* stationName) {
       .field("session", s.session)
       .field("attempts", s.attempts)
       .field("recoveries", s.recoveries)
+      .field("netStalls", s.netStalls)
       .field("volume", static_cast<uint32_t>(s.volume))
       .field("source", s.hasSource)  // whether a stream is requested; the URL is never exposed
       .field("hls", s.hls);

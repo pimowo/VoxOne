@@ -654,6 +654,152 @@ void test_hls_segment_gaps_are_not_stalls() {
   ASSERT_ERROR("stalled", m);
 }
 
+void test_network_loss_reconnects_regular_stream_early() {
+  // L0 timeline: frames stop at ~1 s (small buffer), Wi-Fi back at ~7 s, the old connection
+  // never delivers again. Reconnect once the network is settled and frames are 2 s overdue.
+  Rig r;
+  r.startPlaying(0);
+  r.run(50, 1000, true);
+  r.net = false;
+  r.run(1000, 7000, false);
+  ASSERT_STATE("playing", r);  // the stall limit (10 s) has not run out yet
+  r.net = true;
+  r.run(7000, 8000, false);  // network seen back at 7050
+  ASSERT_STATE("playing", r);  // settling
+  TEST_ASSERT_EQUAL(1, r.be.connects);
+  r.engine.tick(8050);
+  ASSERT_STATE("connecting", r);
+  TEST_ASSERT_EQUAL(2, r.be.connects);
+  TEST_ASSERT_EQUAL(0, r.be.overlaps);
+  TEST_ASSERT_TRUE(r.has("event=network_stall session=1 no_frames_ms=7050 net_back_ms=1000"));
+  TEST_ASSERT_EQUAL(0, r.s().retries);  // like the network wait: no retry used
+  TEST_ASSERT_EQUAL_UINT32(1, r.s().netStalls);
+  TEST_ASSERT_EQUAL_UINT32(1, r.s().session);
+  r.be.decode(1152);
+  r.engine.tick(9500);
+  ASSERT_STATE("playing", r);
+  TEST_ASSERT_EQUAL_UINT32(1, r.s().recoveries);
+  assertNoSecrets(r.log());
+  // The new connection is not armed: a later gap gets the normal 10 s limit.
+  r.run(9500, 12000, true);
+  r.run(12000, 21950, false);
+  ASSERT_STATE("playing", r);
+  r.engine.tick(22000);
+  ASSERT_ERROR("stalled", r);
+  TEST_ASSERT_EQUAL_UINT32(1, r.s().netStalls);
+
+  // Short drop, buffer runs dry after the network is back: 2 s without frames from the drain.
+  Rig d;
+  d.startPlaying(0);
+  d.net = false;
+  d.run(50, 2000, true);
+  d.net = true;
+  d.run(2000, 3000, true);  // network back at 2050, buffered audio until 3000
+  d.run(3000, 4950, false);
+  TEST_ASSERT_EQUAL(1, d.be.connects);
+  d.engine.tick(5000);
+  TEST_ASSERT_EQUAL(2, d.be.connects);
+  TEST_ASSERT_TRUE(d.has("event=network_stall"));
+
+  // A big buffer (AAC burst, ~60 s) drains long after the drop: still within the window.
+  Rig b;
+  b.startPlaying(0);
+  b.net = false;
+  b.run(50, 5000, true);
+  b.net = true;
+  b.run(5000, 65000, true);
+  b.run(65000, 66950, false);
+  TEST_ASSERT_EQUAL(1, b.be.connects);
+  b.engine.tick(67000);
+  TEST_ASSERT_EQUAL(2, b.be.connects);
+
+  // Early reconnect that fails goes through the normal retry/backoff path.
+  Rig f;
+  f.startPlaying(0);
+  f.net = false;
+  f.run(50, 3000, false);
+  f.net = true;
+  f.be.connectResult = false;
+  f.run(3000, 4050, false);
+  TEST_ASSERT_EQUAL(2, f.be.connects);
+  ASSERT_STATE("retrying", f);
+  ASSERT_ERROR("connect_failed", f);
+  TEST_ASSERT_EQUAL(1, f.s().retries);
+}
+
+void test_network_loss_early_reconnect_needs_a_real_loss() {
+  // No network loss: a 9.9 s gap (slow server, underrun) is not cut short.
+  Rig n;
+  n.startPlaying(0);
+  n.run(50, 1000, true);
+  n.run(1000, 10950, false);
+  ASSERT_STATE("playing", n);
+  TEST_ASSERT_FALSE(n.has("network_stall"));
+  // The connection survived the drop: frames keep coming, a short pause (< 2 s) after it too.
+  Rig s;
+  s.startPlaying(0);
+  s.net = false;
+  s.run(50, 3000, true);
+  s.net = true;
+  s.run(3000, 8000, true);
+  s.run(8000, 9900, false);
+  s.run(9900, 30000, true);
+  ASSERT_STATE("playing", s);
+  TEST_ASSERT_EQUAL(1, s.be.connects);
+  // Network still down: nothing to reconnect to; the stall limit ends in the network wait.
+  Rig w;
+  w.startPlaying(0);
+  w.net = false;
+  w.run(50, 9950, false);
+  TEST_ASSERT_EQUAL(1, w.be.connects);
+  w.engine.tick(10050);
+  ASSERT_STATE("waiting_network", w);
+  // Flapping network: each return restarts the settle time.
+  Rig p;
+  p.startPlaying(0);
+  p.net = false;
+  p.run(50, 3000, false);
+  p.net = true;
+  p.run(3000, 3900, false);
+  p.net = false;
+  p.run(3900, 5000, false);
+  p.net = true;
+  p.run(5000, 5950, false);
+  TEST_ASSERT_EQUAL(1, p.be.connects);
+  p.engine.tick(6050);
+  TEST_ASSERT_EQUAL(2, p.be.connects);
+  // The loss is no longer fresh 120 s after the network returned: back to the 10 s limit.
+  Rig o;
+  o.startPlaying(0);
+  o.net = false;
+  o.run(50, 2000, true);
+  o.net = true;
+  o.run(2000, 130000, true, 100);
+  o.run(130000, 139900, false, 100);
+  ASSERT_STATE("playing", o);
+  TEST_ASSERT_FALSE(o.has("network_stall"));
+  // HLS keeps its own limit: segment fetch pauses after a drop are not cut short.
+  Rig h;
+  h.startPlaying(0, "https://hls.example/live/index.m3u8");
+  h.net = false;
+  h.run(50, 3000, true);
+  h.net = true;
+  h.run(3000, 22950, false);
+  ASSERT_STATE("playing", h);
+  TEST_ASSERT_EQUAL(1, h.be.connects);
+  // stop/play clears the armed loss.
+  Rig c;
+  c.startPlaying(0);
+  c.net = false;
+  c.run(50, 2000, true);
+  c.net = true;
+  c.engine.stop();
+  c.startPlaying(2100);
+  c.run(2150, 11000, false);
+  ASSERT_STATE("playing", c);
+  TEST_ASSERT_FALSE(c.has("network_stall"));
+}
+
 void test_millisecond_wraparound() {
   WatchdogConfig c;
   c.connectTimeoutMs = 1000;
@@ -817,7 +963,7 @@ void test_status_line_has_no_url_and_clean_metadata() {
   b::formatStatus(r.s(), line, sizeof(line));
   TEST_ASSERT_EQUAL_STRING(
       "AUDIO state=playing error=none cause=none class=none http=0 retries=0/10 retry_in_ms=0 session=1 attempts=1 "
-      "recoveries=0 hls=0 volume=30 codec=MP3 bitrate=128000 sr=44100 ch=2 bits=16 vu=120,110 frames=1152 "
+      "recoveries=0 net_stalls=0 hls=0 volume=30 codec=MP3 bitrate=128000 sr=44100 ch=2 bits=16 vu=120,110 frames=1152 "
       "buf=0/0 lib_reconnects=0 station=\"Zażółć FM\" title=\"Art_ist - _Song_\"",
       line);
   assertNoSecrets(line);
@@ -825,7 +971,7 @@ void test_status_line_has_no_url_and_clean_metadata() {
   b::formatStatus(idle, line, sizeof(line));
   TEST_ASSERT_EQUAL_STRING(
       "AUDIO state=idle error=none cause=none class=none http=0 retries=0/0 retry_in_ms=0 session=0 attempts=0 "
-      "recoveries=0 hls=0 volume=0 codec=- bitrate=0 sr=0 ch=0 bits=0 vu=0,0 frames=0 buf=0/0 lib_reconnects=0 station=\"\" title=\"\"",
+      "recoveries=0 net_stalls=0 hls=0 volume=0 codec=- bitrate=0 sr=0 ch=0 bits=0 vu=0,0 frames=0 buf=0/0 lib_reconnects=0 station=\"\" title=\"\"",
       line);
   r.be.st.running = false;  // retrying: class and countdown are visible
   r.engine.tick(200);
@@ -848,7 +994,7 @@ void test_audio_json_is_read_only_state_without_url() {
   TEST_ASSERT_EQUAL_STRING(
       "{\"api\":\"voxone.v2\",\"state\":\"playing\",\"error\":\"none\",\"cause\":\"none\",\"errorClass\":\"none\","
       "\"httpStatus\":0,\"retries\":0,\"maxRetries\":10,\"retryInMs\":0,\"session\":1,\"attempts\":1,"
-      "\"recoveries\":0,\"volume\":40,\"source\":true,\"hls\":false,\"codec\":\"MP3\",\"bitrate\":128000,"
+      "\"recoveries\":0,\"netStalls\":0,\"volume\":40,\"source\":true,\"hls\":false,\"codec\":\"MP3\",\"bitrate\":128000,"
       "\"sampleRate\":44100,\"channels\":2,\"bitsPerSample\":16,\"pcmFrames\":1152,\"libraryReconnects\":0,"
       "\"vu\":{\"left\":120,\"right\":110},\"station\":null,\"title\":\"T \\\"q\\\"\","
       "\"radio\":{\"stationId\":null,\"stationName\":null},\"requests\":{\"accepted\":0,\"applied\":0}}",
@@ -891,6 +1037,8 @@ int main(int, char**) {
   RUN_TEST(test_stall_without_progress_restarts_regular_stream);
   RUN_TEST(test_silence_with_data_progress_is_not_a_stall);
   RUN_TEST(test_hls_segment_gaps_are_not_stalls);
+  RUN_TEST(test_network_loss_reconnects_regular_stream_early);
+  RUN_TEST(test_network_loss_early_reconnect_needs_a_real_loss);
   RUN_TEST(test_millisecond_wraparound);
   RUN_TEST(test_controller_queue_and_snapshot);
   RUN_TEST(test_controller_threads_no_parallel_sessions);

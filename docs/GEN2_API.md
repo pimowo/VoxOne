@@ -320,7 +320,13 @@ type"` widoczny przy `CORE_DEBUG_LEVEL=1` ([rejestr](../third_party/UPSTREAM-AUD
   (także w `retrying`/`error`) zaczyna nową sesję (`session`+1, liczniki od zera).
   Watchdog postępu: źródłem postępu są zdekodowane ramki PCM (cisza też je daje; VU nie jest
   używane). Brak nowych ramek przez 10 s (strumień zwykły) albo 20 s (HLS, URL `*.m3u8`) =
-  `stalled`; przy braku sieci zamiast tego `waiting_network`. Biblioteka ma własne odzyskiwanie:
+  `stalled`; przy braku sieci zamiast tego `waiting_network`. Wyjątek po świeżej utracie Wi‑Fi
+  (M3b-2, pomiar na L0): otwarte połączenie TCP nie dostarcza już danych po powrocie Wi‑Fi
+  (także po zrzucie 2 s), bufor tylko się opróżnia. Dla strumienia zwykłego (nie HLS), gdy w
+  trakcie `playing` sieć zniknęła, wróciła i jest stabilna od 1 s, a od 2 s nie ma nowych ramek
+  PCM, silnik od razu łączy się ponownie (zdarzenie `event=network_stall`, licznik `netStalls`,
+  bez zużycia próby, jak po `waiting_network`). Działa tylko po rzeczywistej utracie sieci w tym
+  połączeniu i przez 120 s od jej powrotu; HLS zachowuje limit 20 s. Biblioteka ma własne odzyskiwanie:
   po ok. 10 s głodzenia bufora bez napływu bajtów sama łączy się ponownie z tym samym źródłem
   („Stream lost -> reconnect”, licznik `libraryReconnects`); gdy to się uda, ramki wracają i
   watchdog aplikacji nie interweniuje, a gdy nie — źródło zamyka się albo mija limit postępu i

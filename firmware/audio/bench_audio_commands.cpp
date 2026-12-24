@@ -94,12 +94,13 @@ void formatStatus(const Snapshot& s, char* out, size_t outSize) {
   clean(m.station, station, sizeof(station));
   std::snprintf(out, outSize,
                 "AUDIO state=%s error=%s cause=%s class=%s http=%d retries=%u/%u retry_in_ms=%lu session=%lu "
-                "attempts=%lu recoveries=%lu hls=%d volume=%u codec=%s bitrate=%lu sr=%lu ch=%u bits=%u "
+                "attempts=%lu recoveries=%lu net_stalls=%lu hls=%d volume=%u codec=%s bitrate=%lu sr=%lu ch=%u bits=%u "
                 "vu=%u,%u frames=%lu buf=%lu/%lu lib_reconnects=%lu station=\"%s\" title=\"%s\"",
                 stateId(s.state), errorId(s.error), errorId(s.cause), errorClassId(s.errorClass), m.httpStatus,
                 static_cast<unsigned>(s.retries), static_cast<unsigned>(s.maxRetries),
                 static_cast<unsigned long>(s.retryInMs), static_cast<unsigned long>(s.session),
-                static_cast<unsigned long>(s.attempts), static_cast<unsigned long>(s.recoveries), s.hls ? 1 : 0,
+                static_cast<unsigned long>(s.attempts), static_cast<unsigned long>(s.recoveries),
+                static_cast<unsigned long>(s.netStalls), s.hls ? 1 : 0,
                 static_cast<unsigned>(s.volume), m.codec[0] ? m.codec : "-", static_cast<unsigned long>(m.bitrate),
                 static_cast<unsigned long>(m.sampleRate), static_cast<unsigned>(m.channels),
                 static_cast<unsigned>(m.bitsPerSample), static_cast<unsigned>(m.vuLeft),

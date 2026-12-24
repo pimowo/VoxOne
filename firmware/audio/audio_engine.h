@@ -10,6 +10,12 @@
 //     retries);
 //   network (Wi-Fi down) -> waiting_network without consuming retries; resumes by itself when
 //     the network is back (after networkSettleMs).
+// Regular (non-HLS) stream after a fresh Wi-Fi loss while playing: measured on L0, the open
+//   connection never delivers data again once Wi-Fi is back (even after a 2 s drop), so the
+//   buffer just drains. When the network has been back for networkSettleMs and no PCM frames
+//   arrived for netLossStallMs, the engine reconnects at once (event=network_stall) instead of
+//   waiting for the full stall limit. Armed only by a real network loss seen while playing, for
+//   netLossWindowMs after the network returns; HLS keeps its own limit.
 // Progress = decoded PCM frames advancing (silence decodes too, so VU is never used); HLS gets
 // a longer stall limit because segment/playlist fetches can pause decoding. The URL is never
 // reported: events and the snapshot carry the host only.
@@ -65,6 +71,8 @@ struct WatchdogConfig {
   // Retry n waits backoffMs[min(n, kBackoffSteps) - 1] (GEN1 radio policy 1/2/5/10/15/30 s).
   uint32_t backoffMs[kBackoffSteps] = {1000, 2000, 5000, 10000, 15000, 30000};
   uint32_t networkSettleMs = 1000;    // network back -> wait this long before reconnecting
+  uint32_t netLossStallMs = 2000;     // regular stream after a network loss: no frames this long
+  uint32_t netLossWindowMs = 120000;  // network back this long -> the loss is no longer fresh
 };
 
 // Validates an http:// or https:// URL (printable ASCII, no spaces, <= kUrlMax, host present).
@@ -88,6 +96,7 @@ struct Snapshot {
   uint32_t session = 0;           // play requests accepted since boot (new session = new value)
   uint32_t attempts = 0;          // connection attempts in this session
   uint32_t recoveries = 0;        // returns to playing after a failure, this session
+  uint32_t netStalls = 0;         // early reconnects after a network loss (network_stall), this session
   uint8_t volume = 0;             // 0..100
   bool hasSource = false;         // a play request is active (the URL itself is never exposed)
   bool hls = false;               // source treated as HLS (stall limit)
@@ -139,6 +148,9 @@ class Engine {
   uint32_t netUpSinceMs_ = 0;
   bool netSeenUp_ = false;
   bool failedSinceSuccess_ = false;
+  bool netLost_ = false;          // network loss seen while playing this connection
+  bool netBack_ = false;          // ... and the network is up again since netBackMs_
+  uint32_t netBackMs_ = 0;
 };
 
 }  // namespace voxone::audio

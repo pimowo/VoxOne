@@ -179,7 +179,7 @@ class ApiHttpTest(unittest.TestCase):
                          ("none", 0, 0, False))
         self.assertEqual(set(audio), {
             "api", "state", "error", "cause", "errorClass", "httpStatus", "retries", "maxRetries", "retryInMs",
-            "session", "attempts", "recoveries", "volume", "source", "hls", "codec", "bitrate", "sampleRate",
+            "session", "attempts", "recoveries", "netStalls", "volume", "source", "hls", "codec", "bitrate", "sampleRate",
             "channels", "bitsPerSample", "pcmFrames", "libraryReconnects", "vu", "station", "title",
             "radio", "requests"})
         # M3b-2: the saved station (id + name only) and request progress; nothing requested yet.

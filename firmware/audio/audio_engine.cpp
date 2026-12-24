@@ -231,6 +231,7 @@ Error Engine::play(const char* url, uint32_t nowMs) {
   snap_.retryInMs = 0;
   snap_.attempts = 0;
   snap_.recoveries = 0;
+  snap_.netStalls = 0;
   snap_.error = Error::None;
   snap_.cause = Error::None;
   snap_.errorClass = ErrorClass::None;
@@ -261,6 +262,8 @@ void Engine::stop() {
   snap_.retryInMs = 0;
   snap_.playingSinceMs = 0;
   failedSinceSuccess_ = false;
+  netLost_ = false;
+  netBack_ = false;
   if (had) emit("event=stopped session=%lu", static_cast<unsigned long>(snap_.session));
 }
 
@@ -288,6 +291,8 @@ void Engine::attempt(uint32_t nowMs) {
   lastFrames_ = snap_.media.pcmFrames;
   attemptStartMs_ = nowMs;
   lastProgressMs_ = nowMs;
+  netLost_ = false;  // a new connection: an earlier loss no longer says anything about it
+  netBack_ = false;
   snap_.playingSinceMs = 0;
   snap_.retryInMs = 0;
   snap_.state = State::Connecting;
@@ -383,8 +388,27 @@ void Engine::tick(uint32_t nowMs) {
       // A short Wi-Fi drop may be bridged by the buffer and the open connection: the network
       // state alone never stops playback; only the library or the stall limit does.
       const uint32_t limit = snap_.hls ? cfg_.hlsStallMs : cfg_.stallMs;
+      if (!up) {
+        netLost_ = true;
+        netBack_ = false;
+      } else if (netLost_ && !netBack_) {
+        netBack_ = true;
+        netBackMs_ = nowMs;
+      } else if (netLost_ && since(nowMs, netBackMs_) >= cfg_.netLossWindowMs) {
+        netLost_ = false;  // no longer a fresh loss: back to the plain stall limit
+        netBack_ = false;
+      }
       if (!m.running) {
         fail(classifyStop(up), nowMs);
+      } else if (!snap_.hls && netLost_ && netBack_ && since(nowMs, netBackMs_) >= cfg_.networkSettleMs &&
+                 since(nowMs, lastProgressMs_) >= cfg_.netLossStallMs) {
+        // The connection did not survive the Wi-Fi loss: reconnect now, like after a network
+        // wait (no retry used); the normal stall limit stays as the fallback.
+        ++snap_.netStalls;
+        failedSinceSuccess_ = true;
+        emit("event=network_stall session=%lu no_frames_ms=%lu net_back_ms=%lu", static_cast<unsigned long>(snap_.session),
+             static_cast<unsigned long>(since(nowMs, lastProgressMs_)), static_cast<unsigned long>(since(nowMs, netBackMs_)));
+        attempt(nowMs);
       } else if (since(nowMs, lastProgressMs_) >= limit) {
         fail(up ? Error::Stalled : Error::NoNetwork, nowMs);
       } else if (failedSinceSuccess_ && since(nowMs, snap_.playingSinceMs) >= cfg_.stableMs) {
