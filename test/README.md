@@ -45,6 +45,10 @@ tylko strumień zwykły, tylko po rzeczywistej utracie sieci, okno 120 s, HLS be
 procedurę stacji i odtwarzania wykonuje `test/hil/l0_radio_flow.py` (orkiestrator HIL trzyma
 sesję i CSRF w pamięci; uszkodzenie pliku na L0 robi laboratoryjna linia `VXFAULT1
 stations-corrupt` obrazu bench).
+M3b-3: `py/test_l0_radio_eval.py` sprawdza ocenę startu stacji używaną przez HIL
+(`evaluate_start`: osobno osiągnięcie `playing`, stałość stanu, postęp ramek, najdłuższa przerwa
+bez postępu, „zamrożona” migawka, pierwotna reguła M3b-2 co 0,5 s) — nieudany krok HIL zawsze
+mówi, które podkryterium zawiodło.
 
 Testy GEN1 (125) i bramka G1–G7 pozostają na tagu `gen1-r11c-hw07`. Manifest przyjmie je
 później jako kolejne wpisy z własnym `area`.
