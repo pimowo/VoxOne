@@ -63,6 +63,7 @@ int main(int argc, char** argv) {
 
   voxone::auth::AuthConfig acfg;
   acfg.iterations = argValue(argc, argv, "--iterations", voxone::auth::kMinIterations);
+  acfg.clock = nowMs;
   acfg.sessions.idleMs = argValue(argc, argv, "--idle-ms", acfg.sessions.idleMs);
   acfg.sessions.maxAgeMs = argValue(argc, argv, "--max-age-ms", acfg.sessions.maxAgeMs);
   acfg.sessions.capacity = argValue(argc, argv, "--sessions", static_cast<uint32_t>(acfg.sessions.capacity));

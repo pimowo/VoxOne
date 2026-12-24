@@ -22,6 +22,10 @@ namespace voxone::auth {
 
 struct AuthConfig {
   uint32_t iterations = 0;  // PBKDF2 iterations for new credentials
+  // Optional monotonic clock: limiter times are taken after the KDF ran (it can take hundreds of
+  // ms), so Retry-After counts from the moment the answer leaves. Sessions keep the request time,
+  // because callers look the new session up with that time. Empty = nowMs.
+  std::function<uint32_t()> clock;
   SessionConfig sessions;
   LimiterConfig limiter;
   SetupCodeConfig setup;
@@ -98,6 +102,7 @@ class AuthService {
 
  private:
   void event(const char* name, const std::string& detail = std::string()) const;
+  uint32_t after(uint32_t nowMs) const { return cfg_.clock ? cfg_.clock() : nowMs; }
   AuthResult open(uint32_t nowMs, const char* eventName);
   AuthStatus storageStatus() const;
 

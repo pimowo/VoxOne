@@ -120,12 +120,12 @@ AuthResult AuthService::setup(const std::string& code, const std::string& passwo
     case SetupCheck::Ok:
       break;
     case SetupCheck::Wrong:
-      limiter_.failure(address, now);
+      limiter_.failure(address, after(now));
       event("setup_code_wrong", "attempts=" + std::to_string(setupCode_.attempts()));
       r.status = AuthStatus::SetupCodeInvalid;
       return r;
     case SetupCheck::Locked:
-      limiter_.failure(address, now);
+      limiter_.failure(address, after(now));
       event("setup_code_locked");
       r.status = AuthStatus::SetupUnavailable;
       return r;
@@ -145,9 +145,9 @@ AuthResult AuthService::setup(const std::string& code, const std::string& passwo
     return r;
   }
   setupCode_.consume();
-  limiter_.success(address, now);
+  limiter_.success(address, after(now));
   event("setup_ok");
-  return open(now, "login_ok");
+  return open(now, "login_ok");  // request time: callers view the session with it
 }
 
 AuthResult AuthService::login(const std::string& password, uint32_t address, uint32_t now) {
@@ -163,13 +163,13 @@ AuthResult AuthService::login(const std::string& password, uint32_t address, uin
     return r;
   }
   if (!account_.verify(password)) {
-    limiter_.failure(address, now);
+    limiter_.failure(address, after(now));
     event("login_fail", "failures=" + std::to_string(limiter_.failures(address)));
     r.status = AuthStatus::InvalidCredentials;
     return r;
   }
-  limiter_.success(address, now);
-  return open(now, "login_ok");
+  limiter_.success(address, after(now));
+  return open(now, "login_ok");  // request time: callers view the session with it
 }
 
 AuthStatus AuthService::authorize(const std::string& sessionId, const std::string& csrf, bool stateChanging,
@@ -226,12 +226,12 @@ AuthResult AuthService::changePassword(const std::string& sessionId, const std::
     return r;
   }
   if (!account_.verify(current)) {
-    limiter_.failure(address, now);
+    limiter_.failure(address, after(now));
     event("password_change_fail", "failures=" + std::to_string(limiter_.failures(address)));
     r.status = AuthStatus::InvalidCredentials;
     return r;
   }
-  limiter_.success(address, now);
+  limiter_.success(address, after(now));
   r.password = checkPassword(next);
   if (r.password != PasswordCheck::Ok) {
     r.status = AuthStatus::WeakPassword;

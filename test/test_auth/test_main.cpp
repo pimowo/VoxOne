@@ -539,6 +539,32 @@ void test_service_login_rate_limit_and_csrf() {
   TEST_ASSERT_FALSE(contains(h.allLog(), csrf));
 }
 
+void test_service_lock_counts_from_after_the_kdf() {
+  Harness h;
+  uint32_t clock = 0;
+  h.cfg.clock = [&clock] { return clock; };
+  h.reset();
+  AuthService& a = *h.svc;
+  a.issueSetupCode(0);
+  TEST_ASSERT_TRUE(a.setup(a.setupCodeDisplay(0), kPw, 1, 0).status == AuthStatus::Ok);
+  uint32_t start = 1000;
+  for (int i = 0; i < 6; ++i) {
+    clock = start + 4000;  // each request starts when the previous answer left; its KDF takes 4 s
+    a.login(kPw2, 9, start);
+    start = clock;
+  }
+  const AuthResult r = a.login(kPw, 9, start);
+  TEST_ASSERT_TRUE(r.status == AuthStatus::RateLimited);
+  TEST_ASSERT_EQUAL_UINT32(30000, r.retryAfterMs);  // full lock from the moment of the answer
+
+  // The router looks the new session up with the time it took before the KDF; it must be live.
+  clock = start + 4000;
+  const AuthResult ok = a.login(kPw, 5, start);
+  TEST_ASSERT_TRUE(ok.status == AuthStatus::Ok);
+  TEST_ASSERT_TRUE(a.view(ok.sessionId, start).authenticated);
+  TEST_ASSERT_TRUE(a.authorize(ok.sessionId, "", false, start) == AuthStatus::Ok);
+}
+
 void test_service_logout_password_change_and_reset() {
   Harness h;
   AuthService& a = *h.svc;
@@ -618,6 +644,7 @@ int main() {
   RUN_TEST(test_service_setup_flow);
   RUN_TEST(test_service_setup_code_expires_and_locks);
   RUN_TEST(test_service_login_rate_limit_and_csrf);
+  RUN_TEST(test_service_lock_counts_from_after_the_kdf);
   RUN_TEST(test_service_logout_password_change_and_reset);
   RUN_TEST(test_service_corrupt_account);
   return UNITY_END();

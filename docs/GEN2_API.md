@@ -143,7 +143,8 @@ przyczyny), `429 rate_limited` + `Retry-After`, `409 already_configured`,
   `/voxone/admin.cred` (64 B): `VXAD`, wersja 1, algorytm 1 = PBKDF2-HMAC-SHA256, liczba iteracji,
   sól 16 B (CSPRNG `esp_fill_random`, osobna dla każdego konta), klucz 32 B, CRC-32. Zapis atomowy
   (plik tymczasowy, odczyt kontrolny, rename). Hasło nie trafia do plików, logów ani odpowiedzi.
-- Iteracje: `kAuthIterations` w `firmware/app/main.cpp`, dobrane pomiarem na L0 (linia startowa
+- Iteracje: `kAuthIterations` = 8000 w `firmware/app/main.cpp`, dobrane pomiarem na L0 (mbedTLS
+  z akceleratorem SHA: ok. 59 µs na iterację, czyli ok. 0,48 s na weryfikację; linia startowa
   `AUTH kdf=pbkdf2-sha256 … est_verify_ms=`; każde wywołanie loguje `AUTH kdf iterations= ms=`).
   KDF działa w zadaniu `http` (rdzeń 1, priorytet 1), nie w `loop()` ani w zadaniach audio.
   Rekord przechowuje swoje iteracje, więc zmiana stałej dotyczy nowych haseł.

@@ -58,9 +58,11 @@ constexpr const char* kConfigDir = "/voxone";
 constexpr const char* kPanelId = "st7796s_480x320";
 constexpr const char* kAudioOutId = "pcm5102a";
 constexpr int kConsoleBytesPerLoop = 256;
-// PBKDF2-HMAC-SHA256 iterations for new credentials: verification of the order of a few hundred
-// ms on the S3 (measured on L0, see the AUTH kdf boot line). Stored per credential.
-constexpr uint32_t kAuthIterations = 60000;
+// PBKDF2-HMAC-SHA256 iterations for new credentials. Measured on L0 (00f0021): mbedTLS with the
+// S3 SHA peripheral needs ~59 us per iteration (1000 = 59.4 ms), so 8000 gives ~0.48 s per
+// verification: "a few hundred ms" without stalling the HTTP task for seconds. Stored per
+// credential; see the AUTH kdf boot line (probe_1000_us, est_verify_ms).
+constexpr uint32_t kAuthIterations = 8000;
 constexpr uint32_t kHttpStack = 8192;
 constexpr uint32_t kNoticeCheckMs = 1000;
 constexpr const char* kResetCommand = "VXRESET1 factory";
@@ -437,6 +439,7 @@ void setup() {
   if (kdfOk) {
     voxone::auth::AuthConfig acfg;
     acfg.iterations = kAuthIterations;
+    acfg.clock = [] { return static_cast<uint32_t>(millis()); };
     static voxone::auth::AuthService auth(gMount.ok() ? &gFs : nullptr, kConfigDir, timedKdf,
                                           voxone::auth::esp::randomFill, acfg, authEvent);
     gAuth = &auth;
