@@ -26,6 +26,11 @@ void onEvent(void*, esp_event_base_t base, int32_t id, void* data) {
   }
 }
 
+void wipe(void* p, size_t n) {
+  volatile uint8_t* v = static_cast<volatile uint8_t*>(p);
+  while (n--) *v++ = 0;
+}
+
 }  // namespace
 
 const char* wifiStateId(WifiState s) {
@@ -42,14 +47,15 @@ const char* wifiStateId(WifiState s) {
   return "unknown";
 }
 
-bool startWifi(const char* ssid, const char* psk) {
+bool startWifi(const uint8_t* ssid, size_t ssidLen, const uint8_t* password, size_t passwordLen) {
   wifi_config_t sta = {};
-  if (std::strlen(ssid) >= sizeof(sta.sta.ssid) || std::strlen(psk) >= sizeof(sta.sta.password)) {
+  // ssid: 32 bytes without terminator allowed; password: 64 = raw hex PSK, no terminator needed.
+  if (ssidLen == 0 || ssidLen > sizeof(sta.sta.ssid) || passwordLen > sizeof(sta.sta.password)) {
     gState = WifiState::Failed;
     return false;
   }
-  std::memcpy(sta.sta.ssid, ssid, std::strlen(ssid));
-  std::memcpy(sta.sta.password, psk, std::strlen(psk));
+  std::memcpy(sta.sta.ssid, ssid, ssidLen);
+  std::memcpy(sta.sta.password, password, passwordLen);
 
   wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
   cfg.nvs_enable = 0;  // never touch the (GEN1) Wi-Fi settings in NVS
@@ -61,6 +67,7 @@ bool startWifi(const char* ssid, const char* psk) {
                   esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, onEvent, nullptr) == ESP_OK &&
                   esp_wifi_set_mode(WIFI_MODE_STA) == ESP_OK &&
                   esp_wifi_set_config(WIFI_IF_STA, &sta) == ESP_OK && esp_wifi_start() == ESP_OK;
+  wipe(&sta, sizeof(sta));  // the driver keeps its own RAM copy
   gState = ok ? WifiState::Connecting : WifiState::Failed;
   return ok;
 }

@@ -22,13 +22,13 @@ opisują GEN1 (wyjątek: `GEN2_API.md`). `reference/` jest tylko do odczytu.
 | `firmware/config/` | katalog możliwości, logika dostępności, model i plik konfiguracji, magazyn ustawień |
 | `firmware/storage/` | partycja danych LittleFS i dostęp do plików |
 | `firmware/api/` | router API v2 (tylko odczyt), JSON, zasoby WWW |
-| `firmware/net/` | Wi-Fi STA stanowiska (bez NVS) i adapter serwera HTTP |
+| `firmware/net/` | Wi-Fi STA stanowiska (bez NVS), provisioning z konsoli USB do RAM (tylko `voxone-bench`), adapter serwera HTTP |
 | `firmware/app/` | `setup()/loop()`, wersja, rejestr mechanizmów, wzór testowy |
 | `web/` | strona „Sprzęt” (HTML/CSS/JS, bez frameworków), osadzana przy buildzie |
 | `third_party/` | upstream ESP32-audioI2S 4.0.1 bez zmian + seria P0–P9 ([rejestr](third_party/UPSTREAM-AUDIO.md)) |
 | `partitions/` | tablica partycji 16 MB (OTA app0/app1, NVS, coredump, dane) |
 | `test/` | testy GEN2 i ich [manifest](test/README.md) |
-| `scripts/` | `gen2_tests.py` (brama testów), `embed_web.py`, `build_id.py`, `bench_wifi_flags.py`, `audio_patchset.py`, narzędzia stanowiska HIL |
+| `scripts/` | `gen2_tests.py` (brama testów), `embed_web.py`, `build_id.py`, `bench_secret.py` (sekret Wi-Fi stanowiska → linia konsoli), `audio_patchset.py`, narzędzia stanowiska HIL |
 
 ## Target
 

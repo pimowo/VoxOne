@@ -2,6 +2,8 @@
 // disabled, so neither credentials nor GEN1 Wi-Fi settings are read from or written to NVS.
 #pragma once
 
+#include <cstddef>
+#include <cstdint>
 #include <string>
 
 namespace voxone::net {
@@ -10,8 +12,10 @@ enum class WifiState { Off, Connecting, Connected, Failed };
 
 const char* wifiStateId(WifiState s);
 
-// Starts connecting in the background; false if the driver could not be started.
-bool startWifi(const char* ssid, const char* psk);
+// Starts connecting in the background with credentials kept only in driver RAM
+// (WIFI_STORAGE_RAM); false if they do not fit or the driver could not be started. The caller's
+// buffers are not retained; the local copy is wiped. Call once per boot.
+bool startWifi(const uint8_t* ssid, size_t ssidLen, const uint8_t* password, size_t passwordLen);
 WifiState wifiState();
 std::string wifiIp();  // empty when not connected
 

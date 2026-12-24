@@ -1,6 +1,7 @@
 // VoxOne GEN2 boot image (M2b): platform facts, board check, data partition, hardware config and
 // capability catalog, ST7796S orientation test pattern, read-only HTTP API v2 + "Sprzęt" page.
-// No audio, input, menu or write path over the network.
+// No audio, input, menu or write path over the network. Wi-Fi only on voxone-bench, from
+// credentials given on the USB console into RAM for one boot (net/bench_provisioning.h).
 //
 // PIO_UNIT_TESTING: on-target test images (test/device/*) provide their own setup()/loop().
 #ifndef PIO_UNIT_TESTING
@@ -19,17 +20,12 @@
 #include "board/board_check.h"
 #include "config/settings_store.h"
 #include "drivers/st7796s.h"
+#include "net/bench_provisioning.h"
 #include "net/http_server.h"
 #include "net/wifi_sta.h"
 #include "platform/system_report.h"
 #include "storage/data_partition.h"
 #include "storage/littlefs_file_system.h"
-
-// Lab-only build input (scripts/bench_wifi_flags.py); never stored in the repository.
-#ifndef VOXONE_BENCH_WIFI_SSID
-#define VOXONE_BENCH_WIFI_SSID ""
-#define VOXONE_BENCH_WIFI_PSK ""
-#endif
 
 namespace {
 
@@ -38,6 +34,7 @@ constexpr uint32_t kFramePeriodMs = 100;
 constexpr uint32_t kStatusPeriodMs = 10000;
 constexpr const char* kConfigDir = "/voxone";
 constexpr const char* kPanelId = "st7796s_480x320";
+constexpr int kConsoleBytesPerLoop = 256;
 
 const voxone::BoardDescriptor& gBoard = voxone::board();
 const voxone::config::BuildContext gCtx{voxone::config::catalog(), voxone::builtMechanisms(),
@@ -54,6 +51,15 @@ bool gHttpUp = false;
 uint32_t gFrame = 0;
 uint32_t gNextFrameMs = 0;
 uint32_t gNextStatusMs = 0;
+
+#if VOXONE_BENCH_PROVISIONING
+// Lab-only: credentials go from the console line straight into the Wi-Fi driver (RAM only).
+voxone::net::bench::Console gConsole(
+    [](const voxone::net::bench::Credentials& c) {
+      return voxone::net::startWifi(c.ssid, c.ssidLen, c.password, c.passwordLen);
+    },
+    [](const char* reply) { Serial.println(reply); });
+#endif
 
 voxone::api::SystemInfo systemInfo() {
   voxone::api::SystemInfo i;
@@ -140,12 +146,11 @@ void setup() {
 
   static voxone::api::Sources api{gCtx, settings, gBoard.name, gServices, systemInfo, voxone::api::findWebAsset};
   gApi = &api;
-  if (VOXONE_BENCH_WIFI_SSID[0] != '\0') {
-    const bool started = voxone::net::startWifi(VOXONE_BENCH_WIFI_SSID, VOXONE_BENCH_WIFI_PSK);
-    Serial.printf("NET wifi=%s\n", started ? "starting" : "failed");
-  } else {
-    Serial.println("NET wifi=off reason=no-credentials-in-build");
-  }
+#if VOXONE_BENCH_PROVISIONING
+  Serial.println("NET wifi=off reason=awaiting-console-provisioning");
+#else
+  Serial.println("NET wifi=off reason=no-provisioning");
+#endif
 
   // loopTask is watched by the task watchdog (5 s, panic) on top of the CPU0 idle task.
   enableLoopWDT();
@@ -165,6 +170,11 @@ void loop() {
     gPattern.drawFrame(gFrame++);
     gNextFrameMs += kFramePeriodMs;
   }
+#if VOXONE_BENCH_PROVISIONING
+  for (int n = 0; n < kConsoleBytesPerLoop && Serial.available() > 0; ++n) {
+    gConsole.feed(static_cast<uint8_t>(Serial.read()));
+  }
+#endif
   if (!gHttpUp && voxone::net::wifiState() == voxone::net::WifiState::Connected) {
     voxone::net::startHttp(*gApi);
     gHttpUp = true;

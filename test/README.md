@@ -17,9 +17,12 @@ Runner:
 - pomija test wyłącznie z jawnym `skip` i powodem w manifeście albo przy braku narzędzia (Node,
   Chromium); każde pominięcie pojawia się w podsumowaniu jako `SKIP` z przyczyną.
 
-Testy z bramą `hil` (`test/device/*`) działają na L0. Buduje się je poleceniem
+Testy z bramą `hil` działają na L0. Testy `test/device/*` buduje się poleceniem
 `pio test -e voxone-bench --without-uploading --without-testing`, wgrywa przez mostek HIL, a
-wynik odczytuje z konsoli USB (`DEVTEST result=…`).
+wynik odczytuje z konsoli USB (`DEVTEST result=…`). `test/hil/test_l0_http.py` sprawdza API v2
+i stronę na prawdziwym L0 po Wi-Fi (`VOXONE_L0_URL`; L0 z `voxone-bench` dostaje poświadczenia
+przez konsolę USB do RAM, patrz [GEN2_API.md](../docs/GEN2_API.md)); Chromium uruchamia się
+wtedy przez `test/web/test_page_chromium.py` z `VOXONE_API_BASE` ustawionym na adres L0.
 
 Testy GEN1 (125) i bramka G1–G7 pozostają na tagu `gen1-r11c-hw07`. Manifest przyjmie je
 później jako kolejne wpisy z własnym `area`.

@@ -98,3 +98,27 @@ Kody odmowy zmiany: `unknown_id`, `wrong_category`, `planned`, `unavailable`,
 
 Każda inna metoda daje `405` z nagłówkiem `Allow: GET` i kodem `method_not_allowed`. Nieznana
 ścieżka daje `404` z kodem `not_found`. Błąd ma postać `{"error":{"code":…,"message":…}}`.
+
+## Wi-Fi na stanowisku (tylko `voxone-bench`)
+
+Obraz nie zawiera poświadczeń. Build `voxone-bench` ma flagę `VOXONE_BENCH_PROVISIONING=1`
+i tylko wtedy kompiluje `firmware/net/bench_provisioning` (bez flagi obiekt jest pusty —
+`test/py/test_bench_provisioning_gate.py`). Po `READY` (`NET wifi=off
+reason=awaiting-console-provisioning`) konsola USB przyjmuje jedną linię:
+
+```
+VXWIFI1 <SSID w hex> <hasło w hex>\n
+```
+
+Hex usuwa niejednoznaczność spacji i znaków specjalnych; SSID 1–32 bajty (UTF-8 dozwolone),
+hasło puste (sieć otwarta), 8–63 znaki ASCII drukowalne albo 64 cyfry hex (PSK). Urządzenie
+nie robi echa i odpowiada wyłącznie `PROV result=ok wifi=starting` albo `PROV result=error
+code=<kod>`. Poświadczenia trafiają tylko do RAM sterownika (`WIFI_STORAGE_RAM`,
+`nvs_enable=0`), bufory konsoli są zerowane po każdej linii, jedna próba na uruchomienie; po
+restarcie Wi-Fi jest wyłączone. Po połączeniu: `NET http=listening ip=… port=80`.
+
+Stroną hosta jest `scripts/bench_secret.py`: czyta `/data/voxone/secrets/bench_wifi.env`
+(właściciel, katalog 0700, plik 0600; linie `VOXONE_BENCH_WIFI_SSID=` i
+`VOXONE_BENCH_WIFI_PASSWORD=`, wartość dosłownie, bez powłoki) i buduje linię w buforze, który
+proces testowy zeruje po wysłaniu. Test HIL API/WWW: `test/hil/test_l0_http.py`
+(`VOXONE_L0_URL`).
