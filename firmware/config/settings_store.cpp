@@ -128,4 +128,15 @@ bool SettingsStore::save(const Selection& s) {
   return ok;
 }
 
+bool SettingsStore::factoryReset() {
+  if (fs_ == nullptr) return false;
+  const bool ok = fs_->remove(tempPath()) && fs_->remove(rejectedPath()) && fs_->remove(configPath());
+  if (ok) {
+    stored_ = Selection{};
+    if (status_ == LoadStatus::Rejected || status_ == LoadStatus::ReadFailed) status_ = LoadStatus::Ok;
+    decodeError_ = DecodeError::None;
+  }
+  return ok;
+}
+
 }  // namespace voxone::config

@@ -31,7 +31,7 @@ def v1_file(payload: bytes) -> bytes:
 
 class Server:
     def __init__(self, data: Path):
-        self.proc = subprocess.Popen([SERVER, str(data)], stdout=subprocess.PIPE, text=True)
+        self.proc = subprocess.Popen([SERVER, str(data)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
         line = self.proc.stdout.readline()
         m = re.match(r"LISTENING (\d+) load=(\w+)", line)
         if not m:
@@ -56,8 +56,10 @@ class Server:
         return json.loads(body.decode("utf-8"))
 
     def close(self):
-        self.proc.terminate()
-        self.proc.wait(timeout=10)
+        if self.proc.poll() is None:
+            self.proc.terminate()
+            self.proc.wait(timeout=10)
+        self.proc.stdout.close()
 
 
 class ApiHttpTest(unittest.TestCase):
@@ -84,7 +86,8 @@ class ApiHttpTest(unittest.TestCase):
         self.assertEqual(cfg["stored"], AUTO)  # v2: null = auto, follow the default
         self.assertEqual(cfg["default"], cfg["effective"])
         self.assertFalse(cfg["restartRequired"])
-        self.assertIs(cfg["writable"], False)
+        self.assertIs(cfg["writable"], True)  # M2c: audio_out, by the logged-in administrator only
+        self.assertEqual(cfg["writableKeys"], ["audio_out"])
         self.assertEqual(cfg["format"], {"magic": "VXHW", "version": 2})
         written = (self.data / CONFIG).read_bytes()
         self.assertEqual(written[:4], b"VXHW")
@@ -186,17 +189,23 @@ class ApiHttpTest(unittest.TestCase):
             self.assertEqual(status, 405)
         self.assertEqual(s.request("/api/v2/audio/play")[0], 404)
 
-    def test_no_write_path(self):
+    def test_read_routes_reject_other_methods(self):
         s = self.start()
         before = s.request("/api/v2/config")[2]
         for method in ("POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"):
-            for path in ("/api/v2/config", "/api/v2/catalog", "/api/v2/config/display", "/api/v2/audio", "/"):
+            for path in ("/api/v2/config", "/api/v2/catalog", "/api/v2/audio", "/api/v2/auth/session", "/"):
                 status, headers, body = s.request(path, method=method, body=b'{"display":"ssd1322_256x64"}'
                                                   if method in ("POST", "PUT", "PATCH") else None)
                 self.assertEqual(status, 405, f"{method} {path}")
                 self.assertEqual(headers["Allow"], "GET")
                 if method != "HEAD":
                     self.assertEqual(json.loads(body)["error"]["code"], "method_not_allowed")
+            for path in ("/api/v2/config/display", "/api/v2/wifi", "/api/v2/ota", "/api/v2/audio/play"):
+                self.assertEqual(s.request(path, method=method)[0], 404, f"{method} {path}")
+        for method in ("GET", "POST", "DELETE", "HEAD", "OPTIONS"):
+            status, headers, _ = s.request("/api/v2/config/hardware", method=method)
+            self.assertEqual(status, 405, f"{method} config/hardware")
+            self.assertEqual(headers["Allow"], "PUT, PATCH")
         self.assertEqual(s.request("/api/v2/config")[2], before)
 
     def test_errors_have_stable_codes(self):
@@ -209,7 +218,8 @@ class ApiHttpTest(unittest.TestCase):
     def test_web_assets_are_served_byte_identical(self):
         s = self.start()
         files = {"/": ("index.html", "text/html"), "/app.mjs": ("app.mjs", "text/javascript"),
-                 "/view.mjs": ("view.mjs", "text/javascript"), "/app.css": ("app.css", "text/css")}
+                 "/view.mjs": ("view.mjs", "text/javascript"), "/auth.mjs": ("auth.mjs", "text/javascript"),
+                 "/app.css": ("app.css", "text/css")}
         for route, (name, ctype) in files.items():
             status, headers, body = s.request(route)
             self.assertEqual(status, 200, route)

@@ -24,5 +24,15 @@ i stronę na prawdziwym L0 po Wi-Fi (`VOXONE_L0_URL`; L0 z `voxone-bench` dostaj
 przez konsolę USB do RAM, patrz [GEN2_API.md](../docs/GEN2_API.md)); Chromium uruchamia się
 wtedy przez `test/web/test_page_chromium.py` z `VOXONE_API_BASE` ustawionym na adres L0.
 
+M2c (konto administratora): `test_auth` (KDF wobec wektorów RFC 7914 i Python `hashlib`,
+format poświadczenia, konto przy awariach zapisu, sesje, limiter, kod setup, `AuthService` z
+fałszywym zegarem), `test_http` (parser nagłówka, czytnik JSON, kolejność decyzji routera),
+`http/test_auth_http.py` (wszystkie kody, ciała odrzucane bez czytania, wolni klienci, cookie,
+restart), `js/auth.test.mjs` i `web/auth_flow_chromium.test.mjs` (pełny przepływ w Chromium przez
+DevTools; Runner uruchamia testy Chromium `.mjs` przez `node --test`). Serwer hosta zapisuje kod
+setup w `<data>/display_setup_code` (zastępstwo wyświetlacza; ścieżka w `VOXONE_DATA_DIR`).
+Na L0 procedurę auth wykonuje `test/hil/l0_auth_flow.py`, importowany przez orkiestrator HIL,
+który trzyma hasła i kod setup wyłącznie w pamięci.
+
 Testy GEN1 (125) i bramka G1–G7 pozostają na tagu `gen1-r11c-hw07`. Manifest przyjmie je
 później jako kolejne wpisy z własnym `area`.

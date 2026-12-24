@@ -16,6 +16,9 @@ class TestPattern {
   void drawStatic(const char* buildId);
   // Updates the frame counter and moves the marker one step.
   void drawFrame(uint32_t frame);
+  // One notice line between the frame counter and the marker track (M2c: the one-time setup
+  // code); "" clears it.
+  void drawNotice(const char* text);
 
  private:
   gfx::Panel& panel_;

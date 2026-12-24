@@ -96,4 +96,12 @@ void TestPattern::drawFrame(uint32_t frame) {
   markerX_ = x;
 }
 
+void TestPattern::drawNotice(const char* text) {
+  const gfx::Size sz = panel_.size();
+  const int h = gfx::textHeight(kInfoScale);
+  const int y = trackY(sz) - h - 6;
+  panel_.fillRect(kBar + 4, y, sz.width - 2 * (kBar + 4), h, kBackground);
+  if (text[0] != '\0') centeredText(panel_, y, text, kInfoScale, kYellow);
+}
+
 }  // namespace voxone

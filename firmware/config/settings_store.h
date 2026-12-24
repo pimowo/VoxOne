@@ -43,6 +43,9 @@ class SettingsStore {
 
   SetResult select(Slot slot, const char* id);
   SetResult setOption(const char* id, bool on);
+  // Physical factory reset (M2c): removes the config file, its temp and rejected copies; stored
+  // preferences return to auto. effective() is unchanged until the restart that should follow.
+  bool factoryReset();
 
   std::string configPath() const { return dir_ + "/hardware.cfg"; }
   std::string tempPath() const { return dir_ + "/hardware.cfg.tmp"; }

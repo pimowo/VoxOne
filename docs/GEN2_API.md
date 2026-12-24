@@ -101,18 +101,94 @@ nie są w katalogu, WWW ani menu — opisuje je [ROADMAP.md](ROADMAP.md#gen2--po
 Kody odmowy zmiany: `unknown_id`, `wrong_category`, `planned`, `unavailable`,
 `storage_unavailable`, `storage_failed`; brak zmiany to `unchanged`.
 
-## API v2 (tylko odczyt)
+## API v2
 
-| Metoda i ścieżka | Treść |
-|---|---|
-| `GET /api/v2/catalog` | kategorie, pozycje ze stanem dostępności i powodem, `capabilities` |
-| `GET /api/v2/config` | `format`, `load`, `stored`, `effective`, `default`, `issues`, `restartRequired`, `services`, `writable:false` |
-| `GET /api/v2/system` | produkt, firmware, build, płyta, chip, pamięć, magazyn, stan sieci (bez sekretów) |
-| `GET /api/v2/audio` | stan usługi audio: `state`, `error`, `cause`, `errorClass`, `httpStatus`, `retries`, `maxRetries`, `retryInMs`, `session`, `attempts`, `recoveries`, `volume`, `source` (bool), `hls`, `codec`, `bitrate`, `sampleRate`, `channels`, `bitsPerSample`, `pcmFrames`, `libraryReconnects`, `vu{left,right}`, `station`, `title`; bez URL; tylko gdy usługa audio wystartowała |
-| `GET /`, `/app.mjs`, `/view.mjs`, `/app.css` | strona „Sprzęt” (pliki z `web/`, osadzane przy buildzie) |
+Odczyt jest publiczny w sieci lokalnej (jak w M2b). Od M2c jedynymi zapisami są endpointy
+administratora i `PUT`/`PATCH /api/v2/config/hardware`; brak OTA, sterowania radiem i zapisu
+innych kluczy przez sieć.
 
-Każda inna metoda daje `405` z nagłówkiem `Allow: GET` i kodem `method_not_allowed`. Nieznana
-ścieżka daje `404` z kodem `not_found`. Błąd ma postać `{"error":{"code":…,"message":…}}`.
+| Metoda i ścieżka | Dostęp | Treść |
+|---|---|---|
+| `GET /api/v2/catalog` | publiczny | kategorie, pozycje ze stanem dostępności i powodem, `capabilities` |
+| `GET /api/v2/config` | publiczny | `format`, `load`, `stored`, `effective`, `default`, `issues`, `restartRequired`, `services`, `writable` (czy obraz ma API zapisu), `writableKeys` (`["audio_out"]`); nigdy poświadczenia |
+| `GET /api/v2/system` | publiczny | produkt, firmware, build, płyta, chip, pamięć, magazyn, stan sieci (bez sekretów) |
+| `GET /api/v2/audio` | publiczny | stan usługi audio (jak w M3b-1); bez URL; tylko gdy usługa audio wystartowała |
+| `GET /api/v2/auth/session` | publiczny | `account` (`setup_required`/`ready`/`corrupt`/`storage_unavailable`), `authenticated`, `csrfToken` (tylko zalogowany, inaczej `null`), `idleLeftS`, `ageLeftS`, `idleTimeoutS`, `maxAgeS`, `setup{available,validS,channel}`, `passwordPolicy{minChars,maxBytes}`; nigdy id sesji |
+| `POST /api/v2/auth/setup` | kod z wyświetlacza | `{"setupCode","password"}` → konto + sesja (jak login) |
+| `POST /api/v2/auth/login` | — | `{"password"}` → `Set-Cookie` + dokument sesji z `csrfToken` |
+| `POST /api/v2/auth/logout` | sesja + CSRF | unieważnia bieżącą sesję, czyści cookie |
+| `POST /api/v2/auth/password` | sesja + CSRF | `{"currentPassword","newPassword"}` → unieważnia wszystkie sesje, czyści cookie |
+| `PUT`/`PATCH /api/v2/config/hardware` | sesja + CSRF | `{"audio_out":"pcm5102a"|"audio_none"}` (identyfikator z katalogu, tylko dostępny); odpowiedź `result` (`changed`/`unchanged`), `changed`, `restartRequired`, `config` (pełny dokument `GET /api/v2/config`); zapis atomowy z CRC tylko przy zmianie; urządzenie nie restartuje się samo |
+| `GET /`, `/app.mjs`, `/view.mjs`, `/auth.mjs`, `/app.css` | publiczny | strona „Sprzęt” z panelem administratora (pliki z `web/`) |
+
+Błąd ma postać `{"error":{"code":…,"message":…[,"reason":…]}}`. Kolejność decyzji (z samego
+nagłówka, zanim ciało zostanie odczytane): nieznana ścieżka `404 not_found` (każda metoda) →
+metoda `405 method_not_allowed` z `Allow` → dla zapisów nagłówek `Origin` różny od
+`http://<Host>` albo `Sec-Fetch-Site` inny niż `same-origin`/`none` `403 origin_mismatch` →
+brak konta `503 setup_required` (`account_corrupt`, `storage_unavailable`) → brak/wygasła sesja
+`401 unauthenticated` → brak/zły `X-CSRF-Token` `403 csrf_invalid` → `Content-Type` inny niż
+`application/json` `415 unsupported_media_type` → `Content-Length` ponad limit
+`413 payload_too_large`. Po odczycie ciała: niepoprawny JSON `400 invalid_json` (dozwolony tylko
+płaski obiekt z wartościami string/null/bool, bez duplikatów, poprawny UTF-8), złe/nadmiarowe
+pola `400 invalid_request`, wartość spoza katalogu/niedostępna `400 invalid_value`
+(`reason`: `unknown_id`, `wrong_category`, `planned`, `unavailable`), błąd zapisu
+`500 storage_failed` (plik bez zmian). Auth: `401 invalid_credentials` (jednakowo dla każdej
+przyczyny), `429 rate_limited` + `Retry-After`, `409 already_configured`,
+`401 setup_code_invalid`, `403 setup_unavailable`, `400 weak_password` (`reason`: `too_short`,
+`too_long`, `invalid_utf8`, `control_char`). GET nigdy nie zmienia stanu.
+
+### Konto administratora (M2c)
+
+- Jedno lokalne konto, bez rejestracji publicznej i bez domyślnego hasła. Plik
+  `/voxone/admin.cred` (64 B): `VXAD`, wersja 1, algorytm 1 = PBKDF2-HMAC-SHA256, liczba iteracji,
+  sól 16 B (CSPRNG `esp_fill_random`, osobna dla każdego konta), klucz 32 B, CRC-32. Zapis atomowy
+  (plik tymczasowy, odczyt kontrolny, rename). Hasło nie trafia do plików, logów ani odpowiedzi.
+- Iteracje: `kAuthIterations` w `firmware/app/main.cpp`, dobrane pomiarem na L0 (linia startowa
+  `AUTH kdf=pbkdf2-sha256 … est_verify_ms=`; każde wywołanie loguje `AUTH kdf iterations= ms=`).
+  KDF działa w zadaniu `http` (rdzeń 1, priorytet 1), nie w `loop()` ani w zadaniach audio.
+  Rekord przechowuje swoje iteracje, więc zmiana stałej dotyczy nowych haseł.
+- Hasło: co najmniej 10 znaków (punktów kodowych), najwyżej 128 bajtów UTF-8, bez znaków
+  sterujących, bez reguł składu.
+- Pierwsze utworzenie wyłącznie z fizycznym dostępem: po pierwszym połączeniu Wi-Fi (RNG
+  zasilany szumem RF) urządzenie bez konta generuje jednorazowy kod (10 znaków Crockford base32,
+  ok. 50 bitów, `XXXXX-XXXXX`; wielkość liter, `-` i spacje bez znaczenia, O→0, I/L→1). Kod jest
+  pokazywany na TFT (`SETUP XXXXX-XXXXX`) i raz na konsoli USB (`AUTH setup_code=… valid_s=900`),
+  ważny 15 min, tylko raz, 5 błędnych prób blokuje go do restartu. Nowy kod daje restart
+  urządzenia. Bez kodu nie ma żadnej ścieżki utworzenia konta przez sieć. Do czasu utworzenia
+  konta wszystkie zapisy dają `503 setup_required`.
+- Reset: wyłącznie fizyczny — linia `VXRESET1 factory` na natywnej konsoli USB (w każdym
+  obrazie) usuwa `/voxone/admin.cred` i `/voxone/hardware.cfg` (+ `.tmp`, `.rejected`), sesje,
+  i restartuje urządzenie (`RESET result=ok …`). NVS (w tym GEN1) nie jest dotykany. Uszkodzony
+  plik konta (`account_corrupt`) blokuje logowanie i setup do resetu. Brak furtki serwisowej w HTTP.
+
+### Sesje, CSRF, limity
+
+- Id sesji 256 bitów z CSPRNG, tylko w cookie
+  `vx_session=…; HttpOnly; SameSite=Strict; Path=/; Max-Age=28800`. Bez `Secure`: urządzenie
+  serwuje zwykłe HTTP w LAN (HTTPS poza zakresem M2c), więc cookie i hasło idą w sieci lokalnej
+  jawnym tekstem — ograniczenie udokumentowane, do rozwiązania osobnym zadaniem.
+- Sesje tylko w RAM (restart je unieważnia): bezczynność 15 min, czas absolutny 8 h, najwyżej 4;
+  przy braku miejsca usuwana jest najdawniej używana. Logout usuwa bieżącą, zmiana hasła i
+  reset — wszystkie. Id nie pojawia się w JSON ani w logach (logi: `session=<numer porządkowy>`).
+- Token CSRF 256 bitów na sesję, tylko w pamięci strony (z `GET /api/v2/auth/session`), w
+  nagłówku `X-CSRF-Token`, porównanie w czasie stałym. Strona: bez `localStorage`, bez parametrów
+  w URL, tylko `textContent`.
+- Limiter logowania (także kod setup i bieżące hasło przy zmianie): na adres IP 5 prób bez
+  opóźnienia, potem blokada 30 s podwajana do 15 min; sukces zeruje licznik; 8 śledzonych adresów
+  (nowe adresy nie wypychają aktywnych blokad). Globalnie 20 błędów/60 s daje 30 s przerwy dla
+  wszystkich — chwilowe, bez trwałej blokady właściciela. Zablokowana próba nie uruchamia KDF.
+- Serwer HTTP (`firmware/net/http_server`, gniazda BSD, wspólny dla urządzenia i hosta):
+  nagłówek ≤ 2048 B, ≤ 24 pola, cel ≤ 512 B, tylko `HTTP/1.0`/`1.1`, bez `Transfer-Encoding`
+  (`501`), wymagany `Host`; ciało logowania ≤ 1 KiB, konfiguracji ≤ 4 KiB, odczyty bez ciała.
+  Zbyt duże i nieautoryzowane ciała są odrzucane po nagłówku, bez czytania. Najwyżej 4
+  połączenia, 5 s na nagłówek i ciało (`408`), 10 s na wysłanie odpowiedzi, zawsze
+  `Connection: close`. Serwer nie loguje żądań (koniec z `E … _parseArguments()` Arduino
+  `WebServer`, który usunięto). Nagłówki: `Cache-Control: no-store` (API), `nosniff`,
+  `Content-Security-Policy` (API: `default-src 'none'`), `Referrer-Policy: no-referrer`, brak CORS.
+- Logi `AUTH event=…` zawierają tylko zdarzenia (`login_ok session=N`, `login_fail failures=N`,
+  `login_rate_limited`, `csrf_reject`, `logout`, `password_changed`, `setup_ok`,
+  `factory_reset`), nigdy haseł, kodów ani tokenów; `CONFIG write key=audio_out value=…
+  result=… restart_required=…` (wartość spoza katalogu jako `?`). `HTTPSTAT` co 10 s.
 
 ## Wi-Fi na stanowisku (tylko `voxone-bench`)
 
@@ -130,7 +206,7 @@ hasło puste (sieć otwarta), 8–63 znaki ASCII drukowalne albo 64 cyfry hex (P
 nie robi echa i odpowiada wyłącznie `PROV result=ok wifi=starting` albo `PROV result=error
 code=<kod>`. Poświadczenia trafiają tylko do RAM sterownika (`WIFI_STORAGE_RAM`,
 `nvs_enable=0`), bufory konsoli są zerowane po każdej linii, jedna próba na uruchomienie; po
-restarcie Wi-Fi jest wyłączone. Po połączeniu: `NET http=listening ip=… port=80`.
+restarcie Wi-Fi jest wyłączone. Po połączeniu: `NET http=listening ip=… port=80 task_stack=…`.
 
 Stroną hosta jest `scripts/bench_secret.py`: czyta `/data/voxone/secrets/bench_wifi.env`
 (właściciel, katalog 0700, plik 0600; linie `VOXONE_BENCH_WIFI_SSID=` i

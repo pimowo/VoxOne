@@ -69,8 +69,17 @@ class PageTest(unittest.TestCase):
         unavailable = self.find(lambda t, a: t == "li" and a.get("class") == "unavailable")
         self.assertEqual(len(unavailable), sum(not i["available"] for i in self.catalog["items"]))
 
-    def test_read_only_no_controls(self):
-        self.assertEqual(self.find(lambda t, a: t in ("input", "select", "button", "form", "textarea")), [])
+    def test_only_the_local_setup_form_without_an_account(self):
+        # No account yet: the only controls are the setup form, which needs the code from the device
+        # display. No settings controls before login.
+        admin = self.find(lambda t, a: a.get("id") == "admin")
+        self.assertEqual(admin[0].get("data-mode"), "setup")
+        forms = [a.get("id") for a in self.find(lambda t, a: t == "form")]
+        self.assertEqual(forms, ["setup-form"])
+        inputs = [(a.get("id"), a.get("type")) for a in self.find(lambda t, a: t == "input")]
+        self.assertEqual(inputs, [("setup-code", "text"), ("setup-password", "password"),
+                                  ("setup-password2", "password")])
+        self.assertEqual(self.find(lambda t, a: t in ("select", "textarea")), [])
 
     def test_no_console_errors(self):
         bad = [l for l in self.stderr.splitlines()

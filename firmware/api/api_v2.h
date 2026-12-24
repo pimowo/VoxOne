@@ -1,5 +1,8 @@
-// Read-only HTTP API v2 and static WWW routing, independent of the HTTP server implementation.
-// There is deliberately no write endpoint: every non-GET request is answered with 405.
+// HTTP API v2 and static WWW routing, independent of the socket server (net/http_server).
+// M2c: reads are public as before; the only writes are the local administrator's auth endpoints
+// and PUT/PATCH /api/v2/config/hardware (audio_out), each behind a session, a CSRF token and an
+// Origin check. Route, method, auth, Content-Type and size are decided from the head alone
+// (Router::accept), so a rejected request body is never read. See docs/GEN2_API.md.
 #pragma once
 
 #include <cstddef>
@@ -10,8 +13,11 @@
 #include <vector>
 
 #include "audio/audio_engine.h"
+#include "auth/auth_service.h"
 #include "config/capabilities.h"
 #include "config/settings_store.h"
+#include "net/http_message.h"
+#include "net/http_server.h"
 
 namespace voxone::api {
 
@@ -43,30 +49,44 @@ struct Asset {
 
 struct Sources {
   const config::BuildContext& ctx;
-  const config::SettingsStore& settings;
+  config::SettingsStore& settings;
   const char* boardName;
   const ServiceStates& services;
   std::function<SystemInfo()> system;
   std::function<bool(const std::string& path, Asset& out)> asset;  // "/", "/app.mjs", ...
   // Audio service state for /api/v2/audio (read-only); empty = no audio service in this image.
   std::function<audio::Snapshot()> audio;
+  // Local administrator; nullptr = no write API at all (every write answers 503).
+  auth::AuthService* auth = nullptr;
+  std::function<uint32_t()> nowMs;  // monotonic milliseconds (sessions, limiter)
+  // Non-secret write events for the console log ("CONFIG write ..."); may be empty.
+  std::function<void(const std::string& line)> event;
 };
 
-struct Response {
-  int status = 200;
-  std::string contentType;
-  std::string body;                // generated content, or
-  const uint8_t* data = nullptr;   // static content (asset)
-  size_t size = 0;
-  std::vector<std::pair<std::string, std::string>> headers;
+using Response = net::HttpResponse;
+
+constexpr size_t kAuthBodyMax = 1024;    // setup, login, logout, password
+constexpr size_t kConfigBodyMax = 4096;  // config/hardware
+constexpr const char* kSessionCookie = "vx_session";
+
+class Router final : public net::HttpHandler {
+ public:
+  explicit Router(const Sources& src) : src_(src) {}
+  bool accept(const net::HttpRequest& head, Response& err, size_t& maxBody) override;
+  Response handle(net::HttpRequest& request) override;
+  Response error(int status) override;
+
+ private:
+  const Sources& src_;
 };
 
-// path: request path without query string.
+// Convenience for tests: a body-less request without cookies (reads, 404/405 checks).
 Response handle(const Sources& src, const std::string& method, const std::string& path);
 
 // Individual documents (also used to dump the API in test evidence).
 std::string catalogJson(const Sources& src);
 std::string configJson(const Sources& src);
+std::string sessionJson(const Sources& src, const auth::SessionView& v);
 std::string systemJson(const Sources& src);
 std::string audioJson(const audio::Snapshot& s);  // never contains the source URL
 

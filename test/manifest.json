@@ -14,23 +14,31 @@
     {"path": "test/test_json/test_main.cpp", "kind": "unity", "gate": "host", "area": "api"},
     {"path": "test/test_provisioning/test_main.cpp", "kind": "unity", "gate": "host", "area": "net"},
     {"path": "test/test_audio/test_main.cpp", "kind": "unity", "gate": "host", "area": "audio"},
+    {"path": "test/test_auth/test_main.cpp", "kind": "unity", "gate": "host", "area": "auth"},
+    {"path": "test/test_http/test_main.cpp", "kind": "unity", "gate": "host", "area": "net"},
     {"path": "test/py/test_audio_patchset.py", "kind": "python", "gate": "host", "area": "third_party"},
     {"path": "test/py/test_gen2_tests.py", "kind": "python", "gate": "host", "area": "gate"},
     {"path": "test/py/test_bench_secret.py", "kind": "python", "gate": "host", "area": "net"},
     {"path": "test/py/test_bench_provisioning_gate.py", "kind": "python", "gate": "host", "area": "net"},
     {"path": "test/py/test_bench_audio_gate.py", "kind": "python", "gate": "host", "area": "audio"},
     {"path": "test/http/test_api_http.py", "kind": "http", "gate": "host", "area": "api"},
+    {"path": "test/http/test_auth_http.py", "kind": "http", "gate": "host", "area": "auth"},
     {"path": "test/js/view.test.mjs", "kind": "node", "gate": "host", "area": "web"},
+    {"path": "test/js/auth.test.mjs", "kind": "node", "gate": "host", "area": "auth"},
     {"path": "test/web/test_page_chromium.py", "kind": "chromium", "gate": "host", "area": "web"},
+    {"path": "test/web/auth_flow_chromium.test.mjs", "kind": "chromium", "gate": "host", "area": "auth"},
     {"path": "test/device/test_storage/test_main.cpp", "kind": "device", "gate": "hil", "area": "storage",
      "skip": "on-target (L0): built with pio test -e voxone-bench, flashed through the HIL bridge; not part of the host run"},
     {"path": "test/hil/test_l0_http.py", "kind": "device", "gate": "hil", "area": "net",
-     "skip": "HIL (L0 on Wi-Fi): VOXONE_L0_URL against voxone-bench provisioned over the USB console; run by the G2-NET-HIL procedure, not part of the host run"}
+     "skip": "HIL (L0 on Wi-Fi): VOXONE_L0_URL against voxone-bench provisioned over the USB console; run by the G2-NET-HIL procedure, not part of the host run"},
+    {"path": "test/hil/l0_auth_flow.py", "kind": "device", "gate": "hil", "area": "auth",
+     "skip": "HIL procedure (L0 on Wi-Fi, M2c auth): imported by the HIL orchestrator, which holds the passwords and the setup code in memory; not part of the host run"}
   ],
   "support": [
     "test/README.md",
     "test/manifest.json",
     "test/support/memory_fs.h",
+    "test/support/pbkdf2_ref.h",
     "test/support/posix_fs.h",
     "test/support/host_api_server.cpp"
   ]

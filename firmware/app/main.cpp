@@ -4,11 +4,18 @@
 // no input, menu or write path over the network. Wi-Fi only on voxone-bench, from credentials
 // given on the USB console into RAM for one boot (net/bench_provisioning.h); bench audio
 // control on the same console (audio/bench_audio_commands.h).
+// M2c: local administrator (auth/): one-time setup code on the TFT and the USB console, sessions
+// in RAM, PUT /api/v2/config/hardware (audio_out). HTTP runs in its own task (net/http_server) so
+// the KDF never blocks loop() or audio; one mutex serialises request handling with the physical
+// factory reset ("VXRESET1 factory" on the native USB console, every build).
 //
 // PIO_UNIT_TESTING: on-target test images (test/device/*) provide their own setup()/loop().
 #ifndef PIO_UNIT_TESTING
 
 #include <Arduino.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
+#include <freertos/task.h>
 #include <esp_heap_caps.h>
 #include <LittleFS.h>
 #include <esp_psram.h>
@@ -23,6 +30,8 @@
 #include "app/mechanisms.h"
 #include "audio/audio_service.h"
 #include "audio/bench_audio_commands.h"
+#include "auth/auth_service.h"
+#include "auth/crypto_esp.h"
 #include "app/test_pattern.h"
 #include "app/version.h"
 #include "board/board.h"
@@ -49,6 +58,12 @@ constexpr const char* kConfigDir = "/voxone";
 constexpr const char* kPanelId = "st7796s_480x320";
 constexpr const char* kAudioOutId = "pcm5102a";
 constexpr int kConsoleBytesPerLoop = 256;
+// PBKDF2-HMAC-SHA256 iterations for new credentials: verification of the order of a few hundred
+// ms on the S3 (measured on L0, see the AUTH kdf boot line). Stored per credential.
+constexpr uint32_t kAuthIterations = 60000;
+constexpr uint32_t kHttpStack = 8192;
+constexpr uint32_t kNoticeCheckMs = 1000;
+constexpr const char* kResetCommand = "VXRESET1 factory";
 
 const voxone::BoardDescriptor& gBoard = voxone::board();
 const voxone::config::BuildContext gCtx{voxone::config::catalog(), voxone::builtMechanisms(),
@@ -60,8 +75,14 @@ voxone::storage::MountResult gMount{};
 voxone::config::SettingsStore* gSettings = nullptr;
 voxone::api::ServiceStates gServices{"absent", "absent", "absent", "absent"};
 voxone::api::Sources* gApi = nullptr;
+voxone::auth::AuthService* gAuth = nullptr;
+SemaphoreHandle_t gApiMutex = nullptr;  // request handling vs. factory reset and the TFT notice
+TaskHandle_t gHttpTask = nullptr;
+voxone::net::HttpServer* gHttp = nullptr;
 bool gPanelUp = false;
 bool gHttpUp = false;
+std::string gNotice;  // setup code line currently on the TFT
+uint32_t gNextNoticeMs = 0;
 uint32_t gFrame = 0;
 uint32_t gNextFrameMs = 0;
 uint32_t gNextStatusMs = 0;
@@ -80,6 +101,148 @@ void printLine(const char* line) {
   }
   Serial.write(reinterpret_cast<const uint8_t*>(buf), static_cast<size_t>(n));
 }
+
+// Holds gApiMutex for one scope. loop() uses tryLock so a running KDF (~hundreds of ms in the
+// HTTP task) never stalls the frame, console or watchdog.
+class ApiLock {
+ public:
+  explicit ApiLock(TickType_t wait = portMAX_DELAY) : held_(xSemaphoreTake(gApiMutex, wait) == pdTRUE) {}
+  ~ApiLock() {
+    if (held_) xSemaphoreGive(gApiMutex);
+  }
+  bool held() const { return held_; }
+
+ private:
+  bool held_;
+};
+
+class LockedRouter final : public voxone::net::HttpHandler {
+ public:
+  explicit LockedRouter(const voxone::api::Sources& src) : router_(src) {}
+  bool accept(const voxone::net::HttpRequest& head, voxone::api::Response& err, size_t& maxBody) override {
+    ApiLock lock;
+    return router_.accept(head, err, maxBody);
+  }
+  voxone::api::Response handle(voxone::net::HttpRequest& request) override {
+    ApiLock lock;
+    return router_.handle(request);
+  }
+  voxone::api::Response error(int status) override { return router_.error(status); }
+
+ private:
+  voxone::api::Router router_;
+};
+
+void httpTask(void*) {
+  static LockedRouter handler(*gApi);
+  static voxone::net::HttpServer server(handler, [] { return static_cast<uint32_t>(millis()); });
+  if (!server.begin(80, false)) {
+    printLine("NET http=failed reason=listen");
+    vTaskDelete(nullptr);
+    return;
+  }
+  gHttp = &server;
+  for (;;) server.poll(50);
+}
+
+void authEvent(const char* event, const std::string& detail) {
+  char line[160];
+  std::snprintf(line, sizeof(line), "AUTH event=%s%s%s", event, detail.empty() ? "" : " ", detail.c_str());
+  printLine(line);
+}
+
+bool timedKdf(const uint8_t* pw, size_t pwLen, const uint8_t* salt, size_t saltLen, uint32_t iterations, uint8_t* out,
+              size_t outLen) {
+  const uint32_t t0 = millis();
+  const bool ok = voxone::auth::esp::pbkdf2Sha256(pw, pwLen, salt, saltLen, iterations, out, outLen);
+  char line[96];
+  std::snprintf(line, sizeof(line), "AUTH kdf iterations=%lu ms=%lu ok=%d", static_cast<unsigned long>(iterations),
+                static_cast<unsigned long>(millis() - t0), ok ? 1 : 0);
+  printLine(line);
+  return ok;
+}
+
+// The one-time setup code: issued once the RF subsystem feeds the RNG (first Wi-Fi connect),
+// shown on the TFT while valid and announced once on the USB console. Never in HTTP or logs.
+void issueSetupCode(uint32_t now) {
+  if (gAuth == nullptr) return;
+  std::string code;
+  uint32_t validS = 0;
+  {
+    ApiLock lock;
+    if (!gAuth->issueSetupCode(now)) return;
+    code = gAuth->setupCodeDisplay(now);
+    validS = gAuth->setupCodeValidLeftMs(now) / 1000;
+  }
+  char line[64];
+  std::snprintf(line, sizeof(line), "AUTH setup_code=%s valid_s=%lu", code.c_str(), static_cast<unsigned long>(validS));
+  printLine(line);
+  voxone::auth::secureWipe(line, sizeof(line));
+  voxone::auth::secureWipe(code);
+  gNextNoticeMs = now;
+}
+
+void updateNotice(uint32_t now) {
+  if (gAuth == nullptr || !gPanelUp || static_cast<int32_t>(now - gNextNoticeMs) < 0) return;
+  gNextNoticeMs = now + kNoticeCheckMs;
+  std::string code;
+  {
+    ApiLock lock(pdMS_TO_TICKS(20));
+    if (!lock.held()) return;
+    code = gAuth->setupCodeDisplay(now);
+  }
+  const std::string notice = code.empty() ? std::string() : "SETUP " + code;
+  if (notice != gNotice) {
+    gPattern.drawNotice(notice.c_str());
+    voxone::auth::secureWipe(gNotice);
+    gNotice = notice;
+  }
+  voxone::auth::secureWipe(code);
+}
+
+// Physical factory reset (native USB console): removes the GEN2 account and hardware config
+// from LittleFS (never NVS), drops all sessions and restarts. Present in every build.
+bool factoryResetCommand(const char* line, size_t len) {
+  while (len > 0 && (line[len - 1] == '\r' || line[len - 1] == ' ')) --len;
+  if (len != std::strlen(kResetCommand) || std::memcmp(line, kResetCommand, len) != 0) return false;
+  bool account = false, config = false;
+  {
+    ApiLock lock(pdMS_TO_TICKS(3000));
+    if (!lock.held()) {
+      printLine("RESET result=error code=busy");
+      return true;
+    }
+    config = gSettings != nullptr && gSettings->factoryReset();
+    account = gAuth != nullptr && gAuth->factoryReset(millis(), false);
+  }
+  char out[96];
+  std::snprintf(out, sizeof(out), "RESET result=%s account=%s config=%s restarting=1", account && config ? "ok" : "error",
+                account ? "removed" : "failed", config ? "removed" : "failed");
+  printLine(out);
+  Serial.flush();
+  delay(200);
+  ESP.restart();
+  return true;
+}
+
+#if !VOXONE_BENCH_PROVISIONING
+// Builds without the bench console still read the reset line (and nothing else) from USB.
+char gResetLine[24];
+size_t gResetLen = 0;
+bool gResetOverflow = false;
+
+void feedResetLine(uint8_t b) {
+  if (b == '\n') {
+    if (!gResetOverflow) factoryResetCommand(gResetLine, gResetLen);
+    gResetLen = 0;
+    gResetOverflow = false;
+  } else if (gResetLen < sizeof(gResetLine)) {
+    gResetLine[gResetLen++] = static_cast<char>(b);
+  } else {
+    gResetOverflow = true;
+  }
+}
+#endif
 
 #if VOXONE_BENCH_AUDIO_CONTROL
 // Lab-only audio control (VXAUDIO1 ...). Replies never contain the URL, only its origin.
@@ -146,6 +309,7 @@ bool benchNetCommand(const char* line, size_t len) {
 }
 
 bool benchOtherCommand(const char* line, size_t len) {
+  if (factoryResetCommand(line, len)) return true;
 #if VOXONE_BENCH_AUDIO_CONTROL
   if (benchAudioCommand(line, len)) return true;
 #endif
@@ -259,9 +423,44 @@ void setup() {
     Serial.printf("AUDIO service=off audio_out=%s\n", audioOut.empty() ? "-" : audioOut.c_str());
   }
   gServices[static_cast<size_t>(voxone::config::Slot::AudioOut)] = audioUp ? "ready" : "absent";
-  static voxone::api::Sources api{gCtx, settings, gBoard.name, gServices, systemInfo, voxone::api::findWebAsset,
+  // Local administrator (M2c). The KDF must match the host reference, else no write API at all.
+  gApiMutex = xSemaphoreCreateMutex();
+  const bool kdfOk = voxone::auth::esp::selfTest();
+  uint32_t probeUs = 0;
+  if (kdfOk) {
+    uint8_t probe[32];
+    const uint32_t t0 = micros();
+    voxone::auth::esp::pbkdf2Sha256(reinterpret_cast<const uint8_t*>("probe"), 5,
+                                    reinterpret_cast<const uint8_t*>("probe-salt"), 10, 1000, probe, sizeof(probe));
+    probeUs = micros() - t0;
+  }
+  if (kdfOk) {
+    voxone::auth::AuthConfig acfg;
+    acfg.iterations = kAuthIterations;
+    static voxone::auth::AuthService auth(gMount.ok() ? &gFs : nullptr, kConfigDir, timedKdf,
+                                          voxone::auth::esp::randomFill, acfg, authEvent);
+    gAuth = &auth;
+    auth.begin();
+  }
+  Serial.printf("AUTH kdf=pbkdf2-sha256 selftest=%s iterations=%lu probe_1000_us=%lu est_verify_ms=%lu account=%s "
+                "sessions_max=%u idle_s=%lu max_age_s=%lu\n",
+                kdfOk ? "ok" : "fail", static_cast<unsigned long>(kAuthIterations), static_cast<unsigned long>(probeUs),
+                static_cast<unsigned long>(static_cast<uint64_t>(probeUs) * kAuthIterations / 1000 / 1000),
+                gAuth ? voxone::auth::accountStateId(gAuth->account()) : "disabled",
+                static_cast<unsigned>(voxone::auth::SessionConfig{}.capacity),
+                static_cast<unsigned long>(voxone::auth::SessionConfig{}.idleMs / 1000),
+                static_cast<unsigned long>(voxone::auth::SessionConfig{}.maxAgeMs / 1000));
+  static voxone::api::Sources api{gCtx,
+                                  settings,
+                                  gBoard.name,
+                                  gServices,
+                                  systemInfo,
+                                  voxone::api::findWebAsset,
                                   audioUp ? std::function<voxone::audio::Snapshot()>(voxone::audio::snapshot)
-                                          : std::function<voxone::audio::Snapshot()>()};
+                                          : std::function<voxone::audio::Snapshot()>(),
+                                  gAuth,
+                                  [] { return static_cast<uint32_t>(millis()); },
+                                  [](const std::string& line) { printLine(line.c_str()); }};
   gApi = &api;
 #if VOXONE_BENCH_PROVISIONING
   Serial.println("NET wifi=off reason=awaiting-console-provisioning");
@@ -287,11 +486,13 @@ void loop() {
     gPattern.drawFrame(gFrame++);
     gNextFrameMs += kFramePeriodMs;
   }
-#if VOXONE_BENCH_PROVISIONING
   for (int n = 0; n < kConsoleBytesPerLoop && Serial.available() > 0; ++n) {
+#if VOXONE_BENCH_PROVISIONING
     gConsole.feed(static_cast<uint8_t>(Serial.read()));
-  }
+#else
+    feedResetLine(static_cast<uint8_t>(Serial.read()));
 #endif
+  }
   static voxone::net::WifiState lastWifi = voxone::net::WifiState::Off;
   const voxone::net::WifiState wifi = voxone::net::wifiState();
   if (wifi != lastWifi) {  // transitions with a time stamp (reconnect timing in HIL logs)
@@ -299,13 +500,22 @@ void loop() {
     lastWifi = wifi;
   }
   if (!gHttpUp && wifi == voxone::net::WifiState::Connected) {
-    voxone::net::startHttp(*gApi);
-    gHttpUp = true;
-    Serial.printf("NET http=listening ip=%s port=80\n", voxone::net::wifiIp().c_str());
+    issueSetupCode(now);  // RF is up: esp_fill_random is backed by true entropy now
+    gHttpUp = xTaskCreatePinnedToCore(httpTask, "http", kHttpStack, nullptr, 1, &gHttpTask, 1) == pdPASS;
+    Serial.printf("NET http=%s ip=%s port=80 task_stack=%lu\n", gHttpUp ? "listening" : "failed",
+                  voxone::net::wifiIp().c_str(), static_cast<unsigned long>(kHttpStack));
   }
-  if (gHttpUp) voxone::net::pollHttp();
+  updateNotice(now);
   if (static_cast<int32_t>(now - gNextStatusMs) >= 0) {
     voxone::reportStatus(gFrame);
+    if (gHttp != nullptr) {
+      const voxone::net::ServerStats& st = gHttp->stats();
+      Serial.printf("HTTPSTAT accepted=%lu served=%lu rejected=%lu timeouts=%lu malformed=%lu stack_free=%lu\n",
+                    static_cast<unsigned long>(st.accepted), static_cast<unsigned long>(st.served),
+                    static_cast<unsigned long>(st.rejected), static_cast<unsigned long>(st.timeouts),
+                    static_cast<unsigned long>(st.malformed),
+                    static_cast<unsigned long>(uxTaskGetStackHighWaterMark(gHttpTask)));
+    }
     if (voxone::audio::started()) {
       const voxone::audio::Snapshot a = voxone::audio::snapshot();
       Serial.printf("AUDIOSTAT state=%s error=%s cause=%s class=%s retries=%u/%u session=%lu attempts=%lu "

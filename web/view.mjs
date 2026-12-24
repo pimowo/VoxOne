@@ -53,7 +53,10 @@ export function validateConfig(c) {
   for (const k of ['stored', 'effective', 'default']) {
     if (!validSelection(c[k])) errors.push(`konfiguracja: ${k}`);
   }
-  if (!isBool(c.restartRequired) || c.writable !== false) errors.push('konfiguracja: flagi');
+  if (!isBool(c.restartRequired) || !isBool(c.writable)) errors.push('konfiguracja: flagi');
+  if (!Array.isArray(c.writableKeys) || !c.writableKeys.every((k) => k === 'audio_out')) {
+    errors.push('konfiguracja: writableKeys');
+  }
   if (!Array.isArray(c.issues)) errors.push('konfiguracja: issues');
   return errors;
 }

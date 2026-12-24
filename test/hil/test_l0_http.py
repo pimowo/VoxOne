@@ -1,5 +1,6 @@
-"""HIL test: API v2 (incl. read-only /api/v2/audio, M3a) and the "Sprzęt" page served by voxone-bench
-on the real L0 (G2-NET-HIL).
+"""HIL test: API v2 reads (incl. /api/v2/audio, M3a), method/route rejection and the "Sprzęt" page
+served by voxone-bench on the real L0 (G2-NET-HIL, M2c). Makes no state change: the auth flow is
+test/hil/l0_auth_flow.py.
 
 Needs VOXONE_L0_URL (http://<L0 address>, no credentials in it). L0 must be running voxone-bench
 connected to Wi-Fi (credentials given on the USB console into RAM, see docs/HIL_LAB.md and
@@ -90,10 +91,11 @@ class L0HttpTest(unittest.TestCase):
         if os.environ.get("VOXONE_EXPECT_CATALOG"):
             self.assertEqual(catalog, json.loads(Path(os.environ["VOXONE_EXPECT_CATALOG"]).read_text("utf-8")))
 
-    def test_03_config_is_read_only_and_valid(self):
+    def test_03_config_is_valid(self):
         config = self.get_json("/api/v2/config")[0]
-        self.assertFalse(config["writable"])
-        self.assertIn(config["load"]["status"], ("ok", "migrated"))  # first boot after M3a: v1 -> v2
+        self.assertIs(config["writable"], True)  # M2c: audio_out for the logged-in administrator
+        self.assertEqual(config["writableKeys"], ["audio_out"])
+        self.assertIn(config["load"]["status"], ("ok", "migrated", "created"))
         self.assertEqual(config["format"]["version"], 2)
         self.assertEqual(config["effective"]["audio_out"], "pcm5102a")
         self.assertEqual(config["services"]["audio_out"], "ready")
@@ -105,7 +107,7 @@ class L0HttpTest(unittest.TestCase):
         before = request("/api/v2/config")[2]
         lines = []
         for method in ("POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"):
-            for path in (*ENDPOINTS, "/api/v2/config/display", "/"):
+            for path in (*ENDPOINTS, "/api/v2/auth/session", "/"):
                 status, headers, body, dt = request(path, method=method,
                                                     body=WRITE_BODY if method in ("POST", "PUT", "PATCH") else None)
                 lines.append(f"{method} {path} -> {status} Allow={headers.get('Allow')} {dt * 1000:.0f} ms")
@@ -113,11 +115,22 @@ class L0HttpTest(unittest.TestCase):
                 self.assertEqual(headers.get("Allow"), "GET", f"{method} {path}")
                 if method != "HEAD":
                     self.assertEqual(json.loads(body)["error"]["code"], "method_not_allowed")
+        for method in ("GET", "POST", "DELETE"):
+            status, headers, _, _ = request("/api/v2/config/hardware", method=method)
+            lines.append(f"{method} /api/v2/config/hardware -> {status} Allow={headers.get('Allow')}")
+            self.assertEqual((status, headers.get("Allow")), (405, "PUT, PATCH"))
+        for method in ("PUT", "PATCH"):  # anonymous write: refused before the body is read
+            status, _, body, _ = request("/api/v2/config/hardware", method=method, body=WRITE_BODY)
+            lines.append(f"{method} /api/v2/config/hardware (anonymous) -> {status}")
+            self.assertIn(status, (401, 415, 503))
+            self.assertIn(json.loads(body)["error"]["code"], ("unauthenticated", "setup_required",
+                                                              "unsupported_media_type"))
         save("methods_405.txt", "\n".join(lines) + "\n")
         self.assertEqual(request("/api/v2/config")[2], before)
 
     def test_05_unknown_paths_404(self):
-        for path in ("/api/v2/nope", "/api/v1/catalog", "/api/v2/config/display", "/api/v2/wifi", "/nope.html"):
+        for path in ("/api/v2/nope", "/api/v1/catalog", "/api/v2/config/display", "/api/v2/wifi", "/api/v2/ota",
+                     "/nope.html"):
             status, headers, body, _ = request(path)
             self.assertEqual(status, 404, path)
             self.assertEqual(headers["Cache-Control"], "no-store")
@@ -125,7 +138,8 @@ class L0HttpTest(unittest.TestCase):
 
     def test_06_page_and_assets(self):
         files = {"/": ("index.html", "text/html"), "/app.mjs": ("app.mjs", "text/javascript"),
-                 "/view.mjs": ("view.mjs", "text/javascript"), "/app.css": ("app.css", "text/css")}
+                 "/view.mjs": ("view.mjs", "text/javascript"), "/auth.mjs": ("auth.mjs", "text/javascript"),
+                 "/app.css": ("app.css", "text/css")}
         lines = []
         for route, (name, ctype) in files.items():
             status, headers, body, dt = request(route)

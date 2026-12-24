@@ -1,90 +1,86 @@
-// Host HTTP server around the firmware API v2 router and the generated web assets, for HTTP,
-// JS and Chromium tests. Usage: host_api_server <data_dir>   (prints "LISTENING <port>")
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <unistd.h>
-
+// Host HTTP server for HTTP, JS and Chromium tests: the firmware socket server (net/http_server),
+// router (api/api_v2) and auth service (auth/) with the generated web assets, on 127.0.0.1.
+// Usage: host_api_server <data_dir> [--iterations N] [--idle-ms N] [--max-age-ms N]
+//                                   [--sessions N] [--setup-valid-ms N] [--request-timeout-ms N]
+// Prints "LISTENING <port> load=<status> account=<state>" on stdout. The host stand-in for the
+// device display: the one-time setup code is written to <data_dir>/display_setup_code (outside
+// the emulated LittleFS tree) and never printed. Auth events go to stderr (no secrets).
+#include <chrono>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <random>
 #include <string>
 
 #include "api/api_v2.h"
 #include "api/web_assets.h"
 #include "app/mechanisms.h"
+#include "auth/auth_service.h"
 #include "board/board.h"
 #include "config/settings_store.h"
+#include "net/http_server.h"
+#include "support/pbkdf2_ref.h"
 #include "support/posix_fs.h"
 
 namespace {
 
-const char* reason(int status) {
-  switch (status) {
-    case 200:
-      return "OK";
-    case 404:
-      return "Not Found";
-    case 405:
-      return "Method Not Allowed";
-    default:
-      return "Error";
-  }
+uint32_t nowMs() {
+  using namespace std::chrono;
+  static const steady_clock::time_point t0 = steady_clock::now();
+  return static_cast<uint32_t>(duration_cast<milliseconds>(steady_clock::now() - t0).count());
 }
 
-// Reads one HTTP/1.x request head (and discards a Content-Length body).
-bool readRequest(int fd, std::string& method, std::string& path) {
-  std::string head;
-  char buf[1024];
-  while (head.find("\r\n\r\n") == std::string::npos) {
-    const ssize_t n = ::recv(fd, buf, sizeof(buf), 0);
-    if (n <= 0 || head.size() > 16384) return false;
-    head.append(buf, static_cast<size_t>(n));
-  }
-  const size_t sp1 = head.find(' ');
-  const size_t sp2 = head.find(' ', sp1 + 1);
-  if (sp1 == std::string::npos || sp2 == std::string::npos) return false;
-  method = head.substr(0, sp1);
-  path = head.substr(sp1 + 1, sp2 - sp1 - 1);
-  const size_t q = path.find('?');
-  if (q != std::string::npos) path.resize(q);
-  const size_t cl = head.find("Content-Length: ");
-  if (cl != std::string::npos) {
-    size_t left = std::strtoul(head.c_str() + cl + 16, nullptr, 10);
-    size_t have = head.size() - (head.find("\r\n\r\n") + 4);
-    while (have < left) {
-      const ssize_t n = ::recv(fd, buf, sizeof(buf), 0);
-      if (n <= 0) break;
-      have += static_cast<size_t>(n);
-    }
-  }
-  return true;
+void randomFill(uint8_t* p, size_t n) {
+  static std::random_device rd;  // host only; the device uses esp_fill_random
+  for (size_t i = 0; i < n; ++i) p[i] = static_cast<uint8_t>(rd());
 }
 
-void sendAll(int fd, const char* data, size_t len) {
-  while (len > 0) {
-    const ssize_t n = ::send(fd, data, len, MSG_NOSIGNAL);
-    if (n <= 0) return;
-    data += n;
-    len -= static_cast<size_t>(n);
+uint32_t argValue(int argc, char** argv, const char* name, uint32_t def) {
+  for (int i = 2; i + 1 < argc; ++i) {
+    if (std::strcmp(argv[i], name) == 0) return static_cast<uint32_t>(std::strtoul(argv[i + 1], nullptr, 10));
   }
+  return def;
 }
+
+volatile std::sig_atomic_t gStop = 0;
 
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc != 2) {
-    std::fprintf(stderr, "usage: %s <data_dir>\n", argv[0]);
+  if (argc < 2) {
+    std::fprintf(stderr, "usage: %s <data_dir> [options]\n", argv[0]);
     return 2;
   }
+  const std::string dataDir = argv[1];
   const voxone::BoardDescriptor& board = voxone::board();
   const voxone::config::BuildContext ctx{voxone::config::catalog(), voxone::builtMechanisms(),
                                          {board.fitted, board.fittedCount}};
-  voxone::test::PosixFs fs(argv[1]);
+  voxone::test::PosixFs fs(dataDir);
   voxone::config::SettingsStore settings(ctx, &fs, "/voxone");
   settings.load();
+
+  voxone::auth::AuthConfig acfg;
+  acfg.iterations = argValue(argc, argv, "--iterations", voxone::auth::kMinIterations);
+  acfg.sessions.idleMs = argValue(argc, argv, "--idle-ms", acfg.sessions.idleMs);
+  acfg.sessions.maxAgeMs = argValue(argc, argv, "--max-age-ms", acfg.sessions.maxAgeMs);
+  acfg.sessions.capacity = argValue(argc, argv, "--sessions", static_cast<uint32_t>(acfg.sessions.capacity));
+  acfg.setup.validMs = argValue(argc, argv, "--setup-valid-ms", acfg.setup.validMs);
+  voxone::auth::AuthService auth(
+      &fs, "/voxone", voxone::test::pbkdf2Sha256, randomFill, acfg, [](const char* e, const std::string& d) {
+        std::fprintf(stderr, "AUTH event=%s%s%s\n", e, d.empty() ? "" : " ", d.c_str());
+      });
+  auth.begin();
+  if (auth.issueSetupCode(nowMs())) {
+    std::ofstream(dataDir + "/display_setup_code") << auth.setupCodeDisplay(nowMs()) << "\n";
+  }
+
   const voxone::api::ServiceStates services{"absent", "absent", "absent", "absent"};
-  const voxone::api::Sources src{ctx, settings, board.name, services,
+  const voxone::api::Sources src{ctx,
+                                 settings,
+                                 board.name,
+                                 services,
                                  [] {
                                    voxone::api::SystemInfo i;
                                    i.firmware = "gen2-dev";
@@ -100,41 +96,27 @@ int main(int argc, char** argv) {
                                    voxone::audio::Snapshot s;
                                    s.volume = 30;
                                    return s;
-                                 }};
+                                 },
+                                 &auth,
+                                 nowMs,
+                                 [](const std::string& line) { std::fprintf(stderr, "%s\n", line.c_str()); }};
 
-  const int ls = ::socket(AF_INET, SOCK_STREAM, 0);
-  const int one = 1;
-  ::setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
-  sockaddr_in addr{};
-  addr.sin_family = AF_INET;
-  addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-  addr.sin_port = 0;
-  socklen_t alen = sizeof(addr);
-  if (::bind(ls, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0 || ::listen(ls, 16) != 0 ||
-      ::getsockname(ls, reinterpret_cast<sockaddr*>(&addr), &alen) != 0) {
+  voxone::api::Router router(src);
+  voxone::net::ServerLimits limits;
+  limits.requestTimeoutMs = argValue(argc, argv, "--request-timeout-ms", limits.requestTimeoutMs);
+  voxone::net::HttpServer server(router, nowMs, limits);
+  if (!server.begin(0, true)) {
     std::perror("listen");
     return 1;
   }
-  std::printf("LISTENING %u load=%s\n", ntohs(addr.sin_port), voxone::config::loadStatusId(settings.loadStatus()));
+  std::printf("LISTENING %u load=%s account=%s\n", server.port(),
+              voxone::config::loadStatusId(settings.loadStatus()), voxone::auth::accountStateId(auth.account()));
   std::fflush(stdout);
-  std::signal(SIGTERM, [](int) { std::_Exit(0); });
-
-  while (true) {
-    const int fd = ::accept(ls, nullptr, nullptr);
-    if (fd < 0) continue;
-    std::string method, path;
-    if (readRequest(fd, method, path)) {
-      const voxone::api::Response r = voxone::api::handle(src, method, path);
-      const size_t size = r.data != nullptr ? r.size : r.body.size();
-      std::string head = "HTTP/1.1 " + std::to_string(r.status) + " " + reason(r.status) + "\r\n";
-      head += "Content-Type: " + r.contentType + "\r\nContent-Length: " + std::to_string(size) + "\r\n";
-      for (const auto& h : r.headers) head += h.first + ": " + h.second + "\r\n";
-      head += "Connection: close\r\n\r\n";
-      sendAll(fd, head.data(), head.size());
-      if (method != "HEAD") {
-        sendAll(fd, r.data != nullptr ? reinterpret_cast<const char*>(r.data) : r.body.data(), size);
-      }
-    }
-    ::close(fd);
-  }
+  std::signal(SIGTERM, [](int) { gStop = 1; });
+  std::signal(SIGPIPE, SIG_IGN);
+  while (!gStop) server.poll(50);
+  const voxone::net::ServerStats& st = server.stats();
+  std::fprintf(stderr, "HTTP stats accepted=%u served=%u rejected=%u timeouts=%u malformed=%u\n", st.accepted,
+               st.served, st.rejected, st.timeouts, st.malformed);
+  return 0;
 }

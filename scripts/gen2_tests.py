@@ -32,7 +32,10 @@ HOST_SOURCES = [
     "firmware/config/catalog.cpp", "firmware/config/capabilities.cpp", "firmware/config/selection.cpp",
     "firmware/config/config_file.cpp", "firmware/config/crc32.cpp", "firmware/config/settings_store.cpp",
     "firmware/api/api_v2.cpp", "firmware/api/json_writer.cpp", "firmware/app/mechanisms.cpp",
-    "firmware/audio/audio_engine.cpp",
+    "firmware/audio/audio_engine.cpp", "firmware/api/json_reader.cpp",
+    "firmware/auth/account.cpp", "firmware/auth/auth_service.cpp", "firmware/auth/credential.cpp",
+    "firmware/auth/crypto.cpp", "firmware/auth/rate_limit.cpp", "firmware/auth/sessions.cpp",
+    "firmware/auth/setup_code.cpp", "firmware/net/http_parser.cpp", "firmware/net/http_server.cpp",
     "firmware/board/voxone_bench.cpp", "test/support/host_api_server.cpp",
 ]
 ABI_FLAGS = {"native": [], "native-uchar": ["-funsigned-char"]}
@@ -154,7 +157,9 @@ def server_test(t: dict, abi: str, exe: Path, base_env: dict, logs: Path) -> Res
         else:
             proc, url = start_server(exe, Path(data), logs / f"server_{tag}_{abi}.log")
             env["VOXONE_API_BASE"] = url
-            cmd = ["node", "--test", path] if kind == "node" else [sys.executable, "-I", path]
+            env["VOXONE_DATA_DIR"] = data  # the host stand-in for the device display (setup code)
+            node = kind == "node" or path.endswith(".mjs")  # chromium flows driven over CDP from Node
+            cmd = ["node", "--test", path] if node else [sys.executable, "-I", path]
         try:
             r = run(cmd, logs / f"{tag}_{abi}.log", env=env)
         finally:

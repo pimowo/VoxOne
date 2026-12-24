@@ -65,7 +65,8 @@ test('malformed documents are rejected', () => {
   const badCap = structuredClone(catalog);
   badCap.capabilities.push('not_in_catalog');
   assert.ok(validateCatalog(badCap).some((e) => e.includes('capabilities')));
-  assert.notDeepEqual(validateConfig({ ...config, writable: true }), []);
+  assert.notDeepEqual(validateConfig({ ...config, writable: 'yes' }), []);
+  assert.notDeepEqual(validateConfig({ ...config, writableKeys: ['display'] }), []);
   assert.notDeepEqual(validateConfig({ ...config, effective: { display: 1 } }), []);
   assert.notDeepEqual(validateSystem({}), []);
 });
@@ -83,13 +84,17 @@ test('API text is rendered as text, never as markup', async () => {
     insertAdjacentHTML() { throw new Error('insertAdjacentHTML used'); }
     append(...c) { this.children.push(...c); }
     replaceChildren(...c) { this.children = c; }
+    addEventListener() {}
+    setAttribute(k, v) { this[k] = String(v); }
   }
-  const byId = Object.fromEntries(['system', 'state', 'error', 'catalog'].map((id) => [id, new FakeElement('div')]));
+  const byId = Object.fromEntries(['system', 'state', 'error', 'catalog', 'admin'].map((id) => [id, new FakeElement('div')]));
   const evil = '<img src=x onerror=alert(1)>';
   const hostile = structuredClone(catalog);
   hostile.items[0].name = evil;
   hostile.categories[0].name = evil;
-  const docs = { '/api/v2/catalog': hostile, '/api/v2/config': config, '/api/v2/system': { ...system, chip: evil } };
+  const session = await get('/api/v2/auth/session');
+  const docs = { '/api/v2/catalog': hostile, '/api/v2/config': config, '/api/v2/system': { ...system, chip: evil },
+    '/api/v2/auth/session': session };
   const body = { dataset: {} };
   globalThis.document = {
     body,
@@ -105,6 +110,7 @@ test('API text is rendered as text, never as markup', async () => {
   assert.ok(byId.catalog.textContent.includes(evil));
   assert.ok(byId.system.textContent.includes(evil));
   assert.ok(!created.includes('img'));
+  assert.equal(byId.admin.dataset.mode, 'setup');  // fresh host server: no account yet
   delete globalThis.document;
   globalThis.fetch = realFetch;
 });

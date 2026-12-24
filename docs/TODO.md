@@ -8,14 +8,14 @@ Jedyne kanoniczne otwarte zadania. ID są trwałe. Każdy odsyłacz prowadzi do 
 Zadania GEN1 poniżej dotyczą kodu zamrożonego na `main` / tagu `gen1-r11c-hw07`; na `gen2`
 ten kod nie istnieje.
 
-- [ ] <a id="g2-auth"></a> **G2-AUTH** (M2c) Uwierzytelnianie/sesja dla API v2; dopiero potem
-  endpointy zapisu konfiguracji sprzętu (usługa `SettingsStore::select/setOption` istnieje i jest
-  testowana, przez sieć brak zapisu). Wraz z tym kontrolki zapisu na stronie „Sprzęt”. Przy
-  okazji warstwy HTTP: Arduino `WebServer` parsuje ciało żądań POST/PUT/PATCH przed odpowiedzią
-  405 i loguje `E … _parseArguments(): arg missing value` (G2-NET-HIL, pakiet
-  `VOXONE-GEN2-06-NET-HIL-20261224T110032Z`); ustalić limit ciała i odrzucanie przed parsowaniem.
+- [ ] <a id="g2-auth"></a> **G2-AUTH** (M2c) Pozostałość po VOX-GEN2-09 (konto administratora,
+  sesje, CSRF, limiter, serwer HTTP bez Arduino `WebServer`, `PUT /api/v2/config/hardware`
+  dla `audio_out`): potwierdzić przez OWNER, że kod `SETUP XXXXX-XXXXX` jest czytelny na TFT L0
+  (HIL widzi tylko konsolę USB); decyzja architekta, czy setup przez stronę z kodem z
+  wyświetlacza spełnia wymóg „bez formularza rejestracji przez LAN”; HTTPS/`Secure` cookie
+  (dziś jawne HTTP w LAN, udokumentowane w GEN2_API.md) jako osobny zakres.
 - [ ] <a id="g2-audio"></a> **G2-AUDIO** (M3b-2) Odtwarzacz: kolejka/stacje i sterowanie poza
-  konsolą stanowiska — dopiero z G2-AUTH. Krótka utrata Wi-Fi (5 s) daje dziś ok. 13 s ciszy
+  konsolą stanowiska (podstawa auth z M2c jest gotowa: sesja + CSRF). Krótka utrata Wi-Fi (5 s) daje dziś ok. 13 s ciszy
   (bufor biblioteki przy strumieniu na żywo jest płytki; odzyskuje watchdog postępu 10 s) —
   ocenić krótszy limit albo zapas bufora bez łamania zasady „postęp, nie VU”. MAX98357A mono
   pozostaje `planned`. Dowody M3a: `VOXONE-GEN2-07-M3A-20261224T120333Z`; M3b-1 (polityka

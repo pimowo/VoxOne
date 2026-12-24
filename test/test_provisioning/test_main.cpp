@@ -241,7 +241,7 @@ void test_no_storage_write_and_no_network_path() {
                            i.ip = network == "connected" ? "192.0.2.10" : "";
                            return i;
                          },
-                         [](const std::string&, api::Asset&) { return false; }, nullptr};
+                         [](const std::string&, api::Asset&) { return false; }, nullptr, nullptr, {}, {}};
   const std::string configBefore = api::configJson(src);
 
   Rig r;
@@ -256,7 +256,7 @@ void test_no_storage_write_and_no_network_path() {
   TEST_ASSERT_TRUE(sys.find("\"connected\"") != std::string::npos);
   for (const char* path : {"/api/v2/wifi", "/api/v2/provision", "/api/v2/console"}) {
     TEST_ASSERT_EQUAL(404, api::handle(src, "GET", path).status);
-    TEST_ASSERT_EQUAL(405, api::handle(src, "POST", path).status);
+    TEST_ASSERT_EQUAL(404, api::handle(src, "POST", path).status);  // unknown route, any method
   }
   for (const char* path : {"/api/v2/system", "/api/v2/config", "/api/v2/catalog"}) {
     const api::Response resp = api::handle(src, "GET", path);
