@@ -16,7 +16,7 @@ namespace voxone::audio {
 struct ServiceConfig {
   uint8_t audioTaskCore = 0;          // library AudioTask (decode + I2S); S1b measurements: core 0
   uint8_t controlTaskCore = 1;        // audioCtl: network read, events, watchdog
-  uint32_t controlStackBytes = 8192;
+  uint32_t controlStackBytes = 12288;  // M3b-3: 8 KiB left 2256 B at Wi-Fi drops/HLS (TLS reconnects)
   uint8_t controlPriority = 2;        // above loopTask (1), equal to AudioTask (2) on the other core
   uint8_t initialVolume = 25;         // percent; nothing plays until requested
   uint32_t tickMs = 50;               // engine/watchdog period
@@ -38,5 +38,9 @@ Error requestVolume(int percent, uint32_t* ticket = nullptr);
 Snapshot snapshot();               // latest published state (copy)
 uint32_t audioTaskStackFree();     // bytes, lifetime minimum (AudioTask)
 uint32_t controlTaskStackFree();   // bytes, lifetime minimum (audioCtl)
+// Diagnostics (M3b-3): longest gap between two published engine ticks (the snapshot that
+// GET /api/v2/audio and the status lines read) since the previous call; the call resets it.
+// A blocking library call in audioCtl (connect, TLS, a slow socket read) shows up here.
+uint32_t takeTickGapMaxMs();
 
 }  // namespace voxone::audio

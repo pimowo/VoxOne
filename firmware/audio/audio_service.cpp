@@ -23,6 +23,7 @@ ServiceConfig gCfg;
 std::function<bool()> gNetworkUp;
 Printer gPrint = nullptr;
 std::atomic<uint32_t> gAudioStackFree{0};
+std::atomic<uint32_t> gTickGapMax{0};
 
 void print(const char* line) {
   if (gPrint == nullptr) return;
@@ -39,6 +40,8 @@ void task(void*) {
     gBackend.loop();
     const uint32_t now = millis();
     if (now - lastTick >= gCfg.tickMs) {
+      const uint32_t gap = now - lastTick;
+      if (gap > gTickGapMax.load(std::memory_order_relaxed)) gTickGapMax.store(gap, std::memory_order_relaxed);
       lastTick = now;
       gCtl->step(now, true);
       gAudioStackFree = gBackend.audioTaskStackFree();
@@ -87,5 +90,7 @@ Snapshot snapshot() { return gCtl ? gCtl->snapshot() : Snapshot{}; }
 uint32_t audioTaskStackFree() { return gAudioStackFree; }
 
 uint32_t controlTaskStackFree() { return gTask ? uxTaskGetStackHighWaterMark(gTask) : 0; }
+
+uint32_t takeTickGapMaxMs() { return gTickGapMax.exchange(0); }
 
 }  // namespace voxone::audio

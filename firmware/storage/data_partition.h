@@ -30,4 +30,21 @@ constexpr const char* kDataLabel = "voxone";
 // Never formats a partition that contains data: only an erased (all 0xFF) one.
 MountResult mountDataPartition();
 
+struct WipeResult {
+  bool found = false;      // the "voxone" LittleFS data partition exists (and nothing else is touched)
+  bool erased = false;     // esp_partition_erase_range over the whole partition succeeded
+  bool blank = false;      // read back: every byte 0xFF
+  bool formatted = false;  // fresh LittleFS created and mounted again
+  uint32_t eraseMs = 0;
+  uint32_t verifyMs = 0;
+  uint32_t formatMs = 0;
+  bool ok() const { return found && erased && blank && formatted; }
+};
+
+// Factory reset of the GEN2 data partition: unmounts LittleFS, erases every sector of the
+// "voxone" partition (old blocks included: account, config, stations, freed blocks), checks
+// that it reads back blank, then formats and mounts a new LittleFS. Only that partition: NVS,
+// otadata and the app slots are never addressed. Caller must hold off every other FS user.
+WipeResult wipeDataPartition();
+
 }  // namespace voxone::storage

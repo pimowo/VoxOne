@@ -10,6 +10,12 @@ Dotyczy gałęzi `gen2` (od M2b). Treść katalogu nie jest tu powtarzana — je
 - Formatowanie następuje tylko wtedy, gdy partycja jest pusta (wymazana, 0xFF).
   Partycja z danymi, której nie da się zamontować, zostaje nietknięta (`mount_failed`).
 - Pliki GEN2 leżą w katalogu `/voxone`. NVS nie jest używane, NVS GEN1 nie jest czytane.
+- Ochrona danych (M3b-3): dane GEN2 (konto jako PBKDF2, `hardware.cfg`, stacje z URL, które
+  mogą zawierać tokeny) **nie są szyfrowane**; flash nie ma szyfrowania. Usunięcie lub zmiana
+  stacji przez API nie gwarantuje wymazania: LittleFS zwalnia bloki bez kasowania, stara treść
+  może zostać w surowym flashu do nadpisania. Fizyczne usunięcie zapewnia wyłącznie factory
+  reset (kasowanie całej partycji, niżej). Kto ma fizyczny dostęp do flasha (USB/JTAG,
+  odczyt kości), odczyta bieżące dane GEN2.
 
 ## Plik `/voxone/hardware.cfg` (format v2)
 
@@ -167,10 +173,17 @@ przyczyny), `429 rate_limited` + `Retry-After`, `409 already_configured`,
   urządzenia. Bez kodu nie ma żadnej ścieżki utworzenia konta przez sieć. Do czasu utworzenia
   konta wszystkie zapisy dają `503 setup_required`.
 - Reset: wyłącznie fizyczny — linia `VXRESET1 factory` na natywnej konsoli USB (w każdym
-  obrazie) usuwa `/voxone/admin.cred`, `/voxone/hardware.cfg` i `/voxone/stations.bin`
-  (+ `.tmp`, `.rejected`), sesje, i restartuje urządzenie (`RESET result=ok account=removed
-  config=removed stations=removed restarting=1`). NVS (w tym GEN1) nie jest dotykany. Uszkodzony
-  plik konta (`account_corrupt`) blokuje logowanie i setup do resetu. Brak furtki serwisowej w HTTP.
+  obrazie). Pod blokadą API (żadne żądanie HTTP nie widzi stanu pośredniego, aż do restartu):
+  sesje, limiter i kod setup są czyszczone, magazyny konta/konfiguracji/stacji usuwają pliki i
+  stan w pamięci, potem **cała partycja `voxone` jest kasowana** (`esp_partition_erase_range`
+  na 0x3D0000 B, także zwolnione bloki), odczytywana kontrolnie jako same 0xFF, formatowana i
+  montowana od nowa; potem restart (`RESET result=ok account=removed config=removed
+  stations=removed data=erased erase_ms=… verify_ms=… format_ms=… restarting=1`). Kasowanie
+  działa także przy partycji niemożliwej do zamontowania (`mount_failed`). Błąd: `result=error`
+  z `data=<erase_failed|not_blank|format_failed|no_partition>`. Dotyka wyłącznie partycji
+  `voxone` (data/littlefs); NVS (w tym GEN1 i `phy`), otadata, app0/app1 i bootloader nie są
+  adresowane. Uszkodzony plik konta (`account_corrupt`) blokuje logowanie i setup do resetu.
+  Brak furtki serwisowej w HTTP.
 
 ### Sesje, CSRF, limity
 
@@ -348,7 +361,7 @@ type"` widoczny przy `CORE_DEBUG_LEVEL=1` ([rejestr](../third_party/UPSTREAM-AUD
 - `audioi2s_backend` — jedyne miejsce z obiektem `Audio`; I²S0 BCLK5/LRCK6/DOUT4 (PCM5102A),
   AudioTask biblioteki 10 240 B na rdzeniu 0, VU z biblioteki, głośność 0–100; callbacki
   tylko kopiują dane pod spinlockiem, tekst błędów biblioteki jest redagowany.
-- `audio_service` — zadanie `audioCtl` (8 KiB, rdzeń 1) wywołuje `Audio::loop()` i
+- `audio_service` — zadanie `audioCtl` (12 KiB od M3b-3, rdzeń 1) wywołuje `Audio::loop()` i
   `Controller::step()` (tick co 50 ms).
 
 Sterowanie (tylko `voxone-bench`, flaga `VOXONE_BENCH_AUDIO_CONTROL=1`, wymaga konsoli
@@ -374,7 +387,8 @@ a pierwszy zapis przez API przenosi plik do `stations.rejected`.
 `VXNET1`: `NET result=ok cmd=drop ms=…` albo `NET result=error
 code=<bad_format|bad_duration|not_connected>`; przejścia stanu Wi-Fi: `NET wifi=<stan>
 uptime_ms=…`. Zdarzenia: `AUDIO event=…`; okresowo `AUDIOSTAT …` (stan, klasa, sesja, próby,
-VU, zapas stosów) i `STATUS … cpu0=… cpu1=… fps=…` (obciążenie rdzeni z czasu zadań IDLE,
+VU, zapas stosów, `ctl_tick_gap_max_ms` — najdłuższa przerwa między publikacjami migawki
+audio w ostatnim okresie, czyli czas blokującego wywołania biblioteki w `audioCtl`) i `STATUS … cpu0=… cpu1=… fps=…` (obciążenie rdzeni z czasu zadań IDLE,
 liczba klatek na sekundę wzoru testowego). Brak autoodtwarzania po starcie.
 
 Coredump: tablica partycji nie ma partycji `coredump`, więc zrzut paniki (stosy zadań, w tym

@@ -67,4 +67,46 @@ MountResult mountDataPartition() {
   return r;
 }
 
+WipeResult wipeDataPartition() {
+  WipeResult r;
+  const esp_partition_t* p =
+      esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_LITTLEFS, kDataLabel);
+  if (p == nullptr) return r;
+  r.found = true;
+  LittleFS.end();
+  // Erasing ~4 MB takes seconds; the idle tasks still run (the flash driver yields), the WDT
+  // is paused as in LittleFS.format().
+  const bool wdt0 = disableCore0WDT();
+  const bool wdt1 = disableCore1WDT();
+  uint32_t t = millis();
+  r.erased = esp_partition_erase_range(p, 0, p->size) == ESP_OK;
+  r.eraseMs = millis() - t;
+  if (r.erased) {
+    t = millis();
+    uint8_t buf[512];
+    r.blank = true;
+    for (size_t off = 0; r.blank && off < p->size; off += sizeof(buf)) {
+      if (esp_partition_read(p, off, buf, sizeof(buf)) != ESP_OK) {
+        r.blank = false;
+        break;
+      }
+      for (uint8_t b : buf) {
+        if (b != 0xFF) {
+          r.blank = false;
+          break;
+        }
+      }
+    }
+    r.verifyMs = millis() - t;
+  }
+  if (wdt0) enableCore0WDT();
+  if (wdt1) enableCore1WDT();
+  if (r.blank) {
+    t = millis();
+    r.formatted = LittleFS.format() && LittleFS.begin(false, kMountPoint, 5, kDataLabel);
+    r.formatMs = millis() - t;
+  }
+  return r;
+}
+
 }  // namespace voxone::storage

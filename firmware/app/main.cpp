@@ -218,26 +218,34 @@ void updateNotice(uint32_t now) {
   voxone::auth::secureWipe(code);
 }
 
-// Physical factory reset (native USB console): removes the GEN2 account, hardware config and
-// station list from LittleFS (never NVS), drops all sessions and restarts. Present in every build.
+// Physical factory reset (native USB console): drops all sessions and the in-memory state of
+// the account, hardware config and station list, then erases the whole GEN2 LittleFS data
+// partition (every sector, freed blocks included) and creates a new one; never NVS, otadata or
+// the app slots. The API lock is held until the restart, so no request sees the half-reset state.
+// Present in every build; there is no network path to it.
 bool factoryResetCommand(const char* line, size_t len) {
   while (len > 0 && (line[len - 1] == '\r' || line[len - 1] == ' ')) --len;
   if (len != std::strlen(kResetCommand) || std::memcmp(line, kResetCommand, len) != 0) return false;
-  bool account = false, config = false, stations = false;
-  {
-    ApiLock lock(pdMS_TO_TICKS(3000));
-    if (!lock.held()) {
-      printLine("RESET result=error code=busy");
-      return true;
-    }
-    config = gSettings != nullptr && gSettings->factoryReset();
-    stations = gStations != nullptr && gStations->factoryReset();
-    account = gAuth != nullptr && gAuth->factoryReset(millis(), false);
+  ApiLock lock(pdMS_TO_TICKS(3000));
+  if (!lock.held()) {
+    printLine("RESET result=error code=busy");
+    return true;
   }
-  char out[112];
-  std::snprintf(out, sizeof(out), "RESET result=%s account=%s config=%s stations=%s restarting=1",
-                account && config && stations ? "ok" : "error", account ? "removed" : "failed",
-                config ? "removed" : "failed", stations ? "removed" : "failed");
+  // Files first (also clears the stores' memory and every session), then the whole partition:
+  // with an unmountable partition (mount_failed) the file steps fail but the wipe still runs.
+  const bool config = gSettings != nullptr && gSettings->factoryReset();
+  const bool stations = gStations != nullptr && gStations->factoryReset();
+  const bool account = gAuth != nullptr && gAuth->factoryReset(millis(), false);
+  const voxone::storage::WipeResult w = voxone::storage::wipeDataPartition();
+  const char* data = !w.found ? "no_partition" : !w.erased ? "erase_failed" : !w.blank ? "not_blank"
+                     : !w.formatted ? "format_failed" : "erased";
+  char out[200];
+  std::snprintf(out, sizeof(out),
+                "RESET result=%s account=%s config=%s stations=%s data=%s erase_ms=%lu verify_ms=%lu format_ms=%lu "
+                "restarting=1",
+                w.ok() ? "ok" : "error", account ? "removed" : "failed", config ? "removed" : "failed",
+                stations ? "removed" : "failed", data, static_cast<unsigned long>(w.eraseMs),
+                static_cast<unsigned long>(w.verifyMs), static_cast<unsigned long>(w.formatMs));
   printLine(out);
   Serial.flush();
   delay(200);
@@ -592,7 +600,7 @@ void loop() {
       const voxone::audio::Snapshot a = voxone::audio::snapshot();
       Serial.printf("AUDIOSTAT state=%s error=%s cause=%s class=%s retries=%u/%u session=%lu attempts=%lu "
                     "recoveries=%lu codec=%s bitrate=%lu vu=%u,%u frames=%lu station=%lu req=%lu/%lu "
-                    "audio_task_stack_free=%lu ctl_stack_free=%lu\n",
+                    "audio_task_stack_free=%lu ctl_stack_free=%lu ctl_tick_gap_max_ms=%lu\n",
                     voxone::audio::stateId(a.state), voxone::audio::errorId(a.error), voxone::audio::errorId(a.cause),
                     voxone::audio::errorClassId(a.errorClass), static_cast<unsigned>(a.retries),
                     static_cast<unsigned>(a.maxRetries), static_cast<unsigned long>(a.session),
@@ -602,7 +610,8 @@ void loop() {
                     static_cast<unsigned long>(a.media.pcmFrames), static_cast<unsigned long>(a.sourceTag),
                     static_cast<unsigned long>(a.requestsApplied), static_cast<unsigned long>(a.requestsAccepted),
                     static_cast<unsigned long>(voxone::audio::audioTaskStackFree()),
-                    static_cast<unsigned long>(voxone::audio::controlTaskStackFree()));
+                    static_cast<unsigned long>(voxone::audio::controlTaskStackFree()),
+                    static_cast<unsigned long>(voxone::audio::takeTickGapMaxMs()));
     }
     gNextStatusMs += kStatusPeriodMs;
   }
