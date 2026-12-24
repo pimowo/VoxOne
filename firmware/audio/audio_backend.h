@@ -18,6 +18,8 @@ struct BackendStatus {
   uint32_t sampleRate = 0;
   uint8_t channels = 0;
   uint8_t bitsPerSample = 0;
+  uint32_t bufferFilled = 0;  // bytes waiting in the library input buffer (network -> decoder)
+  uint32_t bufferSize = 0;    // size of that buffer
   uint8_t vuLeft = 0;       // 0..255, library VU meter
   uint8_t vuRight = 0;
   char codec[8] = {};       // "MP3", "AAC", ... ("" = none yet)

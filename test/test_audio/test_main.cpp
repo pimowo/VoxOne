@@ -818,14 +818,14 @@ void test_status_line_has_no_url_and_clean_metadata() {
   TEST_ASSERT_EQUAL_STRING(
       "AUDIO state=playing error=none cause=none class=none http=0 retries=0/10 retry_in_ms=0 session=1 attempts=1 "
       "recoveries=0 hls=0 volume=30 codec=MP3 bitrate=128000 sr=44100 ch=2 bits=16 vu=120,110 frames=1152 "
-      "lib_reconnects=0 station=\"Zażółć FM\" title=\"Art_ist - _Song_\"",
+      "buf=0/0 lib_reconnects=0 station=\"Zażółć FM\" title=\"Art_ist - _Song_\"",
       line);
   assertNoSecrets(line);
   Snapshot idle;
   b::formatStatus(idle, line, sizeof(line));
   TEST_ASSERT_EQUAL_STRING(
       "AUDIO state=idle error=none cause=none class=none http=0 retries=0/0 retry_in_ms=0 session=0 attempts=0 "
-      "recoveries=0 hls=0 volume=0 codec=- bitrate=0 sr=0 ch=0 bits=0 vu=0,0 frames=0 lib_reconnects=0 station=\"\" title=\"\"",
+      "recoveries=0 hls=0 volume=0 codec=- bitrate=0 sr=0 ch=0 bits=0 vu=0,0 frames=0 buf=0/0 lib_reconnects=0 station=\"\" title=\"\"",
       line);
   r.be.st.running = false;  // retrying: class and countdown are visible
   r.engine.tick(200);

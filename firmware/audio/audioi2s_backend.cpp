@@ -180,6 +180,9 @@ void AudioI2sBackend::status(BackendStatus& out) {
   if (!out.running) gAudio->loop();
   out.pcmFrames = gPcmFrames.load(std::memory_order_relaxed);
   out.bitrate = gAudio->getBitRate();
+  // Same task as loop(), which fills the input buffer (diagnostics: drop/stall measurements).
+  out.bufferFilled = gAudio->inBufferFilled();
+  out.bufferSize = gAudio->getInBufferSize();
   out.sampleRate = gAudio->getSampleRate();
   out.channels = gAudio->getChannels();
   out.bitsPerSample = gAudio->getBitsPerSample();
