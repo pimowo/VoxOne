@@ -136,6 +136,9 @@ zgodnym hashu drzewa z locka; bez pobierania z sieci). `firmware/audio/`:
   licznik prób zerowany po 30 s stabilnego grania; potem `error=retries_exhausted` z `cause`
   i ręczne `play`. `http_status` (≥400), `unsupported` i `bad_url` nie są ponawiane.
   Zdarzenia i stan zawierają tylko `scheme://host[:port]`, nigdy pełny URL.
+  Ograniczenie: przy `CORE_DEBUG_LEVEL=1` biblioteka zgłasza nieobsługiwany `Content-Type`
+  (np. `text/html`) tylko jako ostrzeżenie, które nie dociera do adaptera; taki serwer kończy
+  się jako `stream_ended`, po 3 próbach `retries_exhausted` (bez fałszywego `playing`).
 - `audioi2s_backend` — jedyne miejsce z obiektem `Audio`; I²S0 BCLK5/LRCK6/DOUT4 (PCM5102A),
   AudioTask biblioteki 10 240 B na rdzeniu 0, VU z biblioteki, głośność 0–100; callbacki
   tylko kopiują dane pod spinlockiem, tekst błędów biblioteki jest redagowany.

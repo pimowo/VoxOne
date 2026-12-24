@@ -154,6 +154,11 @@ void AudioI2sBackend::status(BackendStatus& out) {
     return;
   }
   out.running = gAudio->isRunning();
+  // The library queues info events and delivers them at the start of the next loop(); a source
+  // stopped by the header parser ("HTTP/1.1 404 ...") is already not running while its event
+  // still waits. Drain the queue now (same task as loop(); with no source loop() only delivers
+  // events) so the failure hints below are complete when the engine sees running == false.
+  if (!out.running) gAudio->loop();
   out.pcmFrames = gPcmFrames.load(std::memory_order_relaxed);
   out.bitrate = gAudio->getBitRate();
   out.sampleRate = gAudio->getSampleRate();
