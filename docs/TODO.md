@@ -14,14 +14,13 @@ ten kod nie istnieje.
   okazji warstwy HTTP: Arduino `WebServer` parsuje ciało żądań POST/PUT/PATCH przed odpowiedzią
   405 i loguje `E … _parseArguments(): arg missing value` (G2-NET-HIL, pakiet
   `VOXONE-GEN2-06-NET-HIL-20261224T110032Z`); ustalić limit ciała i odrzucanie przed parsowaniem.
-- [ ] <a id="g2-audio"></a> **G2-AUDIO** (M3b) M3b-1 (VOX-GEN2-08): katalog Stable 1.0 z
-  `pcm5102a` jako `supported`/domyślnym, konfiguracja v2 z migracją v1, klasy błędów, backoff
-  1/2/5/10/15/30 s (maks. 10), `waiting_network`, watchdog postępu PCM (10 s / HLS 20 s), P10
-  (`unsupported content type`) — zaimplementowane i testowane na hoście; HIL na L0 (kodeki,
-  404/HTML, utrata Wi-Fi, zawieszony serwer, HLS, soak ≥ 2 h, odsłuch OWNER) w toku.
-  Pozostaje M3b-2: odtwarzacz (kolejka/stacje) i sterowanie poza konsolą stanowiska — dopiero z
-  G2-AUTH; watchdog M4A/Ogg w dłuższym HIL; MAX98357A mono (`planned`).
-  Dowody M3a: `VOXONE-GEN2-07-M3A-20261224T120333Z`.
+- [ ] <a id="g2-audio"></a> **G2-AUDIO** (M3b-2) Odtwarzacz: kolejka/stacje i sterowanie poza
+  konsolą stanowiska — dopiero z G2-AUTH. Krótka utrata Wi-Fi (5 s) daje dziś ok. 13 s ciszy
+  (bufor biblioteki przy strumieniu na żywo jest płytki; odzyskuje watchdog postępu 10 s) —
+  ocenić krótszy limit albo zapas bufora bez łamania zasady „postęp, nie VU”. MAX98357A mono
+  pozostaje `planned`. Dowody M3a: `VOXONE-GEN2-07-M3A-20261224T120333Z`; M3b-1 (polityka
+  błędów, backoff, `waiting_network`, watchdog, HLS, P10, konfiguracja v2, soak 2 h, odsłuch
+  OWNER): `VOXONE-GEN2-08-M3B1-20261224T132344Z`.
 - [ ] <a id="g2-tests"></a> **G2-TESTS** (M2c/M3) Przejrzeć 125 testów GEN1 (tag
   `gen1-r11c-hw07`) i przyjąć do `test/manifest.json` tylko te, które dotyczą kodu GEN2; bez
   harnessów wycinających funkcje z tekstu źródła.
