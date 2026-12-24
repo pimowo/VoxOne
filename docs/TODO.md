@@ -16,13 +16,25 @@ ten kod nie istnieje.
   (dziś jawne HTTP w LAN, udokumentowane w GEN2_API.md) jako osobny zakres. Dowody HIL L0
   (`ffeded0`, pełny przepływ auth, restart, factory reset, NVS, skan sekretów):
   `VOXONE-GEN2-09-M2C-20261224T184111Z`.
-- [ ] <a id="g2-audio"></a> **G2-AUDIO** (M3b-2) Odtwarzacz: kolejka/stacje i sterowanie poza
-  konsolą stanowiska (podstawa auth z M2c jest gotowa: sesja + CSRF). Krótka utrata Wi-Fi (5 s) daje dziś ok. 13 s ciszy
-  (bufor biblioteki przy strumieniu na żywo jest płytki; odzyskuje watchdog postępu 10 s) —
-  ocenić krótszy limit albo zapas bufora bez łamania zasady „postęp, nie VU”. MAX98357A mono
-  pozostaje `planned`. Dowody M3a: `VOXONE-GEN2-07-M3A-20261224T120333Z`; M3b-1 (polityka
-  błędów, backoff, `waiting_network`, watchdog, HLS, P10, konfiguracja v2, soak 2 h, odsłuch
-  OWNER): `VOXONE-GEN2-08-M3B1-20261224T132344Z`.
+- [ ] <a id="g2-audio"></a> **G2-AUDIO** Pozostałość po M3b-2 (stacje, kolejka, uwierzytelnione
+  API odtwarzania i `network_stall` przeszły HIL L0 na `e2c8ee2`:
+  `VOXONE-GEN2-10-M3B2-20261224T220907Z`):
+  - odsłuch OWNER przełączania stacji i powrotu po krótkiej utracie Wi‑Fi (HIL widzi tylko
+    stan/VU/bitrate);
+  - HLS po utracie Wi‑Fi: ok. 25 s ciszy (ramki stają po ok. 1,4 s, biblioteka zamyka źródło
+    dopiero po ok. 25 s, `network_stall` celowo nie obejmuje HLS). Propozycja bez łatki
+    biblioteki: osobny limit HLS po świeżej utracie (np. 8–12 s) dopiero po zmierzeniu
+    rzeczywistych przerw między segmentami na kilku stacjach HLS;
+  - zrzut 10 s: ok. 13 s ciszy (ścieżka `waiting_network`: ponowne skojarzenie Wi‑Fi ok. 1 s po
+    końcu zrzutu + 1 s stabilizacji + łączenie); bez dalszych zmian, chyba że architekt uzna inaczej;
+  - zapas stosu `audioCtl` spadł do 2256 B (z 8 KiB) przy zrzutach Wi‑Fi/HLS — obserwować; przy
+    kolejnych zmianach silnika rozważyć 10 KiB;
+  - `VXRESET1 factory` usuwa pliki, ale LittleFS nie kasuje bloków: token z URL stacji był
+    w surowym flashu po resecie (skan L0). Decyzja: format/erase partycji danych przy resecie
+    albo akceptacja z opisem w specyfikacji;
+  - docelowy UI radia (poza M3b-2). MAX98357A mono pozostaje `planned`.
+  Dowody wcześniejsze: M3a `VOXONE-GEN2-07-M3A-20261224T120333Z`; M3b-1
+  `VOXONE-GEN2-08-M3B1-20261224T132344Z`.
 - [ ] <a id="g2-tests"></a> **G2-TESTS** (M2c/M3) Przejrzeć 125 testów GEN1 (tag
   `gen1-r11c-hw07`) i przyjąć do `test/manifest.json` tylko te, które dotyczą kodu GEN2; bez
   harnessów wycinających funkcje z tekstu źródła.
