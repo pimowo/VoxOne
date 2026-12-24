@@ -1,5 +1,7 @@
 #include "api/api_v2.h"
 
+#include <cstring>
+
 #include "api/json_reader.h"
 #include "api/json_writer.h"
 
@@ -179,7 +181,7 @@ std::string systemJson(const Sources& src) {
   return w.str();
 }
 
-std::string audioJson(const audio::Snapshot& s) {
+std::string audioJson(const audio::Snapshot& s, const char* stationName) {
   const audio::BackendStatus& m = s.media;
   JsonWriter w;
   w.beginObject()
@@ -208,7 +210,50 @@ std::string audioJson(const audio::Snapshot& s) {
   w.key("vu").beginObject().field("left", static_cast<uint32_t>(m.vuLeft));
   w.field("right", static_cast<uint32_t>(m.vuRight)).endObject();
   w.field("station", m.station[0] ? m.station : nullptr).field("title", m.title[0] ? m.title : nullptr);
+  // M3b-2: the saved station of the stream (id + name only, never its URL) and request progress.
+  w.key("radio").beginObject().key("stationId");
+  if (s.sourceTag != 0) {
+    w.value(s.sourceTag);
+  } else {
+    w.null();
+  }
+  w.field("stationName", s.sourceTag != 0 ? stationName : nullptr).endObject();
+  w.key("requests").beginObject().field("accepted", s.requestsAccepted).field("applied", s.requestsApplied);
   w.endObject();
+  w.endObject();
+  return w.str();
+}
+
+std::string stationsJson(const Sources& src) {
+  const radio::StationStore& st = *src.stations;
+  JsonWriter w;
+  w.beginObject().field("api", kApi);
+  w.key("load").beginObject().field("status", radio::storeLoadId(st.loadStatus()));
+  w.key("reason");
+  if (st.decodeError() == radio::StationDecode::Ok) {
+    w.null();
+  } else {
+    w.value(radio::stationDecodeId(st.decodeError()));
+  }
+  w.endObject();
+  w.key("limits").beginObject().field("maxStations", static_cast<uint32_t>(radio::kMaxStations));
+  w.field("nameMaxBytes", static_cast<uint32_t>(radio::kNameMaxBytes));
+  w.field("urlMaxBytes", static_cast<uint32_t>(radio::kUrlMaxBytes)).endObject();
+  w.field("count", static_cast<uint32_t>(st.list().size()));
+  const uint32_t active = src.radio != nullptr ? src.radio->activeStation() : 0;
+  w.key("activeStationId");
+  if (active != 0) {
+    w.value(active);
+  } else {
+    w.null();
+  }
+  w.field("playback", src.radio != nullptr && src.radio->available());
+  w.key("stations").beginArray();
+  for (const radio::Station& x : st.list().items()) {
+    w.beginObject().field("id", x.id).field("name", x.name).field("url", x.url);
+    w.field("hls", audio::isHlsUrl(x.url.c_str())).endObject();
+  }
+  w.endArray().endObject();
   return w.str();
 }
 
@@ -240,12 +285,15 @@ namespace {
 enum class Access : uint8_t { Public, Credentials, Admin };
 enum class Body : uint8_t { None, Json, Ignored };
 
+// Admin: every method needs the session; state-changing methods (all but GET) also the CSRF
+// token. Body::Json applies to POST/PUT/PATCH; other methods carry no body (413 otherwise).
 struct Route {
   const char* path;
   const char* allow;  // Allow header value
   Access access;
   Body body;
   size_t maxBody;
+  bool idSuffix = false;  // path + "<id>": decimal 1..4294967295 without leading zeros
 };
 
 constexpr Route kRoutes[] = {
@@ -259,6 +307,9 @@ constexpr Route kRoutes[] = {
     {"/api/v2/auth/logout", "POST", Access::Admin, Body::Ignored, kAuthBodyMax},
     {"/api/v2/auth/password", "POST", Access::Admin, Body::Json, kAuthBodyMax},
     {"/api/v2/config/hardware", "PUT, PATCH", Access::Admin, Body::Json, kConfigBodyMax},
+    {"/api/v2/stations", "GET, POST", Access::Admin, Body::Json, kStationBodyMax},
+    {"/api/v2/stations/", "PATCH, DELETE", Access::Admin, Body::Json, kStationBodyMax, true},
+    {"/api/v2/playback", "POST", Access::Admin, Body::Json, kPlaybackBodyMax},
 };
 constexpr Route kAssetRoute = {"", "GET", Access::Public, Body::None, 0};
 
@@ -274,10 +325,30 @@ bool allows(const Route& r, const std::string& method) {
   return false;
 }
 
+// "<digits>" -> 1..4294967295 without leading zeros; 0 = not an id.
+uint32_t parseStationId(const std::string& s) {
+  if (s.empty() || s.size() > 10 || s[0] == '0') return 0;
+  uint64_t v = 0;
+  for (char c : s) {
+    if (c < '0' || c > '9') return 0;
+    v = v * 10 + static_cast<uint64_t>(c - '0');
+  }
+  return v <= 0xFFFFFFFFull ? static_cast<uint32_t>(v) : 0;
+}
+
+constexpr const char* kStationPrefix = "/api/v2/stations/";
+
+bool radioRoute(const std::string& path) {
+  return path == "/api/v2/stations" || path == "/api/v2/playback" || path.rfind(kStationPrefix, 0) == 0;
+}
+
 const Route* findRoute(const Sources& src, const std::string& path) {
   for (const Route& r : kRoutes) {
-    if (path == r.path) {
+    const bool hit = r.idSuffix ? path.rfind(r.path, 0) == 0 && parseStationId(path.substr(std::strlen(r.path))) != 0
+                                : path == r.path;
+    if (hit) {
       if (path == "/api/v2/audio" && !src.audio) return nullptr;
+      if (radioRoute(path) && src.stations == nullptr) return nullptr;
       return &r;
     }
   }
@@ -409,6 +480,189 @@ bool stringFields(const JsonObject& o, const char* const* keys, const JsonField*
   return o.fields().size() == n;
 }
 
+Response stationFailure(const radio::StoreOutcome& r) {
+  switch (r.result) {
+    case radio::StoreResult::StorageUnavailable:
+      return fail(503, "storage_unavailable", "Pamięć danych niedostępna");
+    case radio::StoreResult::StorageFailed:
+      return fail(500, "storage_failed", "Zapis listy stacji nie powiódł się; plik pozostał bez zmian");
+    default:
+      break;
+  }
+  switch (r.error) {
+    case radio::StationError::InvalidName:
+      return fail(400, "invalid_name", "Nazwa: 1-64 bajty UTF-8, bez znaków sterujących i spacji na brzegach");
+    case radio::StationError::InvalidUrl:
+      return fail(400, "invalid_url", "Adres: http:// lub https://, poprawny host i port, najwyżej 256 znaków ASCII");
+    case radio::StationError::UrlCredentials:
+      return fail(400, "url_credentials", "Adres nie może zawierać danych logowania (użytkownik:hasło@)");
+    case radio::StationError::DuplicateUrl:
+      return fail(409, "duplicate_url", "Stacja o tym adresie już istnieje");
+    case radio::StationError::Full:
+      return fail(409, "stations_full", "Osiągnięto limit 64 stacji");
+    case radio::StationError::NotFound:
+      return fail(404, "station_not_found", "Nie ma stacji o tym identyfikatorze");
+    case radio::StationError::InvalidPosition:
+      return fail(400, "invalid_position", "Pozycja poza zakresem listy");
+    case radio::StationError::None:
+      break;
+  }
+  return fail(500, "internal", "Błąd wewnętrzny");
+}
+
+void radioEvent(const Sources& src, const std::string& line) {
+  if (src.event) src.event("RADIO " + line);
+}
+
+// Body: stations JSON plus the result of this change.
+Response stationResult(const Sources& src, int status, const char* result, uint32_t id, bool appliesOnNextPlay) {
+  std::string body = std::string("{\"api\":\"") + kApi + "\",\"result\":\"" + result + "\",\"id\":" +
+                     std::to_string(id) + ",\"appliesOnNextPlay\":" + (appliesOnNextPlay ? "true" : "false") +
+                     ",\"list\":" + stationsJson(src) + "}";
+  return json(status, std::move(body));
+}
+
+// POST /api/v2/stations {"name","url"}; PATCH /api/v2/stations/<id> {"name"?,"url"?,"position"?};
+// DELETE /api/v2/stations/<id>.
+Response stationWrite(const Sources& src, const std::string& method, const std::string& path, const JsonObject& o,
+                      bool parsed) {
+  radio::StationStore& st = *src.stations;
+  if (method == "POST") {
+    static const char* const kKeys[] = {"name", "url", nullptr};
+    const JsonField* f[2] = {nullptr, nullptr};
+    if (!stringFields(o, kKeys, f)) return fail(400, "invalid_request", "Wymagane pola tekstowe: name, url");
+    const radio::StoreOutcome r = st.add(f[0]->str, f[1]->str);
+    radioEvent(src, "station action=add id=" + std::to_string(r.id) + " result=" +
+                        (r.result == radio::StoreResult::Invalid ? radio::stationErrorId(r.error)
+                                                                 : radio::storeResultId(r.result)) +
+                        " count=" + std::to_string(st.list().size()));
+    if (r.result != radio::StoreResult::Changed) return stationFailure(r);
+    return stationResult(src, 201, "created", r.id, false);
+  }
+  const uint32_t id = parseStationId(path.substr(std::strlen(kStationPrefix)));
+  if (method == "DELETE") {
+    if (st.list().find(id) == nullptr) return fail(404, "station_not_found", "Nie ma stacji o tym identyfikatorze");
+    if (src.radio != nullptr && src.radio->activeStation() == id) {
+      radioEvent(src, "station action=delete id=" + std::to_string(id) + " result=station_in_use");
+      return fail(409, "station_in_use", "Stacja jest odtwarzana: najpierw zatrzymaj odtwarzanie (action stop)");
+    }
+    const radio::StoreOutcome r = st.remove(id);
+    radioEvent(src, "station action=delete id=" + std::to_string(id) + " result=" +
+                        (r.result == radio::StoreResult::Invalid ? radio::stationErrorId(r.error)
+                                                                 : radio::storeResultId(r.result)) +
+                        " count=" + std::to_string(st.list().size()));
+    if (r.result != radio::StoreResult::Changed) return stationFailure(r);
+    return stationResult(src, 200, "deleted", id, false);
+  }
+  // PATCH
+  if (!parsed) return invalidJson();
+  static const char* const kKeys[] = {"name", "url", "position", nullptr};
+  const JsonField* name = o.find("name");
+  const JsonField* url = o.find("url");
+  const JsonField* pos = o.find("position");
+  if (!o.onlyKeys(kKeys) || o.fields().empty() || (name != nullptr && name->type != JsonField::Type::String) ||
+      (url != nullptr && url->type != JsonField::Type::String) ||
+      (pos != nullptr && pos->type != JsonField::Type::Integer)) {
+    return fail(400, "invalid_request", "Dozwolone pola: name (tekst), url (tekst), position (liczba całkowita)");
+  }
+  const bool urlChange = url != nullptr && st.list().find(id) != nullptr && st.list().find(id)->url != url->str;
+  const radio::StoreOutcome r = st.update(id, name ? &name->str : nullptr, url ? &url->str : nullptr,
+                                          pos ? &pos->integer : nullptr);
+  radioEvent(src, "station action=update id=" + std::to_string(id) + " result=" +
+                      (r.result == radio::StoreResult::Invalid ? radio::stationErrorId(r.error)
+                                                               : radio::storeResultId(r.result)));
+  if (r.result == radio::StoreResult::Unchanged) return stationResult(src, 200, "unchanged", id, false);
+  if (r.result != radio::StoreResult::Changed) return stationFailure(r);
+  // A new URL of the playing station is used from the next play (the stream is not restarted).
+  const bool active = urlChange && src.radio != nullptr && src.radio->activeStation() == id;
+  return stationResult(src, 200, "changed", id, active);
+}
+
+// POST /api/v2/playback {"action": play|next|previous|stop|volume, "stationId"?, "volume"?}
+Response playback(const Sources& src, const JsonObject& o) {
+  const JsonField* action = o.find("action");
+  if (action == nullptr || action->type != JsonField::Type::String) {
+    return fail(400, "invalid_request", "Wymagane pole action: play, next, previous, stop lub volume");
+  }
+  const std::string& a = action->str;
+  static const char* const kPlayKeys[] = {"action", "stationId", nullptr};
+  static const char* const kVolumeKeys[] = {"action", "volume", nullptr};
+  static const char* const kBareKeys[] = {"action", nullptr};
+  const JsonField* station = o.find("stationId");
+  const JsonField* volume = o.find("volume");
+  bool ok;
+  if (a == "play") {
+    ok = o.onlyKeys(kPlayKeys) && station != nullptr && station->type == JsonField::Type::Integer;
+  } else if (a == "volume") {
+    ok = o.onlyKeys(kVolumeKeys) && volume != nullptr && volume->type == JsonField::Type::Integer;
+  } else if (a == "next" || a == "previous" || a == "stop") {
+    ok = o.onlyKeys(kBareKeys);
+  } else {
+    return fail(400, "invalid_action", "Nieznana akcja: dozwolone play, next, previous, stop, volume");
+  }
+  if (!ok) {
+    return fail(400, "invalid_request",
+                "play wymaga stationId (liczba całkowita), volume wymaga volume (0-100); inne akcje bez dodatkowych pól");
+  }
+  if (src.radio == nullptr || !src.radio->available()) {
+    return fail(503, "audio_unavailable", "Usługa audio nie działa w tej konfiguracji");
+  }
+  radio::PlayOutcome r;
+  if (a == "play") {
+    const int64_t id = station->integer;
+    r = id >= 1 && id <= 0xFFFFFFFFll ? src.radio->play(static_cast<uint32_t>(id))
+                                      : radio::PlayOutcome{radio::PlayStatus::NotFound, 0, 0};
+  } else if (a == "next") {
+    r = src.radio->next();
+  } else if (a == "previous") {
+    r = src.radio->previous();
+  } else if (a == "stop") {
+    r = src.radio->stop();
+  } else {
+    r = src.radio->volume(volume->integer);
+  }
+  radioEvent(src, "playback action=" + a + " station=" + std::to_string(r.stationId) +
+                      " result=" + radio::playStatusId(r.status) + " ticket=" + std::to_string(r.ticket));
+  switch (r.status) {
+    case radio::PlayStatus::Accepted:
+    case radio::PlayStatus::Unchanged: {
+      const bool accepted = r.status == radio::PlayStatus::Accepted;
+      const radio::Station* st = r.stationId != 0 ? src.stations->list().find(r.stationId) : nullptr;
+      JsonWriter w;
+      w.beginObject().field("api", kApi).field("result", accepted ? "accepted" : "unchanged").field("action", a);
+      w.key("ticket");
+      if (accepted) {
+        w.value(r.ticket);
+      } else {
+        w.null();
+      }
+      w.key("station");
+      if (st != nullptr) {
+        w.beginObject().field("id", st->id).field("name", st->name).endObject();
+      } else {
+        w.null();
+      }
+      // Accepted means queued: the outcome is the audio state (GET /api/v2/audio, requests.applied).
+      w.field("status", "/api/v2/audio").endObject();
+      return json(accepted ? 202 : 200, w.str());
+    }
+    case radio::PlayStatus::NoStations:
+      return fail(409, "no_stations", "Lista stacji jest pusta");
+    case radio::PlayStatus::NotFound:
+      return fail(404, "station_not_found", "Nie ma stacji o tym identyfikatorze");
+    case radio::PlayStatus::Busy: {
+      Response e = fail(429, "busy", "Kolejka poleceń audio jest pełna: spróbuj ponownie");
+      e.headers.emplace_back("Retry-After", "1");
+      return e;
+    }
+    case radio::PlayStatus::BadVolume:
+      return fail(400, "invalid_volume", "Głośność: liczba całkowita 0-100");
+    case radio::PlayStatus::Unavailable:
+      break;
+  }
+  return fail(503, "audio_unavailable", "Usługa audio nie działa w tej konfiguracji");
+}
+
 }  // namespace
 
 bool Router::accept(const net::HttpRequest& q, Response& err, size_t& maxBody) {
@@ -439,13 +693,18 @@ bool Router::accept(const net::HttpRequest& q, Response& err, size_t& maxBody) {
       return false;
     }
     auth::AuthResult a;
-    a.status = src_.auth->authorize(cookie(q, kSessionCookie), header(q, "x-csrf-token"), true, now(src_));
+    a.status = src_.auth->authorize(cookie(q, kSessionCookie), header(q, "x-csrf-token"), q.method != "GET", now(src_));
     if (a.status != auth::AuthStatus::Ok) {
       err = authFailure(a);
       return false;
     }
   }
-  if (r->body == Body::Json && !isJsonType(q)) {
+  const bool bodyMethod = q.method == "POST" || q.method == "PUT" || q.method == "PATCH";
+  if (!bodyMethod && q.contentLength > 0) {
+    err = fail(413, "payload_too_large", "Ta metoda nie przyjmuje ciała żądania");
+    return false;
+  }
+  if (r->body == Body::Json && bodyMethod && !isJsonType(q)) {
     err = fail(415, "unsupported_media_type", "Wymagany Content-Type: application/json");
     return false;
   }
@@ -453,7 +712,7 @@ bool Router::accept(const net::HttpRequest& q, Response& err, size_t& maxBody) {
     err = fail(413, "payload_too_large", "Ciało żądania jest za duże");
     return false;
   }
-  maxBody = r->maxBody;
+  maxBody = bodyMethod ? r->maxBody : 0;
   return true;
 }
 
@@ -481,7 +740,13 @@ Response Router::handle(net::HttpRequest& q) {
   if (path == "/api/v2/catalog") return json(200, catalogJson(src_));
   if (path == "/api/v2/config") return json(200, configJson(src_));
   if (path == "/api/v2/system") return json(200, systemJson(src_));
-  if (path == "/api/v2/audio" && src_.audio) return json(200, audioJson(src_.audio()));
+  if (path == "/api/v2/audio" && src_.audio) {
+    const audio::Snapshot snap = src_.audio();
+    const radio::Station* st =
+        src_.stations != nullptr && snap.sourceTag != 0 ? src_.stations->list().find(snap.sourceTag) : nullptr;
+    return json(200, audioJson(snap, st != nullptr ? st->name.c_str() : nullptr));
+  }
+  if (path == "/api/v2/stations" && q.method == "GET") return json(200, stationsJson(src_));
   if (path == "/api/v2/auth/session") {
     auth::SessionView v;
     if (src_.auth != nullptr) {
@@ -524,7 +789,7 @@ Response Router::handle(net::HttpRequest& q) {
     r.headers.emplace_back("Set-Cookie", clearedCookie());
     return r;
   }
-  if (!parsed) return invalidJson();
+  if (!parsed && !(q.method == "DELETE" && radioRoute(path))) return invalidJson();
 
   if (path == "/api/v2/auth/setup" || path == "/api/v2/auth/login") {
     const bool setup = path == "/api/v2/auth/setup";
@@ -556,6 +821,14 @@ Response Router::handle(net::HttpRequest& q) {
     Response r = json(200, w.str());
     r.headers.emplace_back("Set-Cookie", clearedCookie());
     return r;
+  }
+
+  if (radioRoute(path)) {
+    auth::AuthResult a;  // the session may have expired while the body was read
+    a.status = au.authorize(cookie(q, kSessionCookie), header(q, "x-csrf-token"), true, t);
+    if (a.status != auth::AuthStatus::Ok) return authFailure(a);
+    if (path == "/api/v2/playback") return playback(src_, o);
+    return stationWrite(src_, q.method, path, o, parsed);
   }
 
   if (path == "/api/v2/config/hardware") {

@@ -103,33 +103,42 @@ Kody odmowy zmiany: `unknown_id`, `wrong_category`, `planned`, `unavailable`,
 
 ## API v2
 
-Odczyt jest publiczny w sieci lokalnej (jak w M2b). Od M2c jedynymi zapisami są endpointy
-administratora i `PUT`/`PATCH /api/v2/config/hardware`; brak OTA, sterowania radiem i zapisu
-innych kluczy przez sieć.
+Odczyt stanu jest publiczny w sieci lokalnej (jak w M2b). Zapisy: endpointy administratora i
+`PUT`/`PATCH /api/v2/config/hardware` (M2c), lista stacji i sterowanie odtwarzaniem (M3b-2,
+sekcja „Radio”). Lista stacji (z URL) jest dostępna tylko dla zalogowanego administratora.
+Brak OTA, restartu i zapisu innych kluczy przez sieć.
 
 | Metoda i ścieżka | Dostęp | Treść |
 |---|---|---|
 | `GET /api/v2/catalog` | publiczny | kategorie, pozycje ze stanem dostępności i powodem, `capabilities` |
 | `GET /api/v2/config` | publiczny | `format`, `load`, `stored`, `effective`, `default`, `issues`, `restartRequired`, `services`, `writable` (czy obraz ma API zapisu), `writableKeys` (`["audio_out"]`); nigdy poświadczenia |
 | `GET /api/v2/system` | publiczny | produkt, firmware, build, płyta, chip, pamięć, magazyn, stan sieci (bez sekretów) |
-| `GET /api/v2/audio` | publiczny | stan usługi audio (jak w M3b-1); bez URL; tylko gdy usługa audio wystartowała |
+| `GET /api/v2/audio` | publiczny | stan usługi audio (jak w M3b-1) + `radio{stationId,stationName}` i `requests{accepted,applied}` (M3b-2); bez URL; tylko gdy usługa audio wystartowała |
 | `GET /api/v2/auth/session` | publiczny | `account` (`setup_required`/`ready`/`corrupt`/`storage_unavailable`), `authenticated`, `csrfToken` (tylko zalogowany, inaczej `null`), `idleLeftS`, `ageLeftS`, `idleTimeoutS`, `maxAgeS`, `setup{available,validS,channel}`, `passwordPolicy{minChars,maxBytes}`; nigdy id sesji |
 | `POST /api/v2/auth/setup` | kod z wyświetlacza | `{"setupCode","password"}` → konto + sesja (jak login) |
 | `POST /api/v2/auth/login` | — | `{"password"}` → `Set-Cookie` + dokument sesji z `csrfToken` |
 | `POST /api/v2/auth/logout` | sesja + CSRF | unieważnia bieżącą sesję, czyści cookie |
 | `POST /api/v2/auth/password` | sesja + CSRF | `{"currentPassword","newPassword"}` → unieważnia wszystkie sesje, czyści cookie |
 | `PUT`/`PATCH /api/v2/config/hardware` | sesja + CSRF | `{"audio_out":"pcm5102a"|"audio_none"}` (identyfikator z katalogu, tylko dostępny); odpowiedź `result` (`changed`/`unchanged`), `changed`, `restartRequired`, `config` (pełny dokument `GET /api/v2/config`); zapis atomowy z CRC tylko przy zmianie; urządzenie nie restartuje się samo |
+| `GET /api/v2/stations` | sesja | lista stacji z URL, limity, `load`, `activeStationId`, `playback` (sekcja „Radio”) |
+| `POST /api/v2/stations` | sesja + CSRF | `{"name","url"}` → `201`, nowa lista |
+| `PATCH /api/v2/stations/{id}` | sesja + CSRF | dowolny podzbiór `{"name","url","position"}` → `200` `changed`/`unchanged` |
+| `DELETE /api/v2/stations/{id}` | sesja + CSRF | `200`; `409 station_in_use`, gdy stacja gra lub czeka w kolejce |
+| `POST /api/v2/playback` | sesja + CSRF | `{"action":"play","stationId":N}`, `next`, `previous`, `stop`, `{"action":"volume","volume":0-100}` → `202 accepted` + `ticket` albo `200 unchanged` |
 | `GET /`, `/app.mjs`, `/view.mjs`, `/auth.mjs`, `/app.css` | publiczny | strona „Sprzęt” z panelem administratora (pliki z `web/`) |
 
 Błąd ma postać `{"error":{"code":…,"message":…[,"reason":…]}}`. Kolejność decyzji (z samego
 nagłówka, zanim ciało zostanie odczytane): nieznana ścieżka `404 not_found` (każda metoda) →
-metoda `405 method_not_allowed` z `Allow` → dla zapisów nagłówek `Origin` różny od
+metoda `405 method_not_allowed` z `Allow` → dla zapisów i odczytów administratora nagłówek `Origin` różny od
 `http://<Host>` albo `Sec-Fetch-Site` inny niż `same-origin`/`none` `403 origin_mismatch` →
 brak konta `503 setup_required` (`account_corrupt`, `storage_unavailable`) → brak/wygasła sesja
-`401 unauthenticated` → brak/zły `X-CSRF-Token` `403 csrf_invalid` → `Content-Type` inny niż
+`401 unauthenticated` → brak/zły `X-CSRF-Token` `403 csrf_invalid` (każda metoda poza `GET`;
+token innej sesji też jest zły) → metoda bez ciała (`GET`, `DELETE`) z ciałem
+`413 payload_too_large` → `Content-Type` inny niż
 `application/json` `415 unsupported_media_type` → `Content-Length` ponad limit
 `413 payload_too_large`. Po odczycie ciała: niepoprawny JSON `400 invalid_json` (dozwolony tylko
-płaski obiekt z wartościami string/null/bool, bez duplikatów, poprawny UTF-8), złe/nadmiarowe
+płaski obiekt z wartościami string/null/bool/liczba całkowita — najwyżej 15 cyfr, bez zer
+wiodących, ułamków i wykładnika — bez duplikatów, poprawny UTF-8), złe/nadmiarowe
 pola `400 invalid_request`, wartość spoza katalogu/niedostępna `400 invalid_value`
 (`reason`: `unknown_id`, `wrong_category`, `planned`, `unavailable`), błąd zapisu
 `500 storage_failed` (plik bez zmian). Auth: `401 invalid_credentials` (jednakowo dla każdej
@@ -158,8 +167,9 @@ przyczyny), `429 rate_limited` + `Retry-After`, `409 already_configured`,
   urządzenia. Bez kodu nie ma żadnej ścieżki utworzenia konta przez sieć. Do czasu utworzenia
   konta wszystkie zapisy dają `503 setup_required`.
 - Reset: wyłącznie fizyczny — linia `VXRESET1 factory` na natywnej konsoli USB (w każdym
-  obrazie) usuwa `/voxone/admin.cred` i `/voxone/hardware.cfg` (+ `.tmp`, `.rejected`), sesje,
-  i restartuje urządzenie (`RESET result=ok …`). NVS (w tym GEN1) nie jest dotykany. Uszkodzony
+  obrazie) usuwa `/voxone/admin.cred`, `/voxone/hardware.cfg` i `/voxone/stations.bin`
+  (+ `.tmp`, `.rejected`), sesje, i restartuje urządzenie (`RESET result=ok account=removed
+  config=removed stations=removed restarting=1`). NVS (w tym GEN1) nie jest dotykany. Uszkodzony
   plik konta (`account_corrupt`) blokuje logowanie i setup do resetu. Brak furtki serwisowej w HTTP.
 
 ### Sesje, CSRF, limity
@@ -180,7 +190,8 @@ przyczyny), `429 rate_limited` + `Retry-After`, `409 already_configured`,
   wszystkich — chwilowe, bez trwałej blokady właściciela. Zablokowana próba nie uruchamia KDF.
 - Serwer HTTP (`firmware/net/http_server`, gniazda BSD, wspólny dla urządzenia i hosta):
   nagłówek ≤ 2048 B, ≤ 24 pola, cel ≤ 512 B, tylko `HTTP/1.0`/`1.1`, bez `Transfer-Encoding`
-  (`501`), wymagany `Host`; ciało logowania ≤ 1 KiB, konfiguracji ≤ 4 KiB, odczyty bez ciała.
+  (`501`), wymagany `Host`; ciało logowania ≤ 1 KiB, konfiguracji ≤ 4 KiB, stacji ≤ 2 KiB,
+  `playback` ≤ 1 KiB, odczyty i `DELETE` bez ciała.
   Zbyt duże i nieautoryzowane ciała są odrzucane po nagłówku, bez czytania. Najwyżej 4
   połączenia, 5 s na nagłówek i ciało (`408`), 10 s na wysłanie odpowiedzi, zawsze
   `Connection: close`. Serwer nie loguje żądań (koniec z `E … _parseArguments()` Arduino
@@ -190,6 +201,71 @@ przyczyny), `429 rate_limited` + `Retry-After`, `409 already_configured`,
   `login_rate_limited`, `csrf_reject`, `logout`, `password_changed`, `setup_ok`,
   `factory_reset`), nigdy haseł, kodów ani tokenów; `CONFIG write key=audio_out value=…
   result=… restart_required=…` (wartość spoza katalogu jako `?`). `HTTPSTAT` co 10 s.
+
+## Radio: stacje i odtwarzanie (M3b-2)
+
+`firmware/radio/` (czysty C++, testy `test/test_radio`, `test/http/test_radio_http.py`):
+
+- `station_list` — model i walidacja. Stacja: `id` (liczba 1…4294967294 nadawana przy
+  dodaniu, nigdy ponownie używana, nie zmienia się przy edycji), `name`, `url`. Nazwa: 1–64 bajty
+  UTF-8, bez znaków sterujących (C0, DEL, C1) i spacji na brzegach. URL: `http://`/`https://`,
+  drukowalne ASCII, ≤ 256 znaków, host `[A-Za-z0-9.-_]` albo IPv6 w nawiasach, port 1–65535,
+  bez `\`; dane logowania w URL (`użytkownik:hasło@`) są odrzucane (`url_credentials`) —
+  ewentualny token może być w zapytaniu. Ten sam URL drugi raz: `409 duplicate_url`. Najwyżej
+  64 stacje (`409 stations_full`). Kolejność listy ustala użytkownik (`position` w `PATCH`).
+- Plik `/voxone/stations.bin` (osobny od `hardware.cfg`), format v1: nagłówek 16 B jak w
+  `hardware.cfg` (`VXST`, wersja 1, rozmiar nagłówka 16, długość ładunku ≤ 21 328 B, CRC-32 nagłówka
+  i ładunku), ładunek `next=<id>\n` i linie `<id>\t<url>\t<nazwa>\n` w kolejności listy.
+  `station_store`: odczyt przy starcie nic nie zapisuje (brak pliku = pusta lista, `load=empty`);
+  pozostałość `.tmp` jest usuwana. Pliku, którego nie da się odczytać (`load=rejected`,
+  `reason` jak `crc_mismatch`/`bad_structure`/`too_large`), nic nie nadpisuje: lista jest pusta,
+  a pierwsza zmiana najpierw przenosi go do `stations.rejected` (dowód), potem zapisuje nową
+  listę. Każda zmiana: walidacja na kopii → plik tymczasowy → odczyt kontrolny → `rename` →
+  podmiana w pamięci; błąd (`500 storage_failed`) zostawia plik i listę bez zmian, zmiana bez
+  efektu (`unchanged`) nic nie zapisuje.
+- `radio_player` — odtwarzanie wyłącznie zapisanych stacji (endpoint nie przyjmuje URL), przez
+  kolejkę `audio_control` (jedyny właściciel strumienia):
+  - `play` istniejącej stacji: nowa sesja (także po `error`/`idle`); ta sama stacja już
+    zlecona lub żywa (`connecting`/`playing`/`retrying`/`waiting_network`) → `200 unchanged`;
+  - `next`/`previous` według kolejności listy z zawinięciem (ostatnia → pierwsza i odwrotnie);
+    punkt odniesienia to ostatnio zlecona stacja, a gdy jej już nie ma — stacja aktywnego
+    strumienia, inaczej `next` zaczyna od pierwszej, `previous` od ostatniej; pusta lista
+    `409 no_stations`; jedna stacja grająca → `unchanged`;
+  - `stop`: aktywny lub zlecony strumień → `202`, nic do zatrzymania → `200 unchanged`;
+  - `volume` 0–100 (liczba całkowita), stosowana przez silnik; głośność nie jest zapisywana
+    (po starcie 25 %);
+  - pełna kolejka kontrolera (4) → `429 busy` z `Retry-After: 1`, nic się nie zmienia; brak
+    usługi audio (`audio_none`) → `503 audio_unavailable` (listę można dalej edytować).
+  Z kilku poleceń play/stop czekających w kolejce na jeden krok kontrolera stosowane jest tylko
+  ostatnie (wcześniejsze liczą się jako zastosowane, nie łączą się), więc seria `next` otwiera
+  najwyżej jeden strumień.
+- Usunięcie stacji, która gra albo czeka w kolejce (także w stanie `error`): `409
+  station_in_use` — najpierw `stop`. Zmiana URL grającej stacji nie przerywa strumienia; nowy
+  adres działa od następnego `play` (odpowiedź `appliesOnNextPlay: true`). Restart: lista
+  zostaje, sesje nie, nic nie startuje samo.
+
+Kontrakt asynchroniczny: `202 accepted` znaczy „przyjęte do kolejki” (`ticket` = numer
+polecenia), nie „gra”. Wynik czyta się z `GET /api/v2/audio`: polecenie jest zastosowane, gdy
+`requests.applied ≥ ticket`; wtedy `state` (`connecting`→`playing`, `retrying`, `error` …) i
+`radio.stationId` mówią, co faktycznie robi usługa audio. Żądanie HTTP nie czeka na połączenie
+ze stacją.
+
+Odpowiedzi: `GET`/`POST`/`PATCH`/`DELETE` stacji zwracają listę (`id`, `name`, `url`, `hls`,
+`count`, `limits{maxStations,nameMaxBytes,urlMaxBytes}`, `load{status,reason}`,
+`activeStationId`, `playback`); zapisy dodatkowo `result` (`created`/`changed`/`unchanged`/
+`deleted`), `id`, `appliesOnNextPlay` i listę w `list`. `playback`: `result`, `action`,
+`ticket` (`null` przy `unchanged`), `station{id,name}`, `status` (`/api/v2/audio`). Błędy
+walidacji: `400 invalid_request` (brak/nadmiarowe pola, zły typ), `invalid_action`,
+`invalid_name`, `invalid_url`, `url_credentials`, `invalid_position`, `invalid_volume`;
+`404 station_not_found` (także id spoza zakresu); błędne id w ścieżce (`0`, zera wiodące,
+nie-cyfry, > 4294967295) to `404 not_found` przed uwierzytelnieniem.
+
+Prywatność: URL (mogą zawierać tokeny) zwraca tylko `GET /api/v2/stations` i odpowiedzi zapisów
+administratora; publiczne `GET /api/v2/audio` podaje tylko id i nazwę zapisanej stacji. Logi:
+`RADIO station action=<add|update|delete> id=N result=… [count=N]`, `RADIO playback action=…
+station=N result=… ticket=N` — bez nazw i URL; silnik loguje jak dotąd tylko
+`scheme://host[:port]`. Start: `RADIO stations load=… reason=… count=N max=64 playback=ready|off`;
+`AUDIOSTAT` zawiera `station=<id>` i `req=<applied>/<accepted>`.
 
 ## Wi-Fi na stanowisku (tylko `voxone-bench`)
 
@@ -215,7 +291,7 @@ Stroną hosta jest `scripts/bench_secret.py`: czyta `/data/voxone/secrets/bench_
 proces testowy zeruje po wysłaniu. Test HIL API/WWW: `test/hil/test_l0_http.py`
 (`VOXONE_L0_URL`).
 
-## Audio (M3a, M3b-1)
+## Audio (M3a, M3b-1, M3b-2)
 
 Usługa audio startuje, gdy efektywny `audio_out` = `pcm5102a` (mechanizm `svc.audio_i2s`,
 domyślny dla `voxone-bench`); `audio_none` = brak usługi (`AUDIO service=off`,
@@ -258,7 +334,9 @@ type"` widoczny przy `CORE_DEBUG_LEVEL=1` ([rejestr](../third_party/UPSTREAM-AUD
   Zdarzenia i stan zawierają tylko `scheme://host[:port]`, nigdy pełny URL.
 - `audio_control` — kontroler wątkowo bezpieczny (czysty C++, testowany wątkami): ograniczona
   kolejka 4 poleceń (`busy` przy pełnej), `step()` wyłącznie w zadaniu właściciela, migawka pod
-  mutexem. Silnik i biblioteka są dotykane tylko z jednego zadania, więc nie ma równoległych
+  mutexem. M3b-2: każde przyjęte polecenie dostaje kolejny `ticket`, migawka podaje
+  `requestsAccepted`/`requestsApplied` i `sourceTag` (id stacji zastosowanego `play`); z
+  kilku play/stop czekających na ten sam krok stosowany jest tylko ostatni. Silnik i biblioteka są dotykane tylko z jednego zadania, więc nie ma równoległych
   strumieni ani callbacków starej sesji (adapter przed `connect` zamyka źródło i dostarcza jego
   zaległe zdarzenia).
 - `audioi2s_backend` — jedyne miejsce z obiektem `Audio`; I²S0 BCLK5/LRCK6/DOUT4 (PCM5102A),
@@ -269,7 +347,9 @@ type"` widoczny przy `CORE_DEBUG_LEVEL=1` ([rejestr](../third_party/UPSTREAM-AUD
 
 Sterowanie (tylko `voxone-bench`, flaga `VOXONE_BENCH_AUDIO_CONTROL=1`, wymaga konsoli
 provisioningu; bez flagi `bench_audio_commands` kompiluje się do pustego obiektu —
-`test/py/test_bench_audio_gate.py`). Przez HTTP nie ma sterowania. Linie konsoli USB:
+`test/py/test_bench_audio_gate.py`). Przez HTTP steruje się wyłącznie zapisanymi stacjami po
+zalogowaniu (`POST /api/v2/playback`, sekcja „Radio”); strumień uruchomiony z konsoli nie ma
+`radio.stationId`, ale `stop` z API go zatrzymuje. Linie konsoli USB:
 
 ```
 VXAUDIO1 play <http(s)://…>   VXAUDIO1 stop   VXAUDIO1 volume <0-100>   VXAUDIO1 status

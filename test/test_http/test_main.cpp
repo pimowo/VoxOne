@@ -85,13 +85,20 @@ void test_json_reader() {
   TEST_ASSERT_TRUE(o.find("b")->type == api::JsonField::Type::Null);
   TEST_ASSERT_TRUE(o.find("c")->boolean);
   TEST_ASSERT_FALSE(o.find("d")->boolean);
+  TEST_ASSERT_TRUE(o.parse("{\"v\":0,\"n\":-42,\"m\":999999999999999,\"z\":-0}"));
+  TEST_ASSERT_TRUE(o.find("v")->type == api::JsonField::Type::Integer);
+  TEST_ASSERT_EQUAL_INT64(0, o.find("v")->integer);
+  TEST_ASSERT_EQUAL_INT64(-42, o.find("n")->integer);
+  TEST_ASSERT_EQUAL_INT64(999999999999999LL, o.find("m")->integer);
+  TEST_ASSERT_EQUAL_INT64(0, o.find("z")->integer);
   TEST_ASSERT_TRUE(o.parse("{}"));
   TEST_ASSERT_TRUE(o.fields().empty());
   TEST_ASSERT_TRUE(o.parse("{\"p\":\"za\xc5\xbc\xc3\xb3\xc5\x82\xc4\x87\"}"));
   static const char* const keys[] = {"p", nullptr};
   TEST_ASSERT_TRUE(o.onlyKeys(keys));
   const char* bad[] = {
-      "", "{", "}", "[]", "\"a\"", "{\"a\":1}", "{\"a\":\"x\",}", "{\"a\":\"x\"} {}", "{\"a\":\"x\",\"a\":\"y\"}",
+      "", "{", "}", "[]", "\"a\"", "{\"a\":1.5}", "{\"a\":1e3}", "{\"a\":01}", "{\"a\":-}", "{\"a\":+1}",
+      "{\"a\":1000000000000000}", "{\"a\":--1}", "{\"a\":0x10}", "{\"a\":1E2}", "{\"a\":-01}", "{\"a\":\"x\",}", "{\"a\":\"x\"} {}", "{\"a\":\"x\",\"a\":\"y\"}",
       "{\"a\":{}}", "{\"a\":[]}", "{a:\"x\"}", "{\"a\":'x'}", "{\"a\":\"\\x\"}", "{\"a\":\"\\ud800\"}",
       "{\"a\":\"\\udc00\"}", "{\"a\":\"\\ud800\\u0041\"}", "{\"a\":\"\x01\"}", "{\"a\":\"\xff\"}",
       "{\"a\":\"\xc0\x80\"}", "{\"a\":\"\xed\xa0\x80\"}", "{\"a\":\"\xf4\x90\x80\x80\"}", "{\"a\":\"\xe2\x82\"}",
@@ -138,7 +145,9 @@ struct Rig {
                    nullptr,
                    &auth,
                    [this] { return now; },
-                   {}};
+                   {},
+                   nullptr,
+                   nullptr};
   api::Router router{src};
   std::string sid, csrf;
 

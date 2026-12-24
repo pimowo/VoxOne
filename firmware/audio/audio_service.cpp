@@ -74,11 +74,13 @@ bool begin(const I2sOut& pins, const ServiceConfig& cfg, std::function<bool()> n
 
 bool started() { return gTask != nullptr; }
 
-Error requestPlay(const char* url) { return gCtl ? gCtl->requestPlay(url) : Error::Busy; }
+Error requestPlay(const char* url, uint32_t tag, uint32_t* ticket) {
+  return gCtl ? gCtl->requestPlay(url, tag, ticket) : Error::Busy;
+}
 
-Error requestStop() { return gCtl ? gCtl->requestStop() : Error::Busy; }
+Error requestStop(uint32_t* ticket) { return gCtl ? gCtl->requestStop(ticket) : Error::Busy; }
 
-Error requestVolume(int percent) { return gCtl ? gCtl->requestVolume(percent) : Error::Busy; }
+Error requestVolume(int percent, uint32_t* ticket) { return gCtl ? gCtl->requestVolume(percent, ticket) : Error::Busy; }
 
 Snapshot snapshot() { return gCtl ? gCtl->snapshot() : Snapshot{}; }
 

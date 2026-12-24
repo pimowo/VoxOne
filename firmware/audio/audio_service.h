@@ -30,9 +30,10 @@ bool started();
 
 // Immediate validation (BadUrl / BadVolume), otherwise queued for audioCtl (Busy when the
 // request queue is full). PLAY without network is accepted: the engine waits for it.
-Error requestPlay(const char* url);
-Error requestStop();
-Error requestVolume(int percent);
+// tag/ticket: see audio_control.h (radio station id; ticket of the accepted request).
+Error requestPlay(const char* url, uint32_t tag = 0, uint32_t* ticket = nullptr);
+Error requestStop(uint32_t* ticket = nullptr);
+Error requestVolume(int percent, uint32_t* ticket = nullptr);
 
 Snapshot snapshot();               // latest published state (copy)
 uint32_t audioTaskStackFree();     // bytes, lifetime minimum (AudioTask)

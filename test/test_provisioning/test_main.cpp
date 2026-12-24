@@ -241,7 +241,8 @@ void test_no_storage_write_and_no_network_path() {
                            i.ip = network == "connected" ? "192.0.2.10" : "";
                            return i;
                          },
-                         [](const std::string&, api::Asset&) { return false; }, nullptr, nullptr, {}, {}};
+                         [](const std::string&, api::Asset&) { return false; }, nullptr, nullptr, {}, {},
+                         nullptr, nullptr};
   const std::string configBefore = api::configJson(src);
 
   Rig r;

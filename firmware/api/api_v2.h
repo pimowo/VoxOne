@@ -1,8 +1,11 @@
 // HTTP API v2 and static WWW routing, independent of the socket server (net/http_server).
-// M2c: reads are public as before; the only writes are the local administrator's auth endpoints
-// and PUT/PATCH /api/v2/config/hardware (audio_out), each behind a session, a CSRF token and an
-// Origin check. Route, method, auth, Content-Type and size are decided from the head alone
-// (Router::accept), so a rejected request body is never read. See docs/GEN2_API.md.
+// M2c: public reads; the only writes are the local administrator's auth endpoints and
+// PUT/PATCH /api/v2/config/hardware (audio_out), each behind a session, a CSRF token and an
+// Origin check. M3b-2: the station list (GET needs the session, writes also CSRF) and
+// POST /api/v2/playback (play a saved station by id, next, previous, stop, volume). Route,
+// method, auth, Content-Type and size are decided from the head alone (Router::accept), so a
+// rejected request body is never read. Station URLs appear only in the administrator's
+// /api/v2/stations answers, never in public JSON or logs. See docs/GEN2_API.md.
 #pragma once
 
 #include <cstddef>
@@ -18,6 +21,8 @@
 #include "config/settings_store.h"
 #include "net/http_message.h"
 #include "net/http_server.h"
+#include "radio/radio_player.h"
+#include "radio/station_store.h"
 
 namespace voxone::api {
 
@@ -59,14 +64,20 @@ struct Sources {
   // Local administrator; nullptr = no write API at all (every write answers 503).
   auth::AuthService* auth = nullptr;
   std::function<uint32_t()> nowMs;  // monotonic milliseconds (sessions, limiter)
-  // Non-secret write events for the console log ("CONFIG write ..."); may be empty.
+  // Non-secret write events for the console log ("CONFIG write ...", "RADIO ..."); may be empty.
   std::function<void(const std::string& line)> event;
+  // Station list (nullptr = no station routes) and player (nullptr = no audio service: playback
+  // answers 503 audio_unavailable; the list can still be edited).
+  radio::StationStore* stations = nullptr;
+  radio::RadioPlayer* radio = nullptr;
 };
 
 using Response = net::HttpResponse;
 
 constexpr size_t kAuthBodyMax = 1024;    // setup, login, logout, password
 constexpr size_t kConfigBodyMax = 4096;  // config/hardware
+constexpr size_t kStationBodyMax = 2048;  // stations: name (64 B) + URL (256 B), escapes included
+constexpr size_t kPlaybackBodyMax = 1024;
 constexpr const char* kSessionCookie = "vx_session";
 
 class Router final : public net::HttpHandler {
@@ -88,6 +99,9 @@ std::string catalogJson(const Sources& src);
 std::string configJson(const Sources& src);
 std::string sessionJson(const Sources& src, const auth::SessionView& v);
 std::string systemJson(const Sources& src);
-std::string audioJson(const audio::Snapshot& s);  // never contains the source URL
+// Never contains the source URL; stationName = saved name of s.sourceTag (nullptr = unknown).
+std::string audioJson(const audio::Snapshot& s, const char* stationName = nullptr);
+// Administrator only (contains the URLs).
+std::string stationsJson(const Sources& src);
 
 }  // namespace voxone::api

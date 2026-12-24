@@ -93,6 +93,10 @@ struct Snapshot {
   bool hls = false;               // source treated as HLS (stall limit)
   uint32_t playingSinceMs = 0;
   BackendStatus media;            // codec, bitrate, VU, metadata, counters, failure hints
+  // Set by the Controller in its published copy (the engine leaves them 0):
+  uint32_t sourceTag = 0;         // opaque tag of the applied play request (radio station id), 0 = none
+  uint32_t requestsAccepted = 0;  // tickets handed out so far (each accepted request gets the next)
+  uint32_t requestsApplied = 0;   // tickets applied by the owner task (applied >= t: request t done)
 };
 
 class Engine {

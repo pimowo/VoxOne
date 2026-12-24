@@ -5,6 +5,9 @@
 // Prints "LISTENING <port> load=<status> account=<state>" on stdout. The host stand-in for the
 // device display: the one-time setup code is written to <data_dir>/display_setup_code (outside
 // the emulated LittleFS tree) and never printed. Auth events go to stderr (no secrets).
+// M3b-2: stations in <data_dir>/voxone/stations.bin and a simulated audio backend under the real
+// Engine + Controller (owner thread, 10 ms steps): any saved URL "plays" (PCM frames advance),
+// except hosts ending in ".invalid" (connect fails), so the playback API runs end to end.
 #include <chrono>
 #include <csignal>
 #include <cstdio>
@@ -12,9 +15,15 @@
 #include <cstring>
 #include <fstream>
 #include <random>
+#include <atomic>
 #include <string>
+#include <thread>
 
 #include "api/api_v2.h"
+#include "audio/audio_control.h"
+#include "audio/audio_engine.h"
+#include "radio/radio_player.h"
+#include "radio/station_store.h"
 #include "api/web_assets.h"
 #include "app/mechanisms.h"
 #include "auth/auth_service.h"
@@ -45,6 +54,33 @@ uint32_t argValue(int argc, char** argv, const char* name, uint32_t def) {
 }
 
 volatile std::sig_atomic_t gStop = 0;
+
+// Stand-in for the decoder library: no network, no sound; only the signals the engine reads.
+struct SimBackend final : voxone::audio::AudioBackend {
+  voxone::audio::BackendStatus st;
+  bool connect(const char* url) override {
+    const std::string u = url;
+    const size_t end = u.find_first_of("/?#:", u.find("//") + 2);
+    const std::string host = u.substr(u.find("//") + 2, end == std::string::npos ? std::string::npos : end - u.find("//") - 2);
+    const bool fail = host.size() >= 8 && host.compare(host.size() - 8, 8, ".invalid") == 0;
+    st.httpStatus = 0;
+    st.running = !fail;
+    return !fail;
+  }
+  void stop() override { st.running = false; }
+  void setVolume(uint8_t) override {}
+  void status(voxone::audio::BackendStatus& out) override {
+    if (st.running) {
+      st.pcmFrames += 1152;
+      st.bitrate = 128000;
+      st.sampleRate = 44100;
+      st.channels = 2;
+      st.bitsPerSample = 16;
+      std::snprintf(st.codec, sizeof(st.codec), "%s", "MP3");
+    }
+    out = st;
+  }
+};
 
 }  // namespace
 
@@ -77,7 +113,30 @@ int main(int argc, char** argv) {
     std::ofstream(dataDir + "/display_setup_code") << auth.setupCodeDisplay(nowMs()) << "\n";
   }
 
-  const voxone::api::ServiceStates services{"absent", "absent", "absent", "absent"};
+  voxone::radio::StationStore stations(&fs, "/voxone");
+  stations.load();
+  SimBackend backend;
+  voxone::audio::Engine engine(backend, voxone::audio::WatchdogConfig{}, [] { return true; },
+                               [](const char* line) { std::fprintf(stderr, "AUDIO %s\n", line); });
+  engine.setVolume(30);
+  voxone::audio::Controller controller(engine);
+  voxone::radio::ControllerPort port(controller);
+  voxone::radio::RadioPlayer player(stations, &port);
+  std::atomic<bool> audioStop{false};
+  std::thread audioOwner([&] {  // the host "audioCtl" task
+    uint32_t lastTick = nowMs();
+    while (!audioStop.load()) {
+      const uint32_t now = nowMs();
+      controller.step(now, false);
+      if (now - lastTick >= 50) {
+        lastTick = now;
+        controller.step(now, true);
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+  });
+
+  const voxone::api::ServiceStates services{"absent", "ready", "absent", "absent"};
   const voxone::api::Sources src{ctx,
                                  settings,
                                  board.name,
@@ -93,14 +152,12 @@ int main(int argc, char** argv) {
                                    return i;
                                  },
                                  voxone::api::findWebAsset,
-                                 [] {  // the host has no audio device: an idle service
-                                   voxone::audio::Snapshot s;
-                                   s.volume = 30;
-                                   return s;
-                                 },
+                                 [&controller] { return controller.snapshot(); },
                                  &auth,
                                  nowMs,
-                                 [](const std::string& line) { std::fprintf(stderr, "%s\n", line.c_str()); }};
+                                 [](const std::string& line) { std::fprintf(stderr, "%s\n", line.c_str()); },
+                                 &stations,
+                                 &player};
 
   voxone::api::Router router(src);
   voxone::net::ServerLimits limits;
@@ -116,6 +173,8 @@ int main(int argc, char** argv) {
   std::signal(SIGTERM, [](int) { gStop = 1; });
   std::signal(SIGPIPE, SIG_IGN);
   while (!gStop) server.poll(50);
+  audioStop = true;
+  audioOwner.join();
   const voxone::net::ServerStats& st = server.stats();
   std::fprintf(stderr, "HTTP stats accepted=%u served=%u rejected=%u timeouts=%u malformed=%u\n", st.accepted,
                st.served, st.rejected, st.timeouts, st.malformed);

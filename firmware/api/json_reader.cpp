@@ -40,6 +40,29 @@ class Reader {
     return i_ == s_.size();
   }
 
+  // -?(0|[1-9][0-9]*) with at most kJsonMaxDigits digits; a fraction or exponent is an error.
+  bool integer(int64_t& out) {
+    ws();
+    const bool neg = i_ < s_.size() && s_[i_] == '-';
+    if (neg) ++i_;
+    size_t digits = 0;
+    int64_t v = 0;
+    while (i_ < s_.size() && s_[i_] >= '0' && s_[i_] <= '9') {
+      if (digits == kJsonMaxDigits || (digits == 1 && v == 0)) return false;  // too long / leading zero
+      v = v * 10 + (s_[i_] - '0');
+      ++digits;
+      ++i_;
+    }
+    if (digits == 0) return false;
+    if (i_ < s_.size() && (s_[i_] == '.' || s_[i_] == 'e' || s_[i_] == 'E')) return false;
+    out = neg ? -v : v;
+    return true;
+  }
+  bool number() {
+    ws();
+    return i_ < s_.size() && (s_[i_] == '-' || (s_[i_] >= '0' && s_[i_] <= '9'));
+  }
+
   bool string(std::string& out) {
     ws();
     if (i_ >= s_.size() || s_[i_] != '"') return false;
@@ -204,6 +227,9 @@ bool JsonObject::parse(const std::string& text) {
         f.boolean = true;
       } else if (r.literal("false")) {
         f.type = JsonField::Type::Bool;
+      } else if (r.number()) {
+        f.type = JsonField::Type::Integer;
+        ok = r.integer(f.integer);
       } else {
         ok = false;
       }

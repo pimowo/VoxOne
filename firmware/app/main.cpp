@@ -42,6 +42,8 @@
 #include "net/http_server.h"
 #include "net/wifi_sta.h"
 #include "platform/system_report.h"
+#include "radio/radio_player.h"
+#include "radio/station_store.h"
 #include "storage/data_partition.h"
 #include "storage/littlefs_file_system.h"
 
@@ -75,6 +77,7 @@ voxone::TestPattern gPattern(gPanel);
 voxone::storage::LittleFsFileSystem gFs;
 voxone::storage::MountResult gMount{};
 voxone::config::SettingsStore* gSettings = nullptr;
+voxone::radio::StationStore* gStations = nullptr;
 voxone::api::ServiceStates gServices{"absent", "absent", "absent", "absent"};
 voxone::api::Sources* gApi = nullptr;
 voxone::auth::AuthService* gAuth = nullptr;
@@ -90,6 +93,19 @@ uint32_t gNextFrameMs = 0;
 uint32_t gNextStatusMs = 0;
 
 bool networkUp() { return voxone::net::wifiState() == voxone::net::WifiState::Connected; }
+
+// Radio player -> AudioService (thread-safe facade; the stream is owned by audioCtl).
+class ServicePort final : public voxone::radio::AudioPort {
+ public:
+  voxone::audio::Error play(const char* url, uint32_t tag, uint32_t* ticket) override {
+    return voxone::audio::requestPlay(url, tag, ticket);
+  }
+  voxone::audio::Error stop(uint32_t* ticket) override { return voxone::audio::requestStop(ticket); }
+  voxone::audio::Error volume(int percent, uint32_t* ticket) override {
+    return voxone::audio::requestVolume(percent, ticket);
+  }
+  voxone::audio::Snapshot snapshot() override { return voxone::audio::snapshot(); }
+};
 
 // One write per line, so lines from the audio control task and loop() do not interleave mid-line.
 void printLine(const char* line) {
@@ -202,12 +218,12 @@ void updateNotice(uint32_t now) {
   voxone::auth::secureWipe(code);
 }
 
-// Physical factory reset (native USB console): removes the GEN2 account and hardware config
-// from LittleFS (never NVS), drops all sessions and restarts. Present in every build.
+// Physical factory reset (native USB console): removes the GEN2 account, hardware config and
+// station list from LittleFS (never NVS), drops all sessions and restarts. Present in every build.
 bool factoryResetCommand(const char* line, size_t len) {
   while (len > 0 && (line[len - 1] == '\r' || line[len - 1] == ' ')) --len;
   if (len != std::strlen(kResetCommand) || std::memcmp(line, kResetCommand, len) != 0) return false;
-  bool account = false, config = false;
+  bool account = false, config = false, stations = false;
   {
     ApiLock lock(pdMS_TO_TICKS(3000));
     if (!lock.held()) {
@@ -215,11 +231,13 @@ bool factoryResetCommand(const char* line, size_t len) {
       return true;
     }
     config = gSettings != nullptr && gSettings->factoryReset();
+    stations = gStations != nullptr && gStations->factoryReset();
     account = gAuth != nullptr && gAuth->factoryReset(millis(), false);
   }
-  char out[96];
-  std::snprintf(out, sizeof(out), "RESET result=%s account=%s config=%s restarting=1", account && config ? "ok" : "error",
-                account ? "removed" : "failed", config ? "removed" : "failed");
+  char out[112];
+  std::snprintf(out, sizeof(out), "RESET result=%s account=%s config=%s stations=%s restarting=1",
+                account && config && stations ? "ok" : "error", account ? "removed" : "failed",
+                config ? "removed" : "failed", stations ? "removed" : "failed");
   printLine(out);
   Serial.flush();
   delay(200);
@@ -453,6 +471,16 @@ void setup() {
                 static_cast<unsigned>(voxone::auth::SessionConfig{}.capacity),
                 static_cast<unsigned long>(voxone::auth::SessionConfig{}.idleMs / 1000),
                 static_cast<unsigned long>(voxone::auth::SessionConfig{}.maxAgeMs / 1000));
+  // Radio (M3b-2): the saved station list (no write at boot) and the player on the audio service.
+  static voxone::radio::StationStore stations(gMount.ok() ? &gFs : nullptr, kConfigDir);
+  gStations = &stations;
+  stations.load();
+  static ServicePort servicePort;
+  static voxone::radio::RadioPlayer player(stations, audioUp ? &servicePort : nullptr);
+  Serial.printf("RADIO stations load=%s reason=%s count=%u max=%u playback=%s\n",
+                voxone::radio::storeLoadId(stations.loadStatus()),
+                voxone::radio::stationDecodeId(stations.decodeError()), static_cast<unsigned>(stations.list().size()),
+                static_cast<unsigned>(voxone::radio::kMaxStations), audioUp ? "ready" : "off");
   static voxone::api::Sources api{gCtx,
                                   settings,
                                   gBoard.name,
@@ -463,7 +491,9 @@ void setup() {
                                           : std::function<voxone::audio::Snapshot()>(),
                                   gAuth,
                                   [] { return static_cast<uint32_t>(millis()); },
-                                  [](const std::string& line) { printLine(line.c_str()); }};
+                                  [](const std::string& line) { printLine(line.c_str()); },
+                                  &stations,
+                                  &player};
   gApi = &api;
 #if VOXONE_BENCH_PROVISIONING
   Serial.println("NET wifi=off reason=awaiting-console-provisioning");
@@ -522,15 +552,16 @@ void loop() {
     if (voxone::audio::started()) {
       const voxone::audio::Snapshot a = voxone::audio::snapshot();
       Serial.printf("AUDIOSTAT state=%s error=%s cause=%s class=%s retries=%u/%u session=%lu attempts=%lu "
-                    "recoveries=%lu codec=%s bitrate=%lu vu=%u,%u frames=%lu audio_task_stack_free=%lu "
-                    "ctl_stack_free=%lu\n",
+                    "recoveries=%lu codec=%s bitrate=%lu vu=%u,%u frames=%lu station=%lu req=%lu/%lu "
+                    "audio_task_stack_free=%lu ctl_stack_free=%lu\n",
                     voxone::audio::stateId(a.state), voxone::audio::errorId(a.error), voxone::audio::errorId(a.cause),
                     voxone::audio::errorClassId(a.errorClass), static_cast<unsigned>(a.retries),
                     static_cast<unsigned>(a.maxRetries), static_cast<unsigned long>(a.session),
                     static_cast<unsigned long>(a.attempts), static_cast<unsigned long>(a.recoveries),
                     a.media.codec[0] ? a.media.codec : "-", static_cast<unsigned long>(a.media.bitrate),
                     static_cast<unsigned>(a.media.vuLeft), static_cast<unsigned>(a.media.vuRight),
-                    static_cast<unsigned long>(a.media.pcmFrames),
+                    static_cast<unsigned long>(a.media.pcmFrames), static_cast<unsigned long>(a.sourceTag),
+                    static_cast<unsigned long>(a.requestsApplied), static_cast<unsigned long>(a.requestsAccepted),
                     static_cast<unsigned long>(voxone::audio::audioTaskStackFree()),
                     static_cast<unsigned long>(voxone::audio::controlTaskStackFree()));
     }

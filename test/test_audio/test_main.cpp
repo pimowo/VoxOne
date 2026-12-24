@@ -691,9 +691,12 @@ void test_controller_queue_and_snapshot() {
   TEST_ASSERT_EQUAL_STRING("idle", stateId(ctl.snapshot().state));  // nothing applied before step()
   ctl.step(0, false);
   TEST_ASSERT_EQUAL_UINT32(4, ctl.applied());
+  TEST_ASSERT_EQUAL_UINT32(2, ctl.superseded());  // play + stop replaced by the last play (M3b-2)
   const Snapshot s = ctl.snapshot();
   TEST_ASSERT_EQUAL_STRING("waiting_network", stateId(s.state));
-  TEST_ASSERT_EQUAL_UINT32(2, s.session);
+  TEST_ASSERT_EQUAL_UINT32(1, s.session);  // one session for the whole burst
+  TEST_ASSERT_EQUAL_UINT32(4, s.requestsAccepted);
+  TEST_ASSERT_EQUAL_UINT32(4, s.requestsApplied);
   TEST_ASSERT_EQUAL(30, s.volume);
   r.net = true;
   ctl.step(100, true);
@@ -750,7 +753,9 @@ void test_controller_threads_no_parallel_sessions() {
   owner.join();
   TEST_ASSERT_EQUAL_UINT32(0, badState.load());
   TEST_ASSERT_EQUAL(0, r.be.overlaps);                         // never two open sources
-  TEST_ASSERT_EQUAL_UINT32(plays.load(), ctl.snapshot().session);  // every accepted play = one session
+  // Every play that was not superseded by a later play/stop in the same step = one session.
+  TEST_ASSERT_TRUE(ctl.snapshot().session <= plays.load());
+  TEST_ASSERT_TRUE(ctl.snapshot().session >= 1);
   TEST_ASSERT_EQUAL_UINT32(4 * 400 - busy.load(), ctl.applied());
 }
 
@@ -845,7 +850,8 @@ void test_audio_json_is_read_only_state_without_url() {
       "\"httpStatus\":0,\"retries\":0,\"maxRetries\":10,\"retryInMs\":0,\"session\":1,\"attempts\":1,"
       "\"recoveries\":0,\"volume\":40,\"source\":true,\"hls\":false,\"codec\":\"MP3\",\"bitrate\":128000,"
       "\"sampleRate\":44100,\"channels\":2,\"bitsPerSample\":16,\"pcmFrames\":1152,\"libraryReconnects\":0,"
-      "\"vu\":{\"left\":120,\"right\":110},\"station\":null,\"title\":\"T \\\"q\\\"\"}",
+      "\"vu\":{\"left\":120,\"right\":110},\"station\":null,\"title\":\"T \\\"q\\\"\","
+      "\"radio\":{\"stationId\":null,\"stationName\":null},\"requests\":{\"accepted\":0,\"applied\":0}}",
       j.c_str());
   assertNoSecrets(j);
   TEST_ASSERT_TRUE(j.find("radio.example") == std::string::npos);

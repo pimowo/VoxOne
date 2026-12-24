@@ -34,5 +34,12 @@ setup w `<data>/display_setup_code` (zastępstwo wyświetlacza; ścieżka w `VOX
 Na L0 procedurę auth wykonuje `test/hil/l0_auth_flow.py`, importowany przez orkiestrator HIL,
 który trzyma hasła i kod setup wyłącznie w pamięci.
 
+M3b-2 (stacje i odtwarzanie): `test_radio` (walidacja nazw/URL, limity, id, CRUD, kolejność,
+format `VXST`/CRC/uszkodzone pliki, magazyn z awariami zapisu, odtwarzacz na prawdziwym
+`Controller` + silniku z fałszywym backendem: brzegi kolejki, seria poleceń = jeden strumień,
+wątki, macierz auth/CSRF/origin dla nowych tras), `http/test_radio_http.py` (przepływ przez
+gniazda z symulowanym backendem audio w serwerze hosta, wynik odczytywany z `GET /api/v2/audio`,
+nieautoryzowane zapisy bez skutków, restart, uszkodzony plik, brak URL w logach i publicznym JSON).
+
 Testy GEN1 (125) i bramka G1–G7 pozostają na tagu `gen1-r11c-hw07`. Manifest przyjmie je
 później jako kolejne wpisy z własnym `area`.

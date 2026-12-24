@@ -282,7 +282,8 @@ class AuthHttpTest(unittest.TestCase):
             (b'{"audio_out":"pcm5102a"} x', 400, "invalid_json"),
             (b'{"audio_out":"a","audio_out":"b"}', 400, "invalid_json"),
             (b'["audio_out"]', 400, "invalid_json"),
-            (b'{"audio_out":1}', 400, "invalid_json"),
+            (b'{"audio_out":1}', 400, "invalid_request"),  # integers parse since M3b-2; wrong type
+            (b'{"audio_out":1.5}', 400, "invalid_json"),
             (b'{"audio_out":"\xff"}', 400, "invalid_json"),
             (b'{"audio_out":"\\ud800"}', 400, "invalid_json"),
             (b"{}", 400, "invalid_request"),

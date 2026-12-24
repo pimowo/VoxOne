@@ -180,7 +180,11 @@ class ApiHttpTest(unittest.TestCase):
         self.assertEqual(set(audio), {
             "api", "state", "error", "cause", "errorClass", "httpStatus", "retries", "maxRetries", "retryInMs",
             "session", "attempts", "recoveries", "volume", "source", "hls", "codec", "bitrate", "sampleRate",
-            "channels", "bitsPerSample", "pcmFrames", "libraryReconnects", "vu", "station", "title"})
+            "channels", "bitsPerSample", "pcmFrames", "libraryReconnects", "vu", "station", "title",
+            "radio", "requests"})
+        # M3b-2: the saved station (id + name only) and request progress; nothing requested yet.
+        self.assertEqual(audio["radio"], {"stationId": None, "stationName": None})
+        self.assertEqual(audio["requests"], {"accepted": 0, "applied": 0})
         text = body.decode("utf-8").lower()
         for word in ("url", "http:", "https:", "://", "host", "token"):
             self.assertNotIn(word, text)
