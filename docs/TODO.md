@@ -13,7 +13,9 @@ ten kod nie istnieje.
   dla `audio_out`): potwierdzić przez OWNER, że kod `SETUP XXXXX-XXXXX` jest czytelny na TFT L0
   (HIL widzi tylko konsolę USB); decyzja architekta, czy setup przez stronę z kodem z
   wyświetlacza spełnia wymóg „bez formularza rejestracji przez LAN”; HTTPS/`Secure` cookie
-  (dziś jawne HTTP w LAN, udokumentowane w GEN2_API.md) jako osobny zakres.
+  (dziś jawne HTTP w LAN, udokumentowane w GEN2_API.md) jako osobny zakres. Dowody HIL L0
+  (`ffeded0`, pełny przepływ auth, restart, factory reset, NVS, skan sekretów):
+  `VOXONE-GEN2-09-M2C-20261224T184111Z`.
 - [ ] <a id="g2-audio"></a> **G2-AUDIO** (M3b-2) Odtwarzacz: kolejka/stacje i sterowanie poza
   konsolą stanowiska (podstawa auth z M2c jest gotowa: sesja + CSRF). Krótka utrata Wi-Fi (5 s) daje dziś ok. 13 s ciszy
   (bufor biblioteki przy strumieniu na żywo jest płytki; odzyskuje watchdog postępu 10 s) —
