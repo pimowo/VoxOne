@@ -2,10 +2,13 @@
 # Offsets/sizes as in the VOX-GEN2-01/02 spike and M2a, so flashing GEN2 does not move or erase
 # NVS, otadata or the app slots. GEN2 never reads GEN1 NVS (Config v7, Wi-Fi).
 # "voxone" = GEN2 data partition, LittleFS (M2b), mounted by firmware/storage/data_partition.
+# No coredump partition (VOX-GEN2-07): the framework is built with coredump-to-flash, and a panic
+# dump of task stacks could persist Wi-Fi credentials. Without the partition the dump is never
+# written (boot logs "No core dump partition found"); the panic log on the console stays.
+# 0xFE0000..0x1000000 is left unallocated so the voxone partition does not move.
 # Name,   Type, SubType,  Offset,   Size
 nvs,      data, nvs,      0x9000,   0x5000
 otadata,  data, ota,      0xE000,   0x2000
 app0,     app,  ota_0,    0x10000,  0x600000
 app1,     app,  ota_1,    0x610000, 0x600000
 voxone,   data, littlefs, 0xC10000, 0x3D0000
-coredump, data, coredump, 0xFE0000, 0x20000

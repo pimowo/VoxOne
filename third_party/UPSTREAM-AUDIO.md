@@ -23,8 +23,9 @@ aktualizuje się świadomie razem z nią. Nic nie jest wysyłane do upstream bez
 decyzji OWNER. Stan upstream na podstawie lokalnego klonu: master `60148c1`
 (2026-12-22); żaden tag poza 4.0.1 nie zawiera backportów.
 
-W M2a biblioteka nie jest linkowana do obrazu (odtwarzanie audio jest poza zakresem);
-integracja z buildem `voxone-bench` należy do M2b.
+Od M3a biblioteka jest linkowana do `voxone-bench`: `scripts/audio_lib.py` materializuje
+4.0.1 + P0–P9 do `.pio/audioi2s` przez `audio_patchset.py apply` i sprawdza hash drzewa z
+locka; łatki i `third_party/` się nie zmieniają.
 
 | # | Plik | sha256 | Cel | Test | Kryterium usunięcia | Stan upstream |
 |---|---|---|---|---|---|---|

@@ -166,6 +166,30 @@ std::string systemJson(const Sources& src) {
   return w.str();
 }
 
+std::string audioJson(const audio::Snapshot& s) {
+  const audio::BackendStatus& m = s.media;
+  JsonWriter w;
+  w.beginObject()
+      .field("api", kApi)
+      .field("state", audio::stateId(s.state))
+      .field("error", audio::errorId(s.error))
+      .field("cause", audio::errorId(s.cause))
+      .field("retries", static_cast<uint32_t>(s.retries))
+      .field("volume", static_cast<uint32_t>(s.volume))
+      .field("source", s.hasSource);  // whether a stream is requested; the URL is never exposed
+  w.field("codec", m.codec[0] ? m.codec : nullptr)
+      .field("bitrate", m.bitrate)
+      .field("sampleRate", m.sampleRate)
+      .field("channels", static_cast<uint32_t>(m.channels))
+      .field("bitsPerSample", static_cast<uint32_t>(m.bitsPerSample))
+      .field("pcmFrames", m.pcmFrames);
+  w.key("vu").beginObject().field("left", static_cast<uint32_t>(m.vuLeft));
+  w.field("right", static_cast<uint32_t>(m.vuRight)).endObject();
+  w.field("station", m.station[0] ? m.station : nullptr).field("title", m.title[0] ? m.title : nullptr);
+  w.endObject();
+  return w.str();
+}
+
 Response handle(const Sources& src, const std::string& method, const std::string& path) {
   if (method != "GET") {
     Response r = error(405, "method_not_allowed", "API v2 i strona są tylko do odczytu (GET)");
@@ -175,6 +199,7 @@ Response handle(const Sources& src, const std::string& method, const std::string
   if (path == "/api/v2/catalog") return json(200, catalogJson(src));
   if (path == "/api/v2/config") return json(200, configJson(src));
   if (path == "/api/v2/system") return json(200, systemJson(src));
+  if (path == "/api/v2/audio" && src.audio) return json(200, audioJson(src.audio()));
   if (path.rfind("/api/", 0) == 0) return error(404, "not_found", "Nieznany zasób API");
 
   Asset a;

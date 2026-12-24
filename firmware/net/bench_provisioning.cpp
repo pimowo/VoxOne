@@ -119,7 +119,8 @@ Error parseLine(const char* line, size_t len, Credentials& out) {
   return e;
 }
 
-Console::Console(Start start, Reply reply) : start_(std::move(start)), reply_(std::move(reply)) {
+Console::Console(Start start, Reply reply, Other other)
+    : start_(std::move(start)), reply_(std::move(reply)), other_(std::move(other)) {
   secureZero(line_, sizeof(line_));
   creds_.wipe();
 }
@@ -176,6 +177,7 @@ void Console::finishLine() {
     silent = true;  // empty line
   } else {
     e = parseLine(line_, len_, creds_);
+    if (e == Error::UnknownCommand && other_ && other_(line_, len_)) silent = true;  // handled elsewhere
     if (e == Error::None && attempted_) e = Error::AlreadyStarted;
     if (e == Error::None) {
       attempted_ = true;  // one attempt per boot; restart to retry

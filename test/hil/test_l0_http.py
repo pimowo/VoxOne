@@ -1,4 +1,5 @@
-"""HIL test: API v2 and the "Sprzęt" page served by voxone-bench on the real L0 (G2-NET-HIL).
+"""HIL test: API v2 (incl. read-only /api/v2/audio, M3a) and the "Sprzęt" page served by voxone-bench
+on the real L0 (G2-NET-HIL).
 
 Needs VOXONE_L0_URL (http://<L0 address>, no credentials in it). L0 must be running voxone-bench
 connected to Wi-Fi (credentials given on the USB console into RAM, see docs/HIL_LAB.md and
@@ -21,7 +22,7 @@ REPO = Path(__file__).resolve().parents[2]
 BASE = os.environ.get("VOXONE_L0_URL", "").rstrip("/")
 ARTIFACTS = Path(os.environ["VOXONE_TEST_ARTIFACTS"]) if os.environ.get("VOXONE_TEST_ARTIFACTS") else None
 REQUESTS = max(20, int(os.environ.get("VOXONE_L0_REQUESTS", "60")))
-ENDPOINTS = ("/api/v2/system", "/api/v2/catalog", "/api/v2/config")
+ENDPOINTS = ("/api/v2/system", "/api/v2/catalog", "/api/v2/config", "/api/v2/audio")
 WRITE_BODY = b'{"display":"ssd1322_256x64","audio_out":"pcm5102a"}'
 
 
@@ -66,6 +67,14 @@ class L0HttpTest(unittest.TestCase):
         text = json.dumps(system).lower()
         for word in ("ssid", "psk", "pass", "token", "secret", "key"):
             self.assertNotIn(word, text)
+
+    def test_01b_audio_state_without_url(self):
+        audio, body = self.get_json("/api/v2/audio")
+        self.assertIn(audio["state"], ("idle", "connecting", "playing", "retrying", "error"))
+        self.assertTrue(0 <= audio["volume"] <= 100)
+        self.assertEqual(set(audio["vu"]), {"left", "right"})
+        for word in (b"http", b"url", b"token"):
+            self.assertNotIn(word, body.lower())
 
     def test_02_catalog_matches_code(self):
         catalog, body = self.get_json("/api/v2/catalog")

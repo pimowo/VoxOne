@@ -9,6 +9,7 @@
 #include <utility>
 #include <vector>
 
+#include "audio/audio_engine.h"
 #include "config/capabilities.h"
 #include "config/settings_store.h"
 
@@ -47,6 +48,8 @@ struct Sources {
   const ServiceStates& services;
   std::function<SystemInfo()> system;
   std::function<bool(const std::string& path, Asset& out)> asset;  // "/", "/app.mjs", ...
+  // Audio service state for /api/v2/audio (read-only); empty = no audio service in this image.
+  std::function<audio::Snapshot()> audio;
 };
 
 struct Response {
@@ -65,5 +68,6 @@ Response handle(const Sources& src, const std::string& method, const std::string
 std::string catalogJson(const Sources& src);
 std::string configJson(const Sources& src);
 std::string systemJson(const Sources& src);
+std::string audioJson(const audio::Snapshot& s);  // never contains the source URL
 
 }  // namespace voxone::api

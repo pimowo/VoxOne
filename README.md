@@ -1,10 +1,12 @@
 # VoxOne — GEN2 (gałąź `gen2`)
 
-Nowe, czyste firmware VoxOne dla ESP32-S3. Stan **M2b**: szkielet platformy, start, panel
+Nowe, czyste firmware VoxOne dla ESP32-S3. Stan **M3a**: szkielet platformy, start, panel
 ST7796S z wzorem testowym orientacji, partycja danych LittleFS, wersjonowana konfiguracja
-sprzętu, jeden katalog możliwości oraz API v2 i strona „Sprzęt” (tylko odczyt) — opis w
-[docs/GEN2_API.md](docs/GEN2_API.md). Brak odtwarzania audio, wejść, menu, BT i zapisu przez
-sieć — te warstwy powstają w kolejnych etapach (lista prac: [docs/TODO.md](docs/TODO.md)).
+sprzętu, jeden katalog możliwości, API v2 i strona „Sprzęt” (tylko odczyt) oraz pierwsza
+usługa radia internetowego (ESP32-audioI2S 4.0.1 + P0–P9, PCM5102A) sterowana na stanowisku
+z konsoli USB — opis w [docs/GEN2_API.md](docs/GEN2_API.md). Brak wejść, menu, BT, DLNA i
+zapisu przez sieć — te warstwy powstają w kolejnych etapach (lista prac:
+[docs/TODO.md](docs/TODO.md)).
 
 Aplikacja GEN1 (profile DIN0/S0/M0/L0, `src/`, WWW, 125 testów, bramka G1–G7) jest
 zamrożona na tagu `gen1-r11c-hw07` i na `main`; na `gen2` nie jest kompilowana ani
@@ -23,12 +25,13 @@ opisują GEN1 (wyjątek: `GEN2_API.md`). `reference/` jest tylko do odczytu.
 | `firmware/storage/` | partycja danych LittleFS i dostęp do plików |
 | `firmware/api/` | router API v2 (tylko odczyt), JSON, zasoby WWW |
 | `firmware/net/` | Wi-Fi STA stanowiska (bez NVS), provisioning z konsoli USB do RAM (tylko `voxone-bench`), adapter serwera HTTP |
+| `firmware/audio/` | silnik odtwarzania z watchdogiem strumienia, adapter ESP32-audioI2S, usługa audio, polecenia konsoli `VXAUDIO1` (tylko `voxone-bench`) |
 | `firmware/app/` | `setup()/loop()`, wersja, rejestr mechanizmów, wzór testowy |
 | `web/` | strona „Sprzęt” (HTML/CSS/JS, bez frameworków), osadzana przy buildzie |
 | `third_party/` | upstream ESP32-audioI2S 4.0.1 bez zmian + seria P0–P9 ([rejestr](third_party/UPSTREAM-AUDIO.md)) |
-| `partitions/` | tablica partycji 16 MB (OTA app0/app1, NVS, coredump, dane) |
+| `partitions/` | tablica partycji 16 MB (OTA app0/app1, NVS, dane; bez coredump) |
 | `test/` | testy GEN2 i ich [manifest](test/README.md) |
-| `scripts/` | `gen2_tests.py` (brama testów), `embed_web.py`, `build_id.py`, `bench_secret.py` (sekret Wi-Fi stanowiska → linia konsoli), `audio_patchset.py`, narzędzia stanowiska HIL |
+| `scripts/` | `gen2_tests.py` (brama testów), `embed_web.py`, `build_id.py`, `bench_secret.py` (sekret Wi-Fi stanowiska → linia konsoli), `audio_patchset.py`, `audio_lib.py` (biblioteka audio do buildu), narzędzia stanowiska HIL |
 
 ## Target
 

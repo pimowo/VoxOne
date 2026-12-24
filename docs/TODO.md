@@ -14,10 +14,15 @@ ten kod nie istnieje.
   okazji warstwy HTTP: Arduino `WebServer` parsuje ciało żądań POST/PUT/PATCH przed odpowiedzią
   405 i loguje `E … _parseArguments(): arg missing value` (G2-NET-HIL, pakiet
   `VOXONE-GEN2-06-NET-HIL-20261224T110032Z`); ustalić limit ciała i odrzucanie przed parsowaniem.
-- [ ] <a id="g2-audio"></a> **G2-AUDIO** (M3) Włączyć zweryfikowane ESP32-audioI2S 4.0.1 + P0–P9
-  do buildu `voxone-bench` (materializacja `scripts/audio_patchset.py`, bez edycji
-  `third_party/`), usługa audio i mechanizm wyjścia PCM5102A; status w katalogu zmienić dopiero
-  razem z działającym kodem i testem.
+- [ ] <a id="g2-audio-hil"></a> **G2-AUDIO-HIL** (M3a) Na L0: obraz `voxone-bench` z usługą audio
+  (tablica partycji bez coredump + app0), provisioning RAM, publiczny strumień MP3/AAC w stanie
+  PLAYING z bitrate/VU > 0 bez resetów, błędy (404, odmowa połączenia, nie-audio, cichy serwer)
+  bez fałszywego PLAYING, stop/start, restart bez autoodtwarzania i bez Wi-Fi, NVS bez nowych
+  kluczy; odsłuch potwierdza OWNER. Kod i testy hosta: `firmware/audio/`, `test/test_audio`.
+- [ ] <a id="g2-audio"></a> **G2-AUDIO** (M3b) Pozycja `pcm5102a` w katalogu/konfiguracji nadal
+  `planned` — przełączyć na działającą razem z mechanizmem wyjścia wybieranym z konfiguracji
+  (dziś usługa startuje na stałe z `board.audioOut`). Pełniejszy reconnect i watchdogi HLS/M4A,
+  sterowanie poza konsolą stanowiska dopiero z G2-AUTH.
 - [ ] <a id="g2-tests"></a> **G2-TESTS** (M2c/M3) Przejrzeć 125 testów GEN1 (tag
   `gen1-r11c-hw07`) i przyjąć do `test/manifest.json` tylko te, które dotyczą kodu GEN2; bez
   harnessów wycinających funkcje z tekstu źródła.

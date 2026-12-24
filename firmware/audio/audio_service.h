@@ -1,0 +1,40 @@
+// AudioService (M3a): owns the decoder backend and the engine in one FreeRTOS task ("audioCtl").
+// Every library call happens in that task; other tasks use this thread-safe facade: requests
+// are queued (non-blocking), the state is read from a snapshot published by the task.
+// Device only (FreeRTOS + ESP32-audioI2S); the logic lives in audio_engine (host-tested).
+#pragma once
+
+#include <cstdint>
+#include <functional>
+
+#include "audio/audio_engine.h"
+#include "board/board.h"
+
+namespace voxone::audio {
+
+struct ServiceConfig {
+  uint8_t audioTaskCore = 0;          // library AudioTask (decode + I2S); S1b measurements: core 0
+  uint8_t controlTaskCore = 1;        // audioCtl: network read, events, watchdog
+  uint32_t controlStackBytes = 8192;
+  uint8_t controlPriority = 2;        // above loopTask (1), equal to AudioTask (2) on the other core
+  uint8_t initialVolume = 25;         // percent; nothing plays until requested
+  uint32_t tickMs = 50;               // engine/watchdog period
+  WatchdogConfig watchdog;
+};
+
+using Printer = void (*)(const char* line);  // console sink, called from audioCtl
+
+bool begin(const I2sOut& pins, const ServiceConfig& cfg, std::function<bool()> networkUp, Printer print);
+bool started();
+
+// Immediate validation (BadUrl / NoNetwork / BadVolume), otherwise queued for audioCtl
+// (Busy when the request queue is full).
+Error requestPlay(const char* url);
+Error requestStop();
+Error requestVolume(int percent);
+
+Snapshot snapshot();               // latest published state (copy)
+uint32_t audioTaskStackFree();     // bytes, lifetime minimum (AudioTask)
+uint32_t controlTaskStackFree();   // bytes, lifetime minimum (audioCtl)
+
+}  // namespace voxone::audio

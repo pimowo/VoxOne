@@ -128,11 +128,29 @@ class ApiHttpTest(unittest.TestCase):
         sysinfo = json.loads(text)
         self.assertEqual(sysinfo["product"], "voxone")
 
+    def test_audio_state_is_read_only_and_has_no_url(self):
+        s = self.start()
+        status, headers, body = s.request("/api/v2/audio")
+        self.assertEqual(status, 200)
+        self.assertTrue(headers["Content-Type"].startswith("application/json"))
+        audio = json.loads(body)
+        self.assertEqual(audio["api"], "voxone.v2")
+        self.assertEqual((audio["state"], audio["error"], audio["source"]), ("idle", "none", False))
+        self.assertEqual(audio["volume"], 30)
+        self.assertIsNone(audio["codec"])
+        self.assertEqual(set(audio["vu"]), {"left", "right"})
+        for word in ("url", "http", "host", "token"):
+            self.assertNotIn(word, body.decode("utf-8").lower())
+        for method in ("POST", "PUT"):
+            status, _, _ = s.request("/api/v2/audio", method=method, body=b"VXAUDIO1 stop")
+            self.assertEqual(status, 405)
+        self.assertEqual(s.request("/api/v2/audio/play")[0], 404)
+
     def test_no_write_path(self):
         s = self.start()
         before = s.request("/api/v2/config")[2]
         for method in ("POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"):
-            for path in ("/api/v2/config", "/api/v2/catalog", "/api/v2/config/display", "/"):
+            for path in ("/api/v2/config", "/api/v2/catalog", "/api/v2/config/display", "/api/v2/audio", "/"):
                 status, headers, body = s.request(path, method=method, body=b'{"display":"ssd1322_256x64"}'
                                                   if method in ("POST", "PUT", "PATCH") else None)
                 self.assertEqual(status, 405, f"{method} {path}")

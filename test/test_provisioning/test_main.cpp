@@ -180,6 +180,39 @@ void test_console_errors_and_overflow() {
   TEST_ASSERT_TRUE(r.console.clean());
 }
 
+// Other bench commands (VXAUDIO1, M3a) share the console: not-VXWIFI1 lines go to the handler,
+// which replies itself; VXWIFI1 lines never reach it; the buffer is wiped either way.
+void test_console_routes_other_commands() {
+  std::vector<std::string> other;
+  std::vector<std::string> replies;
+  Console console([](const Credentials&) { return true; }, [&](const char* r) { replies.emplace_back(r); },
+                  [&](const char* l, size_t n) {
+                    other.emplace_back(l, n);
+                    return std::string(l, n).rfind("VXAUDIO1 ", 0) == 0;
+                  });
+  auto send = [&](const std::string& s) {
+    for (unsigned char ch : s) console.feed(ch);
+  };
+  const std::string play = "VXAUDIO1 play http://radio.example/" + std::string(kConsoleLineMax - 36, 'a');
+  TEST_ASSERT_EQUAL(kConsoleLineMax - 1, play.size());
+  send(play + "\r\n");
+  send("VXAUDIO1 status\n");
+  TEST_ASSERT_EQUAL(0u, replies.size());
+  TEST_ASSERT_EQUAL(2u, other.size());
+  TEST_ASSERT_EQUAL_STRING((play + "\r").c_str(), other[0].c_str());
+  TEST_ASSERT_TRUE(console.clean());
+  send("ls\n");  // not handled by the other set either
+  TEST_ASSERT_EQUAL(3u, other.size());
+  TEST_ASSERT_EQUAL_STRING("PROV result=error code=unknown_command", replies.back().c_str());
+  send(line("a", "1234567") + "\n");  // VXWIFI1 errors stay with provisioning
+  TEST_ASSERT_EQUAL(3u, other.size());
+  TEST_ASSERT_EQUAL_STRING("PROV result=error code=password_length", replies.back().c_str());
+  send(play + "aa\n");  // over the buffer: line_too_long, not routed
+  TEST_ASSERT_EQUAL(3u, other.size());
+  TEST_ASSERT_EQUAL_STRING("PROV result=error code=line_too_long", replies.back().c_str());
+  TEST_ASSERT_TRUE(console.clean());
+}
+
 void test_console_start_failure_is_one_attempt() {
   Rig r;
   r.startResult = false;
@@ -208,7 +241,7 @@ void test_no_storage_write_and_no_network_path() {
                            i.ip = network == "connected" ? "192.0.2.10" : "";
                            return i;
                          },
-                         [](const std::string&, api::Asset&) { return false; }};
+                         [](const std::string&, api::Asset&) { return false; }, nullptr};
   const std::string configBefore = api::configJson(src);
 
   Rig r;
@@ -242,6 +275,7 @@ int main() {
   RUN_TEST(test_console_starts_once_and_never_echoes);
   RUN_TEST(test_console_wipes_credentials_after_start);
   RUN_TEST(test_console_errors_and_overflow);
+  RUN_TEST(test_console_routes_other_commands);
   RUN_TEST(test_console_start_failure_is_one_attempt);
   RUN_TEST(test_no_storage_write_and_no_network_path);
   return UNITY_END();

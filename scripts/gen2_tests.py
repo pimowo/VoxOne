@@ -32,6 +32,7 @@ HOST_SOURCES = [
     "firmware/config/catalog.cpp", "firmware/config/capabilities.cpp", "firmware/config/selection.cpp",
     "firmware/config/config_file.cpp", "firmware/config/crc32.cpp", "firmware/config/settings_store.cpp",
     "firmware/api/api_v2.cpp", "firmware/api/json_writer.cpp", "firmware/app/mechanisms.cpp",
+    "firmware/audio/audio_engine.cpp",
     "firmware/board/voxone_bench.cpp", "test/support/host_api_server.cpp",
 ]
 ABI_FLAGS = {"native": [], "native-uchar": ["-funsigned-char"]}

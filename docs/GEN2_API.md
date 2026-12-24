@@ -94,6 +94,7 @@ Kody odmowy zmiany: `unknown_id`, `wrong_category`, `planned`, `unavailable`,
 | `GET /api/v2/catalog` | kategorie, pozycje ze stanem dostępności i powodem, `capabilities` |
 | `GET /api/v2/config` | `format`, `load`, `stored`, `effective`, `default`, `issues`, `restartRequired`, `services`, `writable:false` |
 | `GET /api/v2/system` | produkt, firmware, build, płyta, chip, pamięć, magazyn, stan sieci (bez sekretów) |
+| `GET /api/v2/audio` | stan usługi audio: `state`, `error`, `cause`, `retries`, `volume`, `source` (bool), `codec`, `bitrate`, `sampleRate`, `channels`, `bitsPerSample`, `pcmFrames`, `vu{left,right}`, `station`, `title`; bez URL; tylko gdy usługa audio wystartowała |
 | `GET /`, `/app.mjs`, `/view.mjs`, `/app.css` | strona „Sprzęt” (pliki z `web/`, osadzane przy buildzie) |
 
 Każda inna metoda daje `405` z nagłówkiem `Allow: GET` i kodem `method_not_allowed`. Nieznana
@@ -122,3 +123,37 @@ Stroną hosta jest `scripts/bench_secret.py`: czyta `/data/voxone/secrets/bench_
 `VOXONE_BENCH_WIFI_PASSWORD=`, wartość dosłownie, bez powłoki) i buduje linię w buforze, który
 proces testowy zeruje po wysłaniu. Test HIL API/WWW: `test/hil/test_l0_http.py`
 (`VOXONE_L0_URL`).
+
+## Audio (M3a)
+
+Biblioteka ESP32-audioI2S 4.0.1 + P0–P9 jest materializowana przy buildzie przez
+`scripts/audio_lib.py` (`audio_patchset.py apply` do `.pio/audioi2s`, ponowne użycie tylko przy
+zgodnym hashu drzewa z locka; bez pobierania z sieci). `firmware/audio/`:
+
+- `audio_engine` — czysta maszyna stanów `idle → connecting → playing`, błędy do `retrying`
+  albo `error`; watchdog strumienia: brak pierwszych ramek PCM w 15 s (`timeout`), brak nowych
+  ramek przez 8 s (`stalled`), maks. 3 automatyczne próby z odstępem 2/4/8 s (limit 16 s),
+  licznik prób zerowany po 30 s stabilnego grania; potem `error=retries_exhausted` z `cause`
+  i ręczne `play`. `http_status` (≥400), `unsupported` i `bad_url` nie są ponawiane.
+  Zdarzenia i stan zawierają tylko `scheme://host[:port]`, nigdy pełny URL.
+- `audioi2s_backend` — jedyne miejsce z obiektem `Audio`; I²S0 BCLK5/LRCK6/DOUT4 (PCM5102A),
+  AudioTask biblioteki 10 240 B na rdzeniu 0, VU z biblioteki, głośność 0–100; callbacki
+  tylko kopiują dane pod spinlockiem, tekst błędów biblioteki jest redagowany.
+- `audio_service` — zadanie `audioCtl` (8 KiB, rdzeń 1) wywołuje `Audio::loop()`, `tick()`
+  co 50 ms i publikuje migawkę pod mutexem; inne zadania tylko kolejkują polecenia.
+
+Sterowanie (tylko `voxone-bench`, flaga `VOXONE_BENCH_AUDIO_CONTROL=1`, wymaga konsoli
+provisioningu; bez flagi `bench_audio_commands` kompiluje się do pustego obiektu —
+`test/py/test_bench_audio_gate.py`). Przez HTTP nie ma sterowania. Linie konsoli USB:
+
+```
+VXAUDIO1 play <http(s)://…>   VXAUDIO1 stop   VXAUDIO1 volume <0-100>   VXAUDIO1 status
+```
+
+Odpowiedzi: `AUDIO result=ok cmd=…` (dla `play` tylko `source=<origin>`), `AUDIO result=error
+code=<bad_format|bad_url|bad_volume|no_network|busy>` albo linia stanu `AUDIO state=… error=…`.
+Zdarzenia: `AUDIO event=…`; okresowo `AUDIOSTAT …` ze stanem, VU i zapasem stosów. Brak
+autoodtwarzania.
+
+Coredump: tablica partycji nie ma partycji `coredump`, więc zrzut paniki (stosy zadań, w tym
+bufory Wi-Fi) nie trafia do flasha; log paniki na konsoli pozostaje.

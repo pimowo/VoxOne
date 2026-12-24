@@ -28,6 +28,9 @@ constexpr size_t kMaxSsid = 32;
 constexpr size_t kMaxPassword = 64;
 constexpr const char kCommand[] = "VXWIFI1";
 constexpr size_t kMaxLine = (sizeof(kCommand) - 1) + 1 + 2 * kMaxSsid + 1 + 2 * kMaxPassword + 1;  // + '\r'
+// Console line buffer: the longest provisioning line or another bench command (VXAUDIO1 play <URL>).
+constexpr size_t kConsoleLineMax = 300;
+static_assert(kConsoleLineMax >= kMaxLine, "console buffer must hold a provisioning line");
 
 struct Credentials {
   uint8_t ssid[kMaxSsid];
@@ -59,14 +62,17 @@ void secureZero(void* p, size_t n);
 // Parses one line without the '\n' (a trailing '\r' is accepted). `out` is wiped on every error.
 Error parseLine(const char* line, size_t len, Credentials& out);
 
-// Byte-wise console. Collects lines up to kMaxLine, never echoes, wipes the line buffer and the
-// decoded credentials after every line and in the destructor.
+// Byte-wise console. Collects lines up to kConsoleLineMax, never echoes, wipes the line buffer
+// and the decoded credentials after every line and in the destructor. Lines that are not
+// VXWIFI1 go to `other` (another bench command set); it returns true when it handled the line
+// (and replied itself) and must copy what it keeps. Otherwise: unknown_command.
 class Console {
  public:
   using Start = std::function<bool(const Credentials&)>;  // must copy what it needs
   using Reply = std::function<void(const char*)>;
+  using Other = std::function<bool(const char* line, size_t len)>;
 
-  Console(Start start, Reply reply);
+  Console(Start start, Reply reply, Other other = nullptr);
   ~Console();
   Console(const Console&) = delete;
   Console& operator=(const Console&) = delete;
@@ -82,7 +88,8 @@ class Console {
 
   Start start_;
   Reply reply_;
-  char line_[kMaxLine];
+  Other other_;
+  char line_[kConsoleLineMax];
   size_t len_ = 0;
   bool overflow_ = false;
   bool attempted_ = false;

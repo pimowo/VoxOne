@@ -1,0 +1,41 @@
+// Seam between the audio engine (pure, host-tested) and the decoder library adapter
+// (audio/audioi2s_backend, device only). All calls come from one task (AudioService).
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+
+namespace voxone::audio {
+
+constexpr size_t kTextMax = 64;  // metadata kept for status/API (truncated, NUL-terminated)
+
+// What the backend observed since the last connect(); read by the engine on every tick.
+struct BackendStatus {
+  bool running = false;     // library still has a source open
+  uint32_t pcmFrames = 0;   // monotonic count of decoded PCM frames (progress signal)
+  uint32_t bitrate = 0;     // bit/s as reported by the decoder, 0 = unknown
+  uint32_t sampleRate = 0;
+  uint8_t channels = 0;
+  uint8_t bitsPerSample = 0;
+  uint8_t vuLeft = 0;       // 0..255, library VU meter
+  uint8_t vuRight = 0;
+  char codec[8] = {};       // "MP3", "AAC", ... ("" = none yet)
+  char title[kTextMax] = {};    // ICY stream title
+  char station[kTextMax] = {};  // ICY station name
+  // Failure hints collected from library events since the last connect().
+  int httpStatus = 0;       // >= 400 when the server refused the request
+  bool unsupported = false; // codec / container not supported
+  bool timeout = false;     // header or data timeout reported by the library
+};
+
+class AudioBackend {
+ public:
+  virtual ~AudioBackend() = default;
+  // Opens an HTTP(S) source; false when the request could not be sent (DNS, TCP, TLS).
+  virtual bool connect(const char* url) = 0;
+  virtual void stop() = 0;
+  virtual void setVolume(uint8_t percent) = 0;  // 0..100
+  virtual void status(BackendStatus& out) = 0;
+};
+
+}  // namespace voxone::audio

@@ -95,7 +95,12 @@ int main(int argc, char** argv) {
                                    i.ip = "127.0.0.1";
                                    return i;
                                  },
-                                 voxone::api::findWebAsset};
+                                 voxone::api::findWebAsset,
+                                 [] {  // the host has no audio device: an idle service
+                                   voxone::audio::Snapshot s;
+                                   s.volume = 30;
+                                   return s;
+                                 }};
 
   const int ls = ::socket(AF_INET, SOCK_STREAM, 0);
   const int one = 1;
