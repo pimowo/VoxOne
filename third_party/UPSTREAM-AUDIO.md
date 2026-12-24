@@ -7,9 +7,9 @@
 | Licencja | GPL-3.0, plik `ESP32-audioI2S/LICENSE`; nagłówki źródeł bez zmian |
 | Zawartość `ESP32-audioI2S/` | `git archive 4.0.1` bez `examples/`, `additional_info/`, `.github/` (niebudowane); 42 plików, bez żadnej edycji |
 | Hash drzewa upstream | `60a9aa7597eb2fd9a76289bddfe4d31d31f400637a7eb150a45944292034f000` |
-| Seria | `patches/ESP32-audioI2S/0000…0009`, stosowane w kolejności nazw, `git apply` bez fuzz |
-| Hash drzewa po P0–P9 | `2080a4a2ddd1e39a2af8442e3fd253faaf80cd11d070da44cee89b9767c06bf2` (42 plików) |
-| Zgodność z GEN2-02 | to samo drzewo co obraz `final2` z VOX-GEN2-02 (S1a 35/35); tam hash w formacie `find \| sort \| sha256sum` = `704c88c6…3ef8` |
+| Seria | `patches/ESP32-audioI2S/0000…0010`, stosowane w kolejności nazw, `git apply` bez fuzz |
+| Hash drzewa po P0–P10 | `ac6543e1cf20802eb5a528e11c6b163d15ed4508c588f9ec86db0a532929993e` (42 plików); po P0–P9 (M3a) było `2080a4a2…06bf2` |
+| Zgodność z GEN2-02 | P0–P9 = to samo drzewo co obraz `final2` z VOX-GEN2-02 (S1a 35/35); tam hash w formacie `find \| sort \| sha256sum` = `704c88c6…3ef8`. P10 zmienia tylko poziom i tekst trzech logów |
 | Weryfikacja | `python3 -I scripts/audio_patchset.py verify`; test `test/py/test_audio_patchset.py` |
 
 Metoda hasha drzewa: sha256 z linii `<sha256 pliku>  <ścieżka względna>\n`, ścieżki
@@ -24,8 +24,9 @@ decyzji OWNER. Stan upstream na podstawie lokalnego klonu: master `60148c1`
 (2026-12-22); żaden tag poza 4.0.1 nie zawiera backportów.
 
 Od M3a biblioteka jest linkowana do `voxone-bench`: `scripts/audio_lib.py` materializuje
-4.0.1 + P0–P9 do `.pio/audioi2s` przez `audio_patchset.py apply` i sprawdza hash drzewa z
-locka; łatki i `third_party/` się nie zmieniają.
+4.0.1 + seria do `.pio/audioi2s` przez `audio_patchset.py apply` i sprawdza hash drzewa z
+locka. P0–P9 są zamrożone; P10 dodano w VOX-GEN2-08 (M3b-1) za zgodą architekta, wyłącznie dla
+klasyfikacji nieobsługiwanego typu treści.
 
 | # | Plik | sha256 | Cel | Test | Kryterium usunięcia | Stan upstream |
 |---|---|---|---|---|---|---|
@@ -39,8 +40,10 @@ locka; łatki i `third_party/` się nie zmieniają.
 | P7 | `0007-ogg-eof-readptr-relative-to-data-start.patch` | `c54556ebc94ad948aab3d91cf0cea586764785d1230275efb79eb15fd76007ce` | Ogg traci ostatnie strony: EOF o długość nagłówków (~4 KB) za wcześnie | `mark_run.py`: liczba ramek = referencja, 9 markerów z offsetem 0; FS + HTTP | upstream trzyma `m_audioDataReadPtr` i `m_audioDataSize` w jednym układzie odniesienia | **defekt nadal w master 60148c1** |
 | P8 | `0008-vorbis-last-page-saved-segment.patch` | `206adc912e38b4bb80abc63ba4257428841258ee77f18fbafc48bcb68d79cd04` | Vorbis: zgubione pakiety na ostatniej stronie Ogg (zapisany segment, pakiety 1-bajtowe) | `mark_run.py`: 9 markerów z offsetem 0 dla Vorbis q0/q4 | upstream obsługuje zapisany segment i pakiety 1-bajtowe na ostatniej stronie | **defekt nadal w master 60148c1** |
 | P9 | `0009-backport-354fa4b-slow-ogg-stream-start.patch` | `f0ce0842eabc8b6ccd6a5ebe60e77c36bf20065078fdfb6c0926c141a1131578` | backport 354fa4b: wolny stream Ogg startuje po 2 s zamiast po 64 KB (~18 s ciszy przy 29 kbit/s) | stream Vorbis q4/128k i Opus startuje ≤ 5 s, bez głodzenia przez 60 s | przypięty tag zawiera 354fa4b | naprawione w master (354fa4b), brak w tagu |
+| P10 | `0010-unsupported-content-type-as-error.patch` | `df07f40063022e6c794421a03922adaec46ed925dd8f746fb1375d3b7ffb111a` | nieobsługiwany `Content-Type` (np. `text/html`, `text/plain`, nieznany) kończy źródło tylko z logiem INFO/WARN, niewidocznym przy `CORE_DEBUG_LEVEL=1` → aplikacja ponawia jak zerwany strumień; teraz `AUDIO_LOG_ERROR` „unsupported content type: <typ>”, bez URL; przepływ, ponowienie z innym User-Agent i dekodery bez zmian | L0 VOX-GEN2-08: serwer 200 `text/html` → `error=unsupported_content` bez ponowień (przed P10: `stream_ended` ×3 → `retries_exhausted`, VOX-GEN2-07) | upstream zgłasza nie-audio na poziomie ERROR lub zdarzeniem albo VoxOne ma inny publiczny sygnał | **lokalna zmiana; master 60148c1 ma te same INFO/WARN** |
 
 Defekty nadal obecne w upstream (master 60148c1): **P2, P4, P5, P7, P8**. P3, P6, P9 to
 backporty z master (a449db5, 8aea423, 354fa4b); P0 rozwiązuje master inaczej (ec0582f);
-P1 jest lokalną funkcją konfiguracyjną. Pełne reprodukcje i dowody: pakiet
+P1 jest lokalną funkcją konfiguracyjną; P10 lokalną klasyfikacją błędu (bez zgłoszenia upstream
+bez decyzji OWNER). Pełne reprodukcje i dowody: pakiet
 `VOXONE-GEN2-02-S1-RETRY-20261223T095516Z` (`b_patches/`, macierz S1a).

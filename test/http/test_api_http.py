@@ -12,11 +12,21 @@ import tempfile
 import unittest
 import urllib.error
 import urllib.request
+import zlib
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 SERVER = os.environ.get("VOXONE_HOST_SERVER")
 CONFIG = "voxone/hardware.cfg"
+AUTO = {"display": None, "audio_out": None, "input": None, "power": None, "options": []}
+V1_BENCH = b"display=st7796s_480x320\naudio_out=audio_none\ninput=input_none\npower=\noptions=\n"
+
+
+def v1_file(payload: bytes) -> bytes:
+    """Config file format v1 as written by M2b..M3a (header + CRC-32 over header[0:12] + payload)."""
+    head = b"VXHW" + bytes([1, 0, 16, 0]) + len(payload).to_bytes(4, "little")
+    crc = zlib.crc32(payload, zlib.crc32(head))
+    return head + crc.to_bytes(4, "little") + payload
 
 
 class Server:
@@ -69,12 +79,13 @@ class ApiHttpTest(unittest.TestCase):
         self.assertEqual(s.load, "created")
         cfg = s.json("/api/v2/config")
         self.assertEqual(cfg["load"], {"status": "created", "reason": None})
-        self.assertEqual(cfg["effective"], {"display": "st7796s_480x320", "audio_out": "audio_none",
+        self.assertEqual(cfg["effective"], {"display": "st7796s_480x320", "audio_out": "pcm5102a",
                                             "input": "input_none", "power": None, "options": []})
-        self.assertEqual(cfg["stored"], cfg["effective"])
+        self.assertEqual(cfg["stored"], AUTO)  # v2: null = auto, follow the default
+        self.assertEqual(cfg["default"], cfg["effective"])
         self.assertFalse(cfg["restartRequired"])
         self.assertIs(cfg["writable"], False)
-        self.assertEqual(cfg["format"], {"magic": "VXHW", "version": 1})
+        self.assertEqual(cfg["format"], {"magic": "VXHW", "version": 2})
         written = (self.data / CONFIG).read_bytes()
         self.assertEqual(written[:4], b"VXHW")
         s.close()
@@ -84,6 +95,23 @@ class ApiHttpTest(unittest.TestCase):
         self.assertEqual(again.json("/api/v2/config")["load"]["status"], "ok")
         self.assertEqual((self.data / CONFIG).read_bytes(), written)
         self.assertEqual((self.data / CONFIG).stat().st_mtime_ns, mtime)
+
+    def test_v1_file_is_migrated_once_and_pcm_becomes_effective(self):
+        (self.data / "voxone").mkdir()
+        (self.data / CONFIG).write_bytes(v1_file(V1_BENCH))
+        s = self.start()
+        self.assertEqual(s.load, "migrated")
+        cfg = s.json("/api/v2/config")
+        self.assertEqual(cfg["load"], {"status": "migrated", "reason": None})
+        self.assertEqual(cfg["stored"], AUTO)
+        self.assertEqual(cfg["effective"]["audio_out"], "pcm5102a")
+        self.assertEqual(cfg["issues"], [])
+        written = (self.data / CONFIG).read_bytes()
+        self.assertEqual(written[4:6], bytes([2, 0]))
+        s.close()
+        again = self.start()
+        self.assertEqual(again.load, "ok")
+        self.assertEqual((self.data / CONFIG).read_bytes(), written)
 
     def test_corrupt_config_is_reported_and_kept(self):
         (self.data / "voxone").mkdir()
@@ -102,7 +130,8 @@ class ApiHttpTest(unittest.TestCase):
         self.assertEqual([c["id"] for c in cat["categories"]], ["display", "audio_out", "input", "option", "power"])
         items = {i["id"]: i for i in cat["items"]}
         self.assertEqual(len(items), len(cat["items"]), "duplicate ids")
-        self.assertEqual(sorted(cat["capabilities"]), ["audio_none", "input_none", "st7796s_480x320"])
+        self.assertEqual(sorted(cat["capabilities"]), ["audio_none", "input_none", "pcm5102a", "st7796s_480x320"])
+        self.assertEqual(len(cat["items"]), 17)
         for i in cat["items"]:
             self.assertEqual(i["available"], i["unavailable"] is None, i["id"])
             if i["maturity"] == "planned":
@@ -113,8 +142,12 @@ class ApiHttpTest(unittest.TestCase):
                 self.assertTrue(i["available"])
                 self.assertNotEqual(i["maturity"], "experimental")
         self.assertTrue(items["pcm5102a"]["targetDefault"])
-        self.assertFalse(items["pcm5102a"]["default"])
-        self.assertEqual(items["hard_power"]["requires"]["option"], "hard_power_module")
+        self.assertTrue(items["pcm5102a"]["default"])
+        self.assertEqual(items["pcm5102a"]["maturity"], "supported")
+        self.assertEqual(items["pcm5102a"]["requires"]["mechanisms"], ["svc.audio_i2s"])
+        self.assertEqual(items["max98357a_mono"]["maturity"], "planned")
+        for gone in ("hard_power", "eth_w5500", "adau1701_dspmini", "max98357a_stereo", "gc9a01a_240x240"):
+            self.assertNotIn(gone, items)
         self.assertEqual(items["st7796s_480x320"]["requires"], {"mechanisms": ["drv.st7796s"],
                                                                  "boardFitted": True, "option": None})
 
@@ -139,8 +172,15 @@ class ApiHttpTest(unittest.TestCase):
         self.assertEqual(audio["volume"], 30)
         self.assertIsNone(audio["codec"])
         self.assertEqual(set(audio["vu"]), {"left", "right"})
-        for word in ("url", "http", "host", "token"):
-            self.assertNotIn(word, body.decode("utf-8").lower())
+        self.assertEqual((audio["errorClass"], audio["httpStatus"], audio["session"], audio["hls"]),
+                         ("none", 0, 0, False))
+        self.assertEqual(set(audio), {
+            "api", "state", "error", "cause", "errorClass", "httpStatus", "retries", "maxRetries", "retryInMs",
+            "session", "attempts", "recoveries", "volume", "source", "hls", "codec", "bitrate", "sampleRate",
+            "channels", "bitsPerSample", "pcmFrames", "libraryReconnects", "vu", "station", "title"})
+        text = body.decode("utf-8").lower()
+        for word in ("url", "http:", "https:", "://", "host", "token"):
+            self.assertNotIn(word, text)
         for method in ("POST", "PUT"):
             status, _, _ = s.request("/api/v2/audio", method=method, body=b"VXAUDIO1 stop")
             self.assertEqual(status, 405)

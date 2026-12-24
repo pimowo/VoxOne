@@ -1,13 +1,18 @@
-// Host test: audio engine + stream watchdog (audio/audio_engine, VOX-GEN2-07 M3a) over a fake
-// backend; lab console command parser and status line (audio/bench_audio_commands); read-only
-// /api/v2/audio JSON. Neither events, status nor JSON may contain the URL beyond its origin.
+// Host test: audio engine policy (audio/audio_engine: error classes, backoff, network wait,
+// progress watchdog; M3a + M3b-1) over a fake backend with an injected clock; the thread-safe
+// controller (audio/audio_control) sequentially and with threads; lab console command parser
+// and status line (audio/bench_audio_commands); read-only /api/v2/audio JSON. Neither events,
+// status nor JSON may contain the URL beyond its origin.
 #include <unity.h>
 
+#include <atomic>
 #include <cstring>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "api/api_v2.h"
+#include "audio/audio_control.h"
 #include "audio/audio_engine.h"
 #include "audio/bench_audio_commands.h"
 
@@ -26,21 +31,24 @@ struct FakeBackend : AudioBackend {
   int connects = 0;
   int stops = 0;
   int lastVolume = -1;
+  int overlaps = 0;  // connect() while a source is still open (parallel streams)
   std::string lastUrl;
 
   bool connect(const char* url) override {
     ++connects;
+    if (st.running) ++overlaps;
     lastUrl = url;
+    // As the adapter: hints reset per source; the PCM counter stays monotonic.
+    st.httpStatus = 0;
+    st.unsupportedContent = false;
+    st.unsupported = false;
+    st.timeout = false;
     st.running = connectResult;
     return connectResult;
   }
   void stop() override {
     ++stops;
-    // As the adapter: hints reset per source; the PCM counter stays monotonic.
     st.running = false;
-    st.httpStatus = 0;
-    st.unsupported = false;
-    st.timeout = false;
   }
   void setVolume(uint8_t p) override { lastVolume = p; }
   void status(BackendStatus& out) override { out = st; }
@@ -74,14 +82,25 @@ struct Rig {
     return a;
   }
   bool has(const char* needle) const { return log().find(needle) != std::string::npos; }
-  // Brings the engine into Playing at time t.
-  void startPlaying(uint32_t t) {
-    TEST_ASSERT_EQUAL(static_cast<int>(Error::None), static_cast<int>(engine.play(kUrl, t)));
+  // Brings the engine into Playing at time t (+50 ms).
+  void startPlaying(uint32_t t, const char* url = kUrl) {
+    TEST_ASSERT_EQUAL(static_cast<int>(Error::None), static_cast<int>(engine.play(url, t)));
     be.decode(1152);
     engine.tick(t + 50);
     TEST_ASSERT_EQUAL_STRING("playing", stateId(s().state));
   }
+  // Ticks every `step` ms in (from, to], decoding when `decoding`.
+  void run(uint32_t from, uint32_t to, bool decoding, uint32_t step = 50) {
+    for (uint32_t t = from + step; t <= to; t += step) {
+      if (decoding) be.decode(1152);
+      engine.tick(t);
+    }
+  }
 };
+
+#define ASSERT_STATE(want, rig) TEST_ASSERT_EQUAL_STRING(want, stateId((rig).s().state))
+#define ASSERT_ERROR(want, rig) TEST_ASSERT_EQUAL_STRING(want, errorId((rig).s().error))
+#define ASSERT_CLASS(want, rig) TEST_ASSERT_EQUAL_STRING(want, errorClassId((rig).s().errorClass))
 
 void assertNoSecrets(const std::string& text) {
   for (const char* bad : {"user", "pw@", "/live", "stream.mp3", "token", "s3cr3t"}) {
@@ -135,11 +154,45 @@ void test_redact_library_text() {
   TEST_ASSERT_EQUAL_STRING("abcd", o);
 }
 
+
+void test_hls_url_detection() {
+  TEST_ASSERT_TRUE(isHlsUrl("http://h/live/index.m3u8"));
+  TEST_ASSERT_TRUE(isHlsUrl("https://h/a/B.M3U8?token=x"));
+  TEST_ASSERT_TRUE(isHlsUrl("https://h/a.m3u8#t"));
+  TEST_ASSERT_FALSE(isHlsUrl("http://h/a.m3u"));
+  TEST_ASSERT_FALSE(isHlsUrl("http://h/a.mp3?x=.m3u8"));
+  TEST_ASSERT_FALSE(isHlsUrl("m3u8"));
+  TEST_ASSERT_FALSE(isHlsUrl(nullptr));
+}
+
+void test_error_classes() {
+  struct Case {
+    Error e;
+    int status;
+    const char* cls;
+  };
+  for (const Case& c : {Case{Error::None, 0, "none"}, Case{Error::NoNetwork, 0, "network"},
+                        Case{Error::ConnectFailed, 0, "transient"}, Case{Error::Timeout, 0, "transient"},
+                        Case{Error::StreamEnded, 0, "transient"}, Case{Error::Stalled, 0, "transient"},
+                        Case{Error::RetriesExhausted, 0, "transient"}, Case{Error::BadUrl, 0, "permanent"},
+                        Case{Error::UnsupportedContent, 0, "permanent"}, Case{Error::Unsupported, 0, "permanent"},
+                        Case{Error::BadVolume, 0, "permanent"}, Case{Error::Busy, 0, "permanent"}}) {
+    TEST_ASSERT_EQUAL_STRING_MESSAGE(c.cls, errorClassId(classOf(c.e, c.status)), errorId(c.e));
+  }
+  for (int st : {400, 401, 403, 404, 405, 410, 451, 499, 600, 311}) {
+    TEST_ASSERT_EQUAL_STRING("permanent", errorClassId(classOf(Error::HttpStatus, st)));
+  }
+  for (int st : {408, 429, 500, 502, 503, 504, 599}) {
+    TEST_ASSERT_EQUAL_STRING("transient", errorClassId(classOf(Error::HttpStatus, st)));
+  }
+}
+
 void test_idle_and_volume() {
   Rig r;
-  TEST_ASSERT_EQUAL_STRING("idle", stateId(r.s().state));
-  TEST_ASSERT_EQUAL_STRING("none", errorId(r.s().error));
+  ASSERT_STATE("idle", r);
+  ASSERT_ERROR("none", r);
   TEST_ASSERT_FALSE(r.s().hasSource);
+  TEST_ASSERT_EQUAL(10, r.s().maxRetries);
   TEST_ASSERT_EQUAL(static_cast<int>(Error::None), static_cast<int>(r.engine.setVolume(0)));
   TEST_ASSERT_EQUAL(0, r.be.lastVolume);
   TEST_ASSERT_EQUAL(static_cast<int>(Error::None), static_cast<int>(r.engine.setVolume(100)));
@@ -150,7 +203,7 @@ void test_idle_and_volume() {
   TEST_ASSERT_EQUAL(100, r.s().volume);
   r.engine.tick(1000);  // idle tick does nothing
   TEST_ASSERT_EQUAL(0, r.be.connects);
-  TEST_ASSERT_EQUAL_STRING("idle", stateId(r.s().state));
+  ASSERT_STATE("idle", r);
 }
 
 void test_play_reaches_playing_and_reports_origin_only() {
@@ -159,212 +212,446 @@ void test_play_reaches_playing_and_reports_origin_only() {
   TEST_ASSERT_EQUAL(1, r.be.connects);
   TEST_ASSERT_EQUAL_STRING(kUrl, r.be.lastUrl.c_str());  // the backend gets the full URL
   TEST_ASSERT_TRUE(r.s().hasSource);
-  TEST_ASSERT_EQUAL_STRING("none", errorId(r.s().error));
+  TEST_ASSERT_FALSE(r.s().hls);
+  ASSERT_ERROR("none", r);
+  ASSERT_CLASS("none", r);
+  TEST_ASSERT_EQUAL_UINT32(1, r.s().session);
+  TEST_ASSERT_EQUAL_UINT32(1, r.s().attempts);
+  TEST_ASSERT_EQUAL_UINT32(0, r.s().recoveries);
   TEST_ASSERT_EQUAL_UINT32(128000, r.s().media.bitrate);
   TEST_ASSERT_EQUAL_UINT32(1050, r.s().playingSinceMs);
-  TEST_ASSERT_TRUE(r.has("event=play source=http://radio.example:8000"));
-  TEST_ASSERT_TRUE(r.has("event=connecting source=http://radio.example:8000 attempt=1"));
-  TEST_ASSERT_TRUE(r.has("event=playing codec=MP3 bitrate=128000 sr=44100 ch=2 after_ms=50"));
+  TEST_ASSERT_TRUE(r.has("event=play session=1 source=http://radio.example:8000 hls=0"));
+  TEST_ASSERT_TRUE(r.has("event=connecting session=1 source=http://radio.example:8000 attempt=1 retry=0/10"));
+  TEST_ASSERT_TRUE(r.has("event=playing session=1 codec=MP3 bitrate=128000 sr=44100 ch=2 after_ms=50"));
   assertNoSecrets(r.log());
   // Running without frames (buffering) is not yet playing.
   Rig q;
   TEST_ASSERT_EQUAL(static_cast<int>(Error::None), static_cast<int>(q.engine.play(kUrl, 0)));
   q.engine.tick(100);
-  TEST_ASSERT_EQUAL_STRING("connecting", stateId(q.s().state));
+  ASSERT_STATE("connecting", q);
 }
 
-void test_play_rejects_bad_url_and_no_network() {
+void test_play_rejects_bad_url() {
   Rig r;
   TEST_ASSERT_EQUAL(static_cast<int>(Error::BadUrl), static_cast<int>(r.engine.play("ftp://x/y", 0)));
   TEST_ASSERT_EQUAL(0, r.be.connects);
-  TEST_ASSERT_EQUAL_STRING("idle", stateId(r.s().state));
+  ASSERT_STATE("idle", r);
+  TEST_ASSERT_EQUAL_UINT32(0, r.s().session);
   TEST_ASSERT_TRUE(r.has("event=play_rejected error=bad_url"));
-  r.net = false;
-  TEST_ASSERT_EQUAL(static_cast<int>(Error::NoNetwork), static_cast<int>(r.engine.play(kUrl, 0)));
-  TEST_ASSERT_EQUAL(0, r.be.connects);
-  TEST_ASSERT_FALSE(r.s().hasSource);
-  TEST_ASSERT_TRUE(r.has("event=play_rejected error=no_network"));
-  assertNoSecrets(r.log());
+  // A bad URL while playing changes nothing.
+  r.startPlaying(1000);
+  TEST_ASSERT_EQUAL(static_cast<int>(Error::BadUrl), static_cast<int>(r.engine.play("http://a b", 2000)));
+  ASSERT_STATE("playing", r);
+  TEST_ASSERT_EQUAL_UINT32(1, r.s().session);
 }
 
 void test_stop_returns_to_idle_and_restart_works() {
   Rig r;
   r.startPlaying(0);
   r.engine.stop();
-  TEST_ASSERT_EQUAL_STRING("idle", stateId(r.s().state));
+  ASSERT_STATE("idle", r);
   TEST_ASSERT_FALSE(r.s().hasSource);
   TEST_ASSERT_FALSE(r.be.st.running);
-  TEST_ASSERT_TRUE(r.has("event=stopped"));
+  TEST_ASSERT_TRUE(r.has("event=stopped session=1"));
   r.engine.tick(60000);  // no watchdog activity after stop
   TEST_ASSERT_EQUAL(1, r.be.connects);
   const size_t n = r.events.size();
   r.engine.stop();  // stopping when idle: no event
   TEST_ASSERT_EQUAL(n, r.events.size());
-  r.startPlaying(70000);  // restart
+  r.startPlaying(70000);  // restart = new session
   TEST_ASSERT_EQUAL(2, r.be.connects);
+  TEST_ASSERT_EQUAL_UINT32(2, r.s().session);
   // play while playing replaces the source
   TEST_ASSERT_EQUAL(static_cast<int>(Error::None), static_cast<int>(r.engine.play("https://other.example/x", 80000)));
   TEST_ASSERT_EQUAL(3, r.be.connects);
-  TEST_ASSERT_EQUAL_STRING("connecting", stateId(r.s().state));
+  ASSERT_STATE("connecting", r);
   TEST_ASSERT_EQUAL(0, r.s().retries);
+  TEST_ASSERT_EQUAL_UINT32(3, r.s().session);
+  TEST_ASSERT_EQUAL(0, r.be.overlaps);  // never two sources at once
 }
 
-void test_http_404_is_final_error_without_retry() {
-  Rig r;
-  r.engine.play(kUrl, 0);
-  r.be.st.httpStatus = 404;
-  r.be.st.running = false;
-  r.engine.tick(50);
-  TEST_ASSERT_EQUAL_STRING("error", stateId(r.s().state));
-  TEST_ASSERT_EQUAL_STRING("http_status", errorId(r.s().error));
-  TEST_ASSERT_EQUAL_STRING("none", errorId(r.s().cause));
-  TEST_ASSERT_TRUE(r.has("event=failed error=http_status status=404"));
-  r.engine.tick(100000);
-  TEST_ASSERT_EQUAL(1, r.be.connects);  // no automatic retry
-  r.startPlaying(200000);              // manual retry possible
-  TEST_ASSERT_EQUAL_STRING("none", errorId(r.s().error));
+void test_permanent_http_status_is_final_without_retry() {
+  for (int code : {400, 401, 403, 404, 410}) {
+    Rig r;
+    r.engine.play(kUrl, 0);
+    r.be.st.httpStatus = code;
+    r.be.st.running = false;
+    r.engine.tick(50);
+    ASSERT_STATE("error", r);
+    ASSERT_ERROR("http_status", r);
+    ASSERT_CLASS("permanent", r);
+    TEST_ASSERT_EQUAL_STRING("none", errorId(r.s().cause));
+    TEST_ASSERT_EQUAL(0, r.s().retries);
+    const std::string ev = "event=failed error=http_status status=" + std::to_string(code) + " class=permanent";
+    TEST_ASSERT_TRUE(r.has(ev.c_str()));
+    r.engine.tick(1000000);
+    TEST_ASSERT_EQUAL(1, r.be.connects);  // no automatic retry
+    TEST_ASSERT_EQUAL_INT(code, r.s().media.httpStatus);
+    r.startPlaying(2000000);  // manual retry possible
+    ASSERT_ERROR("none", r);
+  }
 }
 
-void test_unsupported_is_final_error() {
+void test_transient_http_status_retries() {
+  for (int code : {408, 429, 500, 503}) {
+    Rig r;
+    r.engine.play(kUrl, 0);
+    r.be.st.httpStatus = code;
+    r.be.st.running = false;
+    r.engine.tick(50);
+    ASSERT_STATE("retrying", r);
+    ASSERT_ERROR("http_status", r);
+    ASSERT_CLASS("transient", r);
+    TEST_ASSERT_EQUAL(1, r.s().retries);
+    TEST_ASSERT_EQUAL_UINT32(1000, r.s().retryInMs);
+    r.engine.tick(1050);
+    TEST_ASSERT_EQUAL(2, r.be.connects);
+  }
+}
+
+void test_unsupported_content_and_format_are_final() {
+  Rig h;  // 200 with text/html (P10 hint)
+  h.engine.play(kUrl, 0);
+  h.be.st.unsupportedContent = true;
+  h.be.st.running = false;
+  h.engine.tick(50);
+  ASSERT_STATE("error", h);
+  ASSERT_ERROR("unsupported_content", h);
+  ASSERT_CLASS("permanent", h);
+  TEST_ASSERT_TRUE(h.has("event=error error=unsupported_content cause=none class=permanent"));
+  h.engine.tick(1000000);
+  TEST_ASSERT_EQUAL(1, h.be.connects);
+  Rig u;  // codec/container the library cannot decode
+  u.engine.play(kUrl, 0);
+  u.be.st.unsupported = true;
+  u.be.st.running = false;
+  u.engine.tick(50);
+  ASSERT_ERROR("unsupported", u);
+  ASSERT_CLASS("permanent", u);
+  u.engine.tick(1000000);
+  TEST_ASSERT_EQUAL(1, u.be.connects);
+}
+
+void test_library_error_log_while_running_does_not_stop() {
+  // e.g. "ID3 extended header in m3u8 files not supported": logged, playback goes on.
   Rig r;
-  r.engine.play(kUrl, 0);
+  r.startPlaying(0);
   r.be.st.unsupported = true;
-  r.engine.tick(50);
-  TEST_ASSERT_EQUAL_STRING("error", stateId(r.s().state));
-  TEST_ASSERT_EQUAL_STRING("unsupported", errorId(r.s().error));
-  r.engine.tick(100000);
+  r.run(50, 30000, true);
+  ASSERT_STATE("playing", r);
   TEST_ASSERT_EQUAL(1, r.be.connects);
 }
 
-void test_connect_failure_retries_with_bounded_backoff_then_exhausts() {
-  WatchdogConfig c;
-  c.maxRetries = 3;
-  c.backoffBaseMs = 1000;
-  c.backoffMaxMs = 3000;
-  Rig r(c);
+void test_transient_classification() {
+  Rig c;  // request could not be sent (DNS/TCP/TLS, refused)
+  c.be.connectResult = false;
+  c.engine.play(kUrl, 0);
+  ASSERT_STATE("retrying", c);
+  ASSERT_ERROR("connect_failed", c);
+  ASSERT_CLASS("transient", c);
+  Rig t;  // the library's header timeout
+  t.engine.play(kUrl, 0);
+  t.be.st.running = false;
+  t.be.st.timeout = true;
+  t.engine.tick(50);
+  ASSERT_ERROR("timeout", t);
+  ASSERT_CLASS("transient", t);
+  Rig e;  // closed without a hint = stream ended (premature end, reset)
+  e.startPlaying(0);
+  e.be.st.running = false;
+  e.engine.tick(100);
+  ASSERT_STATE("retrying", e);
+  ASSERT_ERROR("stream_ended", e);
+  Rig n;  // no audio within connectTimeoutMs
+  n.engine.play(kUrl, 0);
+  n.engine.tick(14999);
+  ASSERT_STATE("connecting", n);
+  n.engine.tick(15000);
+  ASSERT_STATE("retrying", n);
+  ASSERT_ERROR("timeout", n);
+  TEST_ASSERT_FALSE(n.be.st.running);  // the source was closed
+}
+
+void test_backoff_sequence_limit_and_exhaustion() {
+  Rig r;
+  const uint32_t want[] = {1000, 2000, 5000, 10000, 15000, 30000, 30000, 30000, 30000, 30000};
+  for (uint8_t i = 0; i < 10; ++i) TEST_ASSERT_EQUAL_UINT32(want[i], r.engine.backoffFor(i + 1));
+  TEST_ASSERT_EQUAL_UINT32(30000, r.engine.backoffFor(200));
   r.be.connectResult = false;
   r.engine.play(kUrl, 0);
-  TEST_ASSERT_EQUAL_STRING("retrying", stateId(r.s().state));
-  TEST_ASSERT_EQUAL_STRING("connect_failed", errorId(r.s().error));
-  TEST_ASSERT_TRUE(r.has("event=retry_scheduled retry=1/3 in_ms=1000"));
-  r.engine.tick(999);
-  TEST_ASSERT_EQUAL(1, r.be.connects);
-  r.engine.tick(1000);  // retry 1 fails -> waits 2000
-  TEST_ASSERT_EQUAL(2, r.be.connects);
-  TEST_ASSERT_TRUE(r.has("event=retry_scheduled retry=2/3 in_ms=2000"));
-  r.engine.tick(2999);
-  TEST_ASSERT_EQUAL(2, r.be.connects);
-  r.engine.tick(3000);  // retry 2 fails -> capped at 3000
-  TEST_ASSERT_TRUE(r.has("event=retry_scheduled retry=3/3 in_ms=3000"));
-  r.engine.tick(6000);  // retry 3 fails -> exhausted
-  TEST_ASSERT_EQUAL(4, r.be.connects);
-  TEST_ASSERT_EQUAL_STRING("error", stateId(r.s().state));
-  TEST_ASSERT_EQUAL_STRING("retries_exhausted", errorId(r.s().error));
+  uint32_t t = 0;
+  for (uint8_t i = 0; i < 10; ++i) {
+    ASSERT_STATE("retrying", r);
+    TEST_ASSERT_EQUAL(i + 1, r.s().retries);
+    TEST_ASSERT_EQUAL_UINT32(want[i], r.s().retryInMs);
+    const std::string ev = "event=retry_scheduled retry=" + std::to_string(i + 1) + "/10 in_ms=" + std::to_string(want[i]);
+    TEST_ASSERT_TRUE_MESSAGE(r.has(ev.c_str()), ev.c_str());
+    r.engine.tick(t + want[i] - 1);  // not yet
+    TEST_ASSERT_EQUAL(i + 1, r.be.connects);
+    TEST_ASSERT_EQUAL_UINT32(1, r.s().retryInMs);
+    t += want[i];
+    r.engine.tick(t);  // attempt i+2 fails at once
+    TEST_ASSERT_EQUAL(i + 2, r.be.connects);
+  }
+  ASSERT_STATE("error", r);
+  ASSERT_ERROR("retries_exhausted", r);
   TEST_ASSERT_EQUAL_STRING("connect_failed", errorId(r.s().cause));
-  TEST_ASSERT_EQUAL(3, r.s().retries);
-  TEST_ASSERT_TRUE(r.has("event=error error=retries_exhausted cause=connect_failed"));
-  r.engine.tick(1000000);
-  TEST_ASSERT_EQUAL(4, r.be.connects);  // stays stopped
-  TEST_ASSERT_TRUE(r.s().hasSource);    // ... until stop or a new play
+  ASSERT_CLASS("transient", r);
+  TEST_ASSERT_EQUAL(10, r.s().retries);
+  TEST_ASSERT_EQUAL_UINT32(11, r.s().attempts);
+  TEST_ASSERT_EQUAL_UINT32(183000, t);  // 1+2+5+10+15+5*30 s
+  TEST_ASSERT_TRUE(r.has("event=error error=retries_exhausted cause=connect_failed class=transient"));
+  r.engine.tick(t + 1000000);
+  TEST_ASSERT_EQUAL(11, r.be.connects);  // stays stopped
+  TEST_ASSERT_TRUE(r.s().hasSource);     // ... until stop or a new play (manual retry)
   r.be.connectResult = true;
-  r.startPlaying(2000000);
+  r.startPlaying(t + 2000000);
   TEST_ASSERT_EQUAL(0, r.s().retries);
+  TEST_ASSERT_EQUAL_UINT32(2, r.s().session);
   assertNoSecrets(r.log());
 }
 
-void test_connect_timeout_without_audio() {
-  WatchdogConfig c;
-  c.connectTimeoutMs = 5000;
-  c.maxRetries = 0;
-  Rig r(c);
-  r.engine.play(kUrl, 0);
-  r.engine.tick(4999);
-  TEST_ASSERT_EQUAL_STRING("connecting", stateId(r.s().state));
-  r.engine.tick(5000);
-  TEST_ASSERT_EQUAL_STRING("error", stateId(r.s().state));
-  TEST_ASSERT_EQUAL_STRING("retries_exhausted", errorId(r.s().error));
-  TEST_ASSERT_EQUAL_STRING("timeout", errorId(r.s().cause));
-  TEST_ASSERT_FALSE(r.be.st.running);  // the source was closed
-}
-
-void test_library_closes_source_with_timeout_hint() {
-  WatchdogConfig c;
-  c.maxRetries = 0;
-  Rig r(c);
-  r.engine.play(kUrl, 0);
-  r.be.st.running = false;
-  r.be.st.timeout = true;
-  r.engine.tick(50);
-  TEST_ASSERT_EQUAL_STRING("timeout", errorId(r.s().cause));
-  Rig e(c);  // closed without a hint = stream ended
-  e.engine.play(kUrl, 0);
-  e.be.st.running = false;
-  e.engine.tick(50);
-  TEST_ASSERT_EQUAL_STRING("stream_ended", errorId(e.s().cause));
-}
-
-void test_stall_while_playing_reconnects() {
-  WatchdogConfig c;
-  c.stallMs = 8000;
-  c.backoffBaseMs = 2000;
-  Rig r(c);
-  r.startPlaying(0);  // playing since 50
-  r.be.decode(1152);
-  r.engine.tick(5000);
-  r.engine.tick(12999);  // last progress at 5000
-  TEST_ASSERT_EQUAL_STRING("playing", stateId(r.s().state));
-  r.engine.tick(13000);
-  TEST_ASSERT_EQUAL_STRING("retrying", stateId(r.s().state));
-  TEST_ASSERT_EQUAL_STRING("stalled", errorId(r.s().error));
-  TEST_ASSERT_TRUE(r.has("event=failed error=stalled"));
-  TEST_ASSERT_FALSE(r.be.st.running);
-  r.engine.tick(15000);
-  TEST_ASSERT_EQUAL(2, r.be.connects);
-  TEST_ASSERT_EQUAL_STRING("connecting", stateId(r.s().state));
-  TEST_ASSERT_TRUE(r.has("attempt=2"));
-  r.be.decode(1152);
-  r.engine.tick(15100);
-  TEST_ASSERT_EQUAL_STRING("playing", stateId(r.s().state));
-  TEST_ASSERT_EQUAL_STRING("none", errorId(r.s().error));
-  TEST_ASSERT_EQUAL(1, r.s().retries);
-}
-
-void test_stable_playback_resets_retries() {
-  WatchdogConfig c;
-  c.stableMs = 30000;
-  Rig r(c);
+void test_success_resets_retries_after_stable_playback() {
+  Rig r;
   r.startPlaying(0);
   r.be.st.running = false;  // server drops the stream
   r.engine.tick(1000);
-  TEST_ASSERT_EQUAL_STRING("stream_ended", errorId(r.s().error));
+  ASSERT_ERROR("stream_ended", r);
   TEST_ASSERT_EQUAL(1, r.s().retries);
-  r.engine.tick(3000);
+  r.engine.tick(2000);  // retry 1
   r.be.decode(1);
-  r.engine.tick(3100);  // playing since 3100
-  for (uint32_t t = 4000; t < 33100; t += 1000) {
-    r.be.decode(1);
-    r.engine.tick(t);
-  }
+  r.engine.tick(2050);  // playing since 2050
+  ASSERT_STATE("playing", r);
+  TEST_ASSERT_EQUAL_UINT32(1, r.s().recoveries);
+  TEST_ASSERT_EQUAL(1, r.s().retries);  // not yet stable
+  r.run(2050, 17000, true);
   TEST_ASSERT_EQUAL(1, r.s().retries);
   r.be.decode(1);
-  r.engine.tick(33100);
+  r.engine.tick(17050);  // 15 s of playback
   TEST_ASSERT_EQUAL(0, r.s().retries);
   TEST_ASSERT_TRUE(r.has("event=stable retries_reset=1"));
+  // The next failure starts the sequence from 1 s again.
+  r.be.st.running = false;
+  r.engine.tick(17100);
+  TEST_ASSERT_EQUAL_UINT32(1000, r.s().retryInMs);
+  // An unstable stream (drops before 15 s) keeps counting.
+  r.engine.tick(18100);
+  r.be.decode(1);
+  r.engine.tick(18150);
+  r.run(18150, 25000, true);
+  r.be.st.running = false;
+  r.engine.tick(25050);
+  TEST_ASSERT_EQUAL(2, r.s().retries);
+  TEST_ASSERT_EQUAL_UINT32(2000, r.s().retryInMs);
 }
 
-void test_network_lost_during_retry_is_retryable() {
-  WatchdogConfig c;
-  c.maxRetries = 1;
-  Rig r(c);
-  r.startPlaying(0);
-  r.be.st.running = false;
-  r.net = false;
+void test_stop_cancels_scheduled_retry() {
+  Rig r;
+  r.be.connectResult = false;
+  r.engine.play(kUrl, 0);
+  ASSERT_STATE("retrying", r);
+  r.engine.stop();
+  ASSERT_STATE("idle", r);
+  ASSERT_ERROR("none", r);
+  TEST_ASSERT_EQUAL(0, r.s().retries);
+  TEST_ASSERT_EQUAL_UINT32(0, r.s().retryInMs);
+  r.engine.tick(1000000);
+  TEST_ASSERT_EQUAL(1, r.be.connects);
+  // ... and a network wait.
+  Rig w;
+  w.net = false;
+  w.engine.play(kUrl, 0);
+  ASSERT_STATE("waiting_network", w);
+  w.engine.stop();
+  w.net = true;
+  w.run(0, 10000, false);
+  ASSERT_STATE("idle", w);
+  TEST_ASSERT_EQUAL(0, w.be.connects);
+}
+
+void test_play_in_retry_or_error_replaces_session() {
+  Rig r;
+  r.be.connectResult = false;
+  r.engine.play(kUrl, 0);
   r.engine.tick(1000);
-  TEST_ASSERT_EQUAL_STRING("retrying", stateId(r.s().state));
-  r.engine.tick(1000 + c.backoffBaseMs);
-  TEST_ASSERT_EQUAL(1, r.be.connects);  // no connect without network
-  TEST_ASSERT_EQUAL_STRING("error", stateId(r.s().state));
-  TEST_ASSERT_EQUAL_STRING("no_network", errorId(r.s().cause));
+  r.engine.tick(3000);
+  TEST_ASSERT_EQUAL(3, r.s().retries);
+  r.be.connectResult = true;
+  r.startPlaying(3100, "https://other.example/live.m3u8");  // new session at once, no waiting
+  TEST_ASSERT_EQUAL(4, r.be.connects);
+  TEST_ASSERT_EQUAL_UINT32(2, r.s().session);
+  TEST_ASSERT_EQUAL(0, r.s().retries);
+  TEST_ASSERT_EQUAL_UINT32(1, r.s().attempts);
+  TEST_ASSERT_EQUAL_UINT32(0, r.s().recoveries);
+  TEST_ASSERT_TRUE(r.s().hls);
+  // The retry scheduled by the old session never fires.
+  r.run(3150, 40000, true);
+  TEST_ASSERT_EQUAL(4, r.be.connects);
+  TEST_ASSERT_EQUAL_STRING("https://other.example/live.m3u8", r.be.lastUrl.c_str());
+  // From error (permanent) as well.
+  r.be.st.httpStatus = 404;
+  r.be.st.running = false;
+  r.engine.tick(40050);
+  ASSERT_STATE("error", r);
+  r.startPlaying(41000);
+  TEST_ASSERT_EQUAL_UINT32(3, r.s().session);
+  ASSERT_ERROR("none", r);
+  TEST_ASSERT_EQUAL(0, r.be.overlaps);
+}
+
+void test_no_network_waits_and_resumes_without_using_retries() {
+  Rig r;
+  r.net = false;
+  TEST_ASSERT_EQUAL(static_cast<int>(Error::None), static_cast<int>(r.engine.play(kUrl, 0)));
+  ASSERT_STATE("waiting_network", r);
+  ASSERT_ERROR("no_network", r);
+  ASSERT_CLASS("network", r);
+  TEST_ASSERT_TRUE(r.s().hasSource);
+  TEST_ASSERT_TRUE(r.has("event=waiting_network session=1 retries=0"));
+  r.run(0, 600000, false, 1000);  // 10 minutes without network: no attempt, nothing exhausted
+  TEST_ASSERT_EQUAL(0, r.be.connects);
+  TEST_ASSERT_EQUAL(0, r.s().retries);
+  ASSERT_STATE("waiting_network", r);
+  r.net = true;
+  r.engine.tick(600050);  // network seen
+  TEST_ASSERT_EQUAL(0, r.be.connects);
+  r.engine.tick(601049);
+  TEST_ASSERT_EQUAL(0, r.be.connects);
+  r.engine.tick(601050);  // settled for 1 s -> reconnect
+  TEST_ASSERT_EQUAL(1, r.be.connects);
+  TEST_ASSERT_TRUE(r.has("event=network_back session=1"));
+  r.be.decode(1);
+  r.engine.tick(601100);
+  ASSERT_STATE("playing", r);
+  ASSERT_ERROR("none", r);
+  // A flapping network restarts the settle time.
+  Rig f;
+  f.net = false;
+  f.engine.play(kUrl, 0);
+  f.net = true;
+  f.engine.tick(100);
+  f.net = false;
+  f.engine.tick(600);
+  f.net = true;
+  f.engine.tick(700);
+  f.engine.tick(1650);
+  TEST_ASSERT_EQUAL(0, f.be.connects);
+  f.engine.tick(1700);
+  TEST_ASSERT_EQUAL(1, f.be.connects);
+}
+
+void test_wifi_loss_during_playback() {
+  // Short drop: the buffer bridges it, data keeps coming -> nothing happens.
+  Rig s;
+  s.startPlaying(0);
+  s.net = false;
+  s.run(50, 5000, true);
+  s.net = true;
+  s.run(5000, 20000, true);
+  ASSERT_STATE("playing", s);
+  TEST_ASSERT_EQUAL(1, s.be.connects);
+  // Long drop: the library closes the source -> wait for the network, not a retry.
+  Rig l;
+  l.startPlaying(0);
+  l.net = false;
+  l.run(50, 3000, true);
+  l.be.st.running = false;
+  l.engine.tick(3050);
+  ASSERT_STATE("waiting_network", l);
+  ASSERT_ERROR("no_network", l);
+  TEST_ASSERT_EQUAL(0, l.s().retries);
+  l.run(3050, 120000, false, 1000);
+  TEST_ASSERT_EQUAL(1, l.be.connects);
+  l.net = true;
+  l.run(120000, 121100, false);
+  TEST_ASSERT_EQUAL(2, l.be.connects);
+  l.be.decode(1);
+  l.engine.tick(121150);
+  ASSERT_STATE("playing", l);
+  TEST_ASSERT_EQUAL_UINT32(1, l.s().recoveries);
+  TEST_ASSERT_EQUAL_UINT32(1, l.s().session);
+  // Source still open but no data and no network: the stall limit ends in a network wait.
+  Rig h;
+  h.startPlaying(0);
+  h.net = false;
+  h.run(50, 10050, false);
+  ASSERT_STATE("waiting_network", h);
+  TEST_ASSERT_EQUAL(0, h.s().retries);
+  // Network lost while a retry is scheduled: the retry turns into a network wait.
+  Rig q;
+  q.be.connectResult = false;
+  q.engine.play(kUrl, 0);
+  ASSERT_STATE("retrying", q);
+  q.net = false;
+  q.engine.tick(500);
+  ASSERT_STATE("waiting_network", q);
+  TEST_ASSERT_EQUAL(1, q.s().retries);  // kept
+  q.run(500, 100000, false, 1000);
+  TEST_ASSERT_EQUAL(1, q.be.connects);
+}
+
+void test_stall_without_progress_restarts_regular_stream() {
+  Rig r;
+  r.startPlaying(0);  // playing since 50
+  r.run(50, 5000, true);
+  r.run(5000, 14950, false);  // last progress at 5000
+  ASSERT_STATE("playing", r);
+  r.engine.tick(15000);
+  ASSERT_STATE("retrying", r);
+  ASSERT_ERROR("stalled", r);
+  ASSERT_CLASS("transient", r);
+  TEST_ASSERT_TRUE(r.has("event=failed error=stalled class=transient"));
+  TEST_ASSERT_FALSE(r.be.st.running);
+  r.engine.tick(16000);
+  TEST_ASSERT_EQUAL(2, r.be.connects);
+  ASSERT_STATE("connecting", r);
+  TEST_ASSERT_TRUE(r.has("attempt=2 retry=1/10"));
+  r.be.decode(1152);
+  r.engine.tick(16100);
+  ASSERT_STATE("playing", r);
+  ASSERT_ERROR("none", r);
+  TEST_ASSERT_EQUAL(1, r.s().retries);
+}
+
+void test_silence_with_data_progress_is_not_a_stall() {
+  Rig r;
+  r.startPlaying(0);
+  for (uint32_t t = 100; t <= 120000; t += 50) {
+    r.be.decode(1152);
+    r.be.st.vuLeft = r.be.st.vuRight = 0;  // digital silence still decodes frames
+    r.engine.tick(t);
+  }
+  ASSERT_STATE("playing", r);
+  TEST_ASSERT_EQUAL(1, r.be.connects);
+}
+
+void test_hls_segment_gaps_are_not_stalls() {
+  Rig r;
+  r.startPlaying(0, "https://hls.example/live/index.m3u8?x=1");
+  TEST_ASSERT_TRUE(r.s().hls);
+  TEST_ASSERT_TRUE(r.has("hls=1"));
+  uint32_t t = 50;
+  for (int seg = 0; seg < 20; ++seg) {  // 6 s of audio, then a 12 s fetch gap, repeated
+    r.run(t, t + 6000, true);
+    t += 6000;
+    r.run(t, t + 12000, false);
+    t += 12000;
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("playing", stateId(r.s().state), std::to_string(seg).c_str());
+  }
+  TEST_ASSERT_EQUAL(1, r.be.connects);
+  // A real HLS stall (20 s without frames) restarts.
+  r.run(t, t + 6000, true);
+  t += 6000;
+  r.run(t, t + 19950, false);
+  ASSERT_STATE("playing", r);
+  r.engine.tick(t + 20000);
+  ASSERT_STATE("retrying", r);
+  ASSERT_ERROR("stalled", r);
+  // The same 12 s gap on a regular stream is a stall.
+  Rig m;
+  m.startPlaying(0);
+  m.run(50, 12050, false);
+  ASSERT_ERROR("stalled", m);
 }
 
 void test_millisecond_wraparound() {
@@ -375,9 +662,96 @@ void test_millisecond_wraparound() {
   const uint32_t t0 = 0xFFFFFF00u;
   r.engine.play(kUrl, t0);
   r.engine.tick(t0 + 999);  // wraps
-  TEST_ASSERT_EQUAL_STRING("connecting", stateId(r.s().state));
+  ASSERT_STATE("connecting", r);
   r.engine.tick(t0 + 1000);
+  ASSERT_ERROR("retries_exhausted", r);
   TEST_ASSERT_EQUAL_STRING("timeout", errorId(r.s().cause));
+  Rig b;  // retry due time across the wrap
+  b.be.connectResult = false;
+  b.engine.play(kUrl, t0);
+  b.engine.tick(t0 + 999);
+  TEST_ASSERT_EQUAL(1, b.be.connects);
+  b.engine.tick(t0 + 1000);
+  TEST_ASSERT_EQUAL(2, b.be.connects);
+}
+
+// ---- controller ----
+
+void test_controller_queue_and_snapshot() {
+  Rig r;
+  Controller ctl(r.engine);
+  TEST_ASSERT_EQUAL(static_cast<int>(Error::BadUrl), static_cast<int>(ctl.requestPlay("ftp://x")));
+  TEST_ASSERT_EQUAL(static_cast<int>(Error::BadVolume), static_cast<int>(ctl.requestVolume(101)));
+  r.net = false;  // accepted without network: the engine waits
+  TEST_ASSERT_EQUAL(static_cast<int>(Error::None), static_cast<int>(ctl.requestPlay(kUrl)));
+  TEST_ASSERT_EQUAL(static_cast<int>(Error::None), static_cast<int>(ctl.requestVolume(30)));
+  TEST_ASSERT_EQUAL(static_cast<int>(Error::None), static_cast<int>(ctl.requestStop()));
+  TEST_ASSERT_EQUAL(static_cast<int>(Error::None), static_cast<int>(ctl.requestPlay(kUrl)));
+  TEST_ASSERT_EQUAL(static_cast<int>(Error::Busy), static_cast<int>(ctl.requestStop()));  // queue full
+  TEST_ASSERT_EQUAL_STRING("idle", stateId(ctl.snapshot().state));  // nothing applied before step()
+  ctl.step(0, false);
+  TEST_ASSERT_EQUAL_UINT32(4, ctl.applied());
+  const Snapshot s = ctl.snapshot();
+  TEST_ASSERT_EQUAL_STRING("waiting_network", stateId(s.state));
+  TEST_ASSERT_EQUAL_UINT32(2, s.session);
+  TEST_ASSERT_EQUAL(30, s.volume);
+  r.net = true;
+  ctl.step(100, true);
+  ctl.step(1100, true);
+  TEST_ASSERT_EQUAL_STRING("connecting", stateId(ctl.snapshot().state));
+  TEST_ASSERT_EQUAL(1, r.be.connects);
+  TEST_ASSERT_EQUAL(static_cast<int>(Error::None), static_cast<int>(ctl.requestStop()));  // space again
+}
+
+void test_controller_threads_no_parallel_sessions() {
+  Rig r;
+  r.engine.setVolume(10);
+  Controller ctl(r.engine);
+  std::atomic<bool> done{false};
+  std::atomic<uint32_t> plays{0};
+  std::atomic<uint32_t> busy{0};
+  std::atomic<uint32_t> badState{0};
+  std::thread owner([&] {
+    uint32_t t = 0;
+    while (!done.load()) {
+      t += 10;
+      r.be.decode(1);
+      ctl.step(t, (t % 50) == 0);
+      std::this_thread::yield();
+    }
+    ctl.step(t + 10, true);  // drain the rest
+  });
+  std::vector<std::thread> clients;
+  for (int c = 0; c < 4; ++c) {
+    clients.emplace_back([&, c] {
+      for (int i = 0; i < 400; ++i) {
+        Error e = Error::None;
+        switch ((i + c) % 3) {
+          case 0:
+            e = ctl.requestPlay(c % 2 ? kUrl : "https://hls.example/a.m3u8");
+            if (e == Error::None) ++plays;
+            break;
+          case 1:
+            e = ctl.requestVolume(i % 101);
+            break;
+          default:
+            e = ctl.requestStop();
+            break;
+        }
+        if (e == Error::Busy) ++busy;
+        else if (e != Error::None) ++badState;
+        const Snapshot s = ctl.snapshot();  // reader in parallel with the owner
+        if (s.volume > 100 || s.retries > s.maxRetries) ++badState;
+      }
+    });
+  }
+  for (auto& t : clients) t.join();
+  done = true;
+  owner.join();
+  TEST_ASSERT_EQUAL_UINT32(0, badState.load());
+  TEST_ASSERT_EQUAL(0, r.be.overlaps);                         // never two open sources
+  TEST_ASSERT_EQUAL_UINT32(plays.load(), ctl.snapshot().session);  // every accepted play = one session
+  TEST_ASSERT_EQUAL_UINT32(4 * 400 - busy.load(), ctl.applied());
 }
 
 // ---- lab console commands ----
@@ -437,16 +811,22 @@ void test_status_line_has_no_url_and_clean_metadata() {
   char line[512];
   b::formatStatus(r.s(), line, sizeof(line));
   TEST_ASSERT_EQUAL_STRING(
-      "AUDIO state=playing error=none cause=none retries=0 volume=30 codec=MP3 bitrate=128000 sr=44100 ch=2 "
-      "bits=16 vu=120,110 frames=1152 station=\"Zażółć FM\" title=\"Art_ist - _Song_\"",
+      "AUDIO state=playing error=none cause=none class=none http=0 retries=0/10 retry_in_ms=0 session=1 attempts=1 "
+      "recoveries=0 hls=0 volume=30 codec=MP3 bitrate=128000 sr=44100 ch=2 bits=16 vu=120,110 frames=1152 "
+      "lib_reconnects=0 station=\"Zażółć FM\" title=\"Art_ist - _Song_\"",
       line);
   assertNoSecrets(line);
   Snapshot idle;
   b::formatStatus(idle, line, sizeof(line));
   TEST_ASSERT_EQUAL_STRING(
-      "AUDIO state=idle error=none cause=none retries=0 volume=0 codec=- bitrate=0 sr=0 ch=0 bits=0 vu=0,0 "
-      "frames=0 station=\"\" title=\"\"",
+      "AUDIO state=idle error=none cause=none class=none http=0 retries=0/0 retry_in_ms=0 session=0 attempts=0 "
+      "recoveries=0 hls=0 volume=0 codec=- bitrate=0 sr=0 ch=0 bits=0 vu=0,0 frames=0 lib_reconnects=0 station=\"\" title=\"\"",
       line);
+  r.be.st.running = false;  // retrying: class and countdown are visible
+  r.engine.tick(200);
+  b::formatStatus(r.s(), line, sizeof(line));
+  TEST_ASSERT_NOT_NULL(std::strstr(line, "state=retrying error=stream_ended cause=none class=transient http=0 "
+                                         "retries=1/10 retry_in_ms=1000 session=1 attempts=1"));
   b::formatStatus(r.s(), line, 16);  // truncation stays terminated
   TEST_ASSERT_EQUAL(15, std::strlen(line));
 }
@@ -461,13 +841,23 @@ void test_audio_json_is_read_only_state_without_url() {
   r.engine.tick(100);
   const std::string j = voxone::api::audioJson(r.s());
   TEST_ASSERT_EQUAL_STRING(
-      "{\"api\":\"voxone.v2\",\"state\":\"playing\",\"error\":\"none\",\"cause\":\"none\",\"retries\":0,\"volume\":40,"
-      "\"source\":true,\"codec\":\"MP3\",\"bitrate\":128000,\"sampleRate\":44100,\"channels\":2,"
-      "\"bitsPerSample\":16,\"pcmFrames\":1152,\"vu\":{\"left\":120,\"right\":110},\"station\":null,"
-      "\"title\":\"T \\\"q\\\"\"}",
+      "{\"api\":\"voxone.v2\",\"state\":\"playing\",\"error\":\"none\",\"cause\":\"none\",\"errorClass\":\"none\","
+      "\"httpStatus\":0,\"retries\":0,\"maxRetries\":10,\"retryInMs\":0,\"session\":1,\"attempts\":1,"
+      "\"recoveries\":0,\"volume\":40,\"source\":true,\"hls\":false,\"codec\":\"MP3\",\"bitrate\":128000,"
+      "\"sampleRate\":44100,\"channels\":2,\"bitsPerSample\":16,\"pcmFrames\":1152,\"libraryReconnects\":0,"
+      "\"vu\":{\"left\":120,\"right\":110},\"station\":null,\"title\":\"T \\\"q\\\"\"}",
       j.c_str());
   assertNoSecrets(j);
   TEST_ASSERT_TRUE(j.find("radio.example") == std::string::npos);
+  Rig e;  // permanent HTTP error: status and class exposed
+  e.engine.play(kUrl, 0);
+  e.be.st.httpStatus = 404;
+  e.be.st.running = false;
+  e.engine.tick(50);
+  const std::string k = voxone::api::audioJson(e.s());
+  TEST_ASSERT_NOT_NULL(std::strstr(k.c_str(), "\"state\":\"error\",\"error\":\"http_status\",\"cause\":\"none\","
+                                              "\"errorClass\":\"permanent\",\"httpStatus\":404"));
+  assertNoSecrets(k);
 }
 
 int main(int, char**) {
@@ -475,19 +865,29 @@ int main(int, char**) {
   RUN_TEST(test_url_validation);
   RUN_TEST(test_url_origin_drops_userinfo_path_query);
   RUN_TEST(test_redact_library_text);
+  RUN_TEST(test_hls_url_detection);
+  RUN_TEST(test_error_classes);
   RUN_TEST(test_idle_and_volume);
   RUN_TEST(test_play_reaches_playing_and_reports_origin_only);
-  RUN_TEST(test_play_rejects_bad_url_and_no_network);
+  RUN_TEST(test_play_rejects_bad_url);
   RUN_TEST(test_stop_returns_to_idle_and_restart_works);
-  RUN_TEST(test_http_404_is_final_error_without_retry);
-  RUN_TEST(test_unsupported_is_final_error);
-  RUN_TEST(test_connect_failure_retries_with_bounded_backoff_then_exhausts);
-  RUN_TEST(test_connect_timeout_without_audio);
-  RUN_TEST(test_library_closes_source_with_timeout_hint);
-  RUN_TEST(test_stall_while_playing_reconnects);
-  RUN_TEST(test_stable_playback_resets_retries);
-  RUN_TEST(test_network_lost_during_retry_is_retryable);
+  RUN_TEST(test_permanent_http_status_is_final_without_retry);
+  RUN_TEST(test_transient_http_status_retries);
+  RUN_TEST(test_unsupported_content_and_format_are_final);
+  RUN_TEST(test_library_error_log_while_running_does_not_stop);
+  RUN_TEST(test_transient_classification);
+  RUN_TEST(test_backoff_sequence_limit_and_exhaustion);
+  RUN_TEST(test_success_resets_retries_after_stable_playback);
+  RUN_TEST(test_stop_cancels_scheduled_retry);
+  RUN_TEST(test_play_in_retry_or_error_replaces_session);
+  RUN_TEST(test_no_network_waits_and_resumes_without_using_retries);
+  RUN_TEST(test_wifi_loss_during_playback);
+  RUN_TEST(test_stall_without_progress_restarts_regular_stream);
+  RUN_TEST(test_silence_with_data_progress_is_not_a_stall);
+  RUN_TEST(test_hls_segment_gaps_are_not_stalls);
   RUN_TEST(test_millisecond_wraparound);
+  RUN_TEST(test_controller_queue_and_snapshot);
+  RUN_TEST(test_controller_threads_no_parallel_sessions);
   RUN_TEST(test_parse_commands);
   RUN_TEST(test_parse_rejections);
   RUN_TEST(test_status_line_has_no_url_and_clean_metadata);

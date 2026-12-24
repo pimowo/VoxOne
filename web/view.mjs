@@ -93,6 +93,8 @@ export function buildModel(catalog, config) {
 const LOAD = {
   ok: 'odczytana',
   created: 'utworzona z wartości domyślnych',
+  migrated: 'przeniesiona z formatu v1 (ustawienia automatyczne)',
+  migrate_failed: 'format v1 — przeniesienie nieudane, użyte ustawienia automatyczne',
   create_failed: 'brak pliku, zapis domyślnych nieudany',
   rejected: 'odrzucona — używane wartości domyślne',
   read_failed: 'błąd odczytu — używane wartości domyślne',

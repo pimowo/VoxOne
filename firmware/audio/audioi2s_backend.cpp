@@ -29,10 +29,12 @@ struct Shared {
   char title[kTextMax] = {};
   char station[kTextMax] = {};
   int httpStatus = 0;
+  bool unsupportedContent = false;
   bool unsupported = false;
   bool timeout = false;
   char error[kErrorMax] = {};
   uint32_t errorSeq = 0;
+  uint32_t libraryReconnects = 0;
 } gShared;
 
 void copyText(char* dst, size_t size, const char* src) {
@@ -82,9 +84,12 @@ void onInfo(Audio::msg_t m) {
       if (m.s == nullptr || std::strcmp(m.s, "LOGE") != 0) return;
       char safe[kErrorMax];
       redactText(text, safe, sizeof(safe));
-      const bool unsupported = contains(text, "not supported") || contains(text, "unsupported");
+      // P10 turns the library's HTML/unknown Content-Type notices into this LOGE text.
+      const bool content = contains(text, "unsupported content type");
+      const bool unsupported = !content && (contains(text, "not supported") || contains(text, "unsupported"));
       const bool timeout = contains(text, "timeout");
       portENTER_CRITICAL(&gMux);
+      gShared.unsupportedContent = gShared.unsupportedContent || content;
       gShared.unsupported = gShared.unsupported || unsupported;
       gShared.timeout = gShared.timeout || timeout;
       std::memcpy(gShared.error, safe, sizeof(safe));
@@ -92,8 +97,17 @@ void onInfo(Audio::msg_t m) {
       portEXIT_CRITICAL(&gMux);
       return;
     }
+    case Audio::evt_info:
+      // Only counted: the library reconnects on its own after ~10 s of a starving buffer
+      // (streamDetection). Other info texts are dropped (they may contain the URL).
+      if (std::strncmp(text, "Stream lost", 11) == 0) {
+        portENTER_CRITICAL(&gMux);
+        ++gShared.libraryReconnects;
+        portEXIT_CRITICAL(&gMux);
+      }
+      return;
     default:
-      return;  // info/id3/lyrics/...: not needed in M3a (and may contain the URL)
+      return;  // id3/lyrics/...: not needed (and may contain the URL)
   }
 }
 
@@ -130,8 +144,13 @@ uint32_t AudioI2sBackend::lastLibraryError(char* out, size_t outSize) const {
 
 bool AudioI2sBackend::connect(const char* url) {
   if (gAudio == nullptr) return false;
+  // Close the previous source and deliver its queued events now, so that none of them is
+  // attributed to the new source after the hints are cleared below.
+  gAudio->stopSong();
+  gAudio->loop();
   portENTER_CRITICAL(&gMux);
   gShared.httpStatus = 0;
+  gShared.unsupportedContent = false;
   gShared.unsupported = false;
   gShared.timeout = false;
   gShared.vuLeft = gShared.vuRight = 0;
@@ -171,6 +190,8 @@ void AudioI2sBackend::status(BackendStatus& out) {
   std::memcpy(out.title, gShared.title, sizeof(out.title));
   std::memcpy(out.station, gShared.station, sizeof(out.station));
   out.httpStatus = gShared.httpStatus;
+  out.unsupportedContent = gShared.unsupportedContent;
+  out.libraryReconnects = gShared.libraryReconnects;
   out.unsupported = gShared.unsupported;
   out.timeout = gShared.timeout;
   portEXIT_CRITICAL(&gMux);

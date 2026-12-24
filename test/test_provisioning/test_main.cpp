@@ -266,6 +266,28 @@ void test_no_storage_write_and_no_network_path() {
   }
 }
 
+void test_net_drop_command() {
+  uint32_t ms = 1;
+  auto parse = [&](const std::string& l) { return std::string(netParseId(parseNetLine(l.data(), l.size(), ms))); };
+  TEST_ASSERT_EQUAL_STRING("ok", parse("VXNET1 drop 5000").c_str());
+  TEST_ASSERT_EQUAL_UINT32(5000, ms);
+  TEST_ASSERT_EQUAL_STRING("ok", parse("VXNET1 drop 600000\r").c_str());
+  TEST_ASSERT_EQUAL_UINT32(600000, ms);
+  TEST_ASSERT_EQUAL_STRING("ok", parse("VXNET1 drop 1").c_str());
+  for (const char* l : {"VXWIFI1 aa bb", "VXNET1x drop 5", "vxnet1 drop 5", "", "VXAUDIO1 stop"}) {
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("unknown_command", parse(l).c_str(), l);
+  }
+  for (const char* l : {"VXNET1", "VXNET1 ", "VXNET1 drop", "VXNET1 drop ", "VXNET1 up 5", "VXNET1 DROP 5",
+                        "VXNET1  drop 5"}) {
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("bad_format", parse(l).c_str(), l);
+  }
+  for (const char* l : {"VXNET1 drop 0", "VXNET1 drop 600001", "VXNET1 drop 1000000", "VXNET1 drop -5",
+                        "VXNET1 drop 5s", "VXNET1 drop  5", "VXNET1 drop 5 "}) {
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("bad_duration", parse(l).c_str(), l);
+    TEST_ASSERT_EQUAL_UINT32(0, ms);
+  }
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_valid_utf8_ssid_and_special_password);
@@ -278,5 +300,6 @@ int main() {
   RUN_TEST(test_console_routes_other_commands);
   RUN_TEST(test_console_start_failure_is_one_attempt);
   RUN_TEST(test_no_storage_write_and_no_network_path);
+  RUN_TEST(test_net_drop_command);
   return UNITY_END();
 }

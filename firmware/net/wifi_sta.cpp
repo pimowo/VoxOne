@@ -2,6 +2,7 @@
 
 #include <esp_event.h>
 #include <esp_netif.h>
+#include <esp_timer.h>
 #include <esp_wifi.h>
 
 #include <atomic>
@@ -14,12 +15,20 @@ namespace {
 
 std::atomic<WifiState> gState{WifiState::Off};
 std::atomic<uint32_t> gIp{0};
+std::atomic<bool> gStarted{false};
+std::atomic<bool> gHold{false};  // VXNET1 drop in progress: do not reconnect
+esp_timer_handle_t gHoldTimer = nullptr;
+
+void endHold(void*) {
+  gHold = false;
+  esp_wifi_connect();
+}
 
 void onEvent(void*, esp_event_base_t base, int32_t id, void* data) {
   if (base == WIFI_EVENT && (id == WIFI_EVENT_STA_START || id == WIFI_EVENT_STA_DISCONNECTED)) {
     gIp = 0;
     gState = WifiState::Connecting;
-    esp_wifi_connect();  // the driver retries on its own schedule; keep it simple on the bench
+    if (!gHold) esp_wifi_connect();  // the driver retries on its own schedule; keep it simple on the bench
   } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
     gIp = static_cast<const ip_event_got_ip_t*>(data)->ip_info.ip.addr;
     gState = WifiState::Connected;
@@ -69,7 +78,27 @@ bool startWifi(const uint8_t* ssid, size_t ssidLen, const uint8_t* password, siz
                   esp_wifi_set_config(WIFI_IF_STA, &sta) == ESP_OK && esp_wifi_start() == ESP_OK;
   wipe(&sta, sizeof(sta));  // the driver keeps its own RAM copy
   gState = ok ? WifiState::Connecting : WifiState::Failed;
+  gStarted = ok;
   return ok;
+}
+
+bool dropWifi(uint32_t ms) {
+  if (!gStarted || gHold || ms == 0) return false;
+  if (gHoldTimer == nullptr) {
+    esp_timer_create_args_t args = {};
+    args.callback = endHold;
+    args.name = "wifiDrop";
+    if (esp_timer_create(&args, &gHoldTimer) != ESP_OK) return false;
+  }
+  gHold = true;
+  gIp = 0;
+  gState = WifiState::Connecting;
+  esp_wifi_disconnect();
+  if (esp_timer_start_once(gHoldTimer, static_cast<uint64_t>(ms) * 1000u) != ESP_OK) {
+    endHold(nullptr);
+    return false;
+  }
+  return true;
 }
 
 WifiState wifiState() { return gState; }

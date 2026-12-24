@@ -10,6 +10,8 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 
+#include <cstring>
+
 namespace voxone {
 
 namespace {
@@ -109,11 +111,48 @@ void reportTasks() {
 }
 
 void reportStatus(uint32_t frames) {
-  Serial.printf("STATUS uptime_s=%lu frames=%lu heap_free=%u heap_min=%u psram_free=%u\n",
+  // CPU load per core = 1 - (IDLE task run time / elapsed run time) since the previous call
+  // (FreeRTOS run-time stats on esp_timer, microseconds). -1 until two samples exist.
+  static configRUN_TIME_COUNTER_TYPE lastTotal = 0;
+  static configRUN_TIME_COUNTER_TYPE lastIdle[2] = {0, 0};
+  static uint32_t lastFrames = 0;
+  static uint32_t lastMs = 0;
+  static bool primed = false;
+  TaskStatus_t tasks[kMaxTasks];
+  configRUN_TIME_COUNTER_TYPE total = 0;
+  const UBaseType_t n = uxTaskGetSystemState(tasks, kMaxTasks, &total);
+  configRUN_TIME_COUNTER_TYPE idle[2] = {0, 0};
+  for (UBaseType_t i = 0; i < n; ++i) {
+    const char* name = tasks[i].pcTaskName;
+    if (std::strcmp(name, "IDLE0") == 0) idle[0] = tasks[i].ulRunTimeCounter;
+    if (std::strcmp(name, "IDLE1") == 0) idle[1] = tasks[i].ulRunTimeCounter;
+  }
+  int load[2] = {-1, -1};
+  int fpsX10 = -1;
+  const uint32_t nowMs = millis();
+  if (primed) {
+    const configRUN_TIME_COUNTER_TYPE elapsed = total - lastTotal;
+    for (int c = 0; c < 2; ++c) {
+      if (elapsed == 0) continue;
+      const uint64_t idlePct = static_cast<uint64_t>(idle[c] - lastIdle[c]) * 100u / elapsed;
+      load[c] = idlePct >= 100 ? 0 : static_cast<int>(100 - idlePct);
+    }
+    const uint32_t dt = nowMs - lastMs;
+    if (dt > 0) fpsX10 = static_cast<int>((static_cast<uint64_t>(frames - lastFrames) * 10000u) / dt);
+  }
+  lastTotal = total;
+  lastIdle[0] = idle[0];
+  lastIdle[1] = idle[1];
+  lastFrames = frames;
+  lastMs = nowMs;
+  primed = true;
+  Serial.printf("STATUS uptime_s=%lu frames=%lu heap_free=%u heap_min=%u psram_free=%u cpu0=%d cpu1=%d "
+                "fps=%d.%d\n",
                 static_cast<unsigned long>(millis() / 1000), static_cast<unsigned long>(frames),
                 heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
                 heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
-                heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+                heap_caps_get_free_size(MALLOC_CAP_SPIRAM), load[0], load[1], fpsX10 < 0 ? -1 : fpsX10 / 10,
+                fpsX10 < 0 ? 0 : fpsX10 % 10);
 }
 
 }  // namespace voxone

@@ -53,6 +53,43 @@ Error validate(const Credentials& c) {
 
 }  // namespace
 
+const char* netParseId(NetParse p) {
+  switch (p) {
+    case NetParse::NotNet:
+      return "unknown_command";
+    case NetParse::Ok:
+      return "ok";
+    case NetParse::BadFormat:
+      return "bad_format";
+    case NetParse::BadDuration:
+      return "bad_duration";
+  }
+  return "unknown";
+}
+
+NetParse parseNetLine(const char* line, size_t len, uint32_t& dropMs) {
+  dropMs = 0;
+  if (len > 0 && line[len - 1] == '\r') --len;
+  constexpr size_t kCmd = sizeof(kNetCommand) - 1;
+  if (len < kCmd || std::memcmp(line, kNetCommand, kCmd) != 0 || (len > kCmd && line[kCmd] != ' ')) {
+    return NetParse::NotNet;
+  }
+  static constexpr char kDrop[] = " drop ";
+  constexpr size_t kDropLen = sizeof(kDrop) - 1;
+  if (len <= kCmd + kDropLen || std::memcmp(line + kCmd, kDrop, kDropLen) != 0) return NetParse::BadFormat;
+  const char* arg = line + kCmd + kDropLen;
+  const size_t argLen = len - kCmd - kDropLen;
+  if (argLen > 6) return NetParse::BadDuration;
+  uint32_t v = 0;
+  for (size_t i = 0; i < argLen; ++i) {
+    if (arg[i] < '0' || arg[i] > '9') return NetParse::BadDuration;
+    v = v * 10 + static_cast<uint32_t>(arg[i] - '0');
+  }
+  if (v == 0 || v > kMaxDropMs) return NetParse::BadDuration;
+  dropMs = v;
+  return NetParse::Ok;
+}
+
 void secureZero(void* p, size_t n) {
   volatile uint8_t* v = static_cast<volatile uint8_t*>(p);
   while (n--) *v++ = 0;

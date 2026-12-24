@@ -118,12 +118,13 @@ std::string encodeConfig(const Selection& s) {
   return file;
 }
 
-DecodeError decodeConfig(const std::string& file, Selection& out) {
+DecodeError decodeConfig(const std::string& file, Selection& out, uint16_t* version) {
   if (file.size() >= sizeof(kMagic) && std::memcmp(file.data(), kMagic, sizeof(kMagic)) != 0) {
     return DecodeError::BadMagic;
   }
   if (file.size() < kHeaderSize) return DecodeError::Truncated;
-  if (get(file, 4, 2) != kConfigVersion) return DecodeError::UnsupportedVersion;
+  const uint32_t ver = get(file, 4, 2);
+  if (ver != kConfigVersion && ver != kConfigVersionV1) return DecodeError::UnsupportedVersion;
   if (get(file, 6, 2) != kHeaderSize) return DecodeError::BadHeader;
   const uint32_t len = get(file, 8, 4);
   if (len > kMaxPayload) return DecodeError::TooLarge;
@@ -164,7 +165,14 @@ DecodeError decodeConfig(const std::string& file, Selection& out) {
   }
   if (!std::all_of(seen.begin(), seen.end(), [](bool b) { return b; })) return DecodeError::BadStructure;
   out = std::move(s);
+  if (version != nullptr) *version = static_cast<uint16_t>(ver);
   return DecodeError::None;
+}
+
+Selection migrateFromV1(const Selection& v1) {
+  Selection v2;
+  v2.options = v1.options;
+  return v2;
 }
 
 }  // namespace voxone::config

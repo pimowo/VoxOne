@@ -14,20 +14,21 @@ ten kod nie istnieje.
   okazji warstwy HTTP: Arduino `WebServer` parsuje ciało żądań POST/PUT/PATCH przed odpowiedzią
   405 i loguje `E … _parseArguments(): arg missing value` (G2-NET-HIL, pakiet
   `VOXONE-GEN2-06-NET-HIL-20261224T110032Z`); ustalić limit ciała i odrzucanie przed parsowaniem.
-- [ ] <a id="g2-audio"></a> **G2-AUDIO** (M3b) Pozycja `pcm5102a` w katalogu/konfiguracji nadal
-  `planned` — przełączyć na działającą razem z mechanizmem wyjścia wybieranym z konfiguracji
-  (dziś usługa startuje na stałe z `board.audioOut`). Pełniejszy reconnect i watchdogi HLS/M4A,
-  sterowanie poza konsolą stanowiska dopiero z G2-AUTH. Treść nie-audio (np. `text/html`)
-  kończy się dziś jako `stream_ended` → `retries_exhausted`, bo biblioteka zgłasza ją tylko jako
-  ostrzeżenie (niewidoczne przy `CORE_DEBUG_LEVEL=1`); ustalić klasyfikację `unsupported` bez
-  nowych łatek albo za zgodą OWNER. Dowody M3a: `VOXONE-GEN2-07-M3A-20261224T120333Z`.
+- [ ] <a id="g2-audio"></a> **G2-AUDIO** (M3b) M3b-1 (VOX-GEN2-08): katalog Stable 1.0 z
+  `pcm5102a` jako `supported`/domyślnym, konfiguracja v2 z migracją v1, klasy błędów, backoff
+  1/2/5/10/15/30 s (maks. 10), `waiting_network`, watchdog postępu PCM (10 s / HLS 20 s), P10
+  (`unsupported content type`) — zaimplementowane i testowane na hoście; HIL na L0 (kodeki,
+  404/HTML, utrata Wi-Fi, zawieszony serwer, HLS, soak ≥ 2 h, odsłuch OWNER) w toku.
+  Pozostaje M3b-2: odtwarzacz (kolejka/stacje) i sterowanie poza konsolą stanowiska — dopiero z
+  G2-AUTH; watchdog M4A/Ogg w dłuższym HIL; MAX98357A mono (`planned`).
+  Dowody M3a: `VOXONE-GEN2-07-M3A-20261224T120333Z`.
 - [ ] <a id="g2-tests"></a> **G2-TESTS** (M2c/M3) Przejrzeć 125 testów GEN1 (tag
   `gen1-r11c-hw07`) i przyjąć do `test/manifest.json` tylko te, które dotyczą kodu GEN2; bez
   harnessów wycinających funkcje z tekstu źródła.
 - [ ] <a id="g2-board"></a> **G2-BOARD** Deskryptor płyty `voxone` (VoxOne / VoxOne-DIN)
   dopiero po ustaleniu pinmapy PCB; bez zgadywania pinów. `voxone-bench` usunąć przed Stable.
 - [ ] <a id="g2-upstream"></a> **G2-UPSTREAM** Przy każdej aktualizacji ESP32-audioI2S sprawdzić
-  kryteria usunięcia P0–P9 z [rejestru](../third_party/UPSTREAM-AUDIO.md); defekty P2, P4, P5,
+  kryteria usunięcia P0–P10 z [rejestru](../third_party/UPSTREAM-AUDIO.md); defekty P2, P4, P5,
   P7, P8 są nadal w upstream master 60148c1. Zgłoszenia upstream tylko po decyzji OWNER.
 
 

@@ -1,0 +1,43 @@
+VOXONE-P10: report an unsupported content type as an error (without the URL)
+Base: tag 4.0.1 (5bf3392) + P0..P9. Local change (no upstream equivalent in master 60148c1).
+Cause: a 200 response whose Content-Type is not audio (text/html after the alternative
+  User-Agent retry, a known non-audio type such as text/plain, or an unknown type) ends the
+  source in parseHttpResponseHeader() / parseContentType() with only an INFO or WARN log.
+  At CORE_DEBUG_LEVEL=1 (VoxOne) neither reaches audio_info_callback, so the application
+  sees the source end like a dropped stream and retries it (VOX-GEN2-07, L0: text/html ->
+  stream_ended x3 -> retries_exhausted). Raising CORE_DEBUG_LEVEL would also enable INFO
+  logs of the whole Arduino core (Wi-Fi), and the HTML message is INFO, not WARN.
+Fix: the three messages become AUDIO_LOG_ERROR "unsupported content type: <type>"; the URL
+  (m_currentHost) is no longer part of them. Control flow, the alternative User-Agent retry
+  and every decoder are unchanged.
+Reproduction / test: L0 (VOX-GEN2-08), HTTP server answering 200 text/html: before P10
+  error=retries_exhausted cause=stream_ended after 3 retries; with P10 error=unsupported_content
+  without retries. Audio streams (MP3/AAC/Ogg/Opus/M4A/HLS) unchanged.
+Removal: drop when upstream reports a non-audio content type at ERROR level or through an
+  info event, or when VoxOne classifies it from another public signal.
+Cost: none (log level and text only).
+
+diff --git a/src/Audio.cpp b/src/Audio.cpp
+--- a/src/Audio.cpp
++++ b/src/Audio.cpp
+@@ -5591,9 +5591,9 @@
+                 httpPrint(m_currentHost.c_get());
+                 return true;
+             }
+-            AUDIO_LOG_INFO("{} is probably an HTML page", m_currentHost.c_get());
++            AUDIO_LOG_ERROR("unsupported content type: {} (HTML page)", m_content_type); // VOXONE-P10: was INFO, without the URL
+         } else {
+-            AUDIO_LOG_INFO("unknown content found at: {}, content type is: {}", m_currentHost.c_get(), m_content_type);
++            AUDIO_LOG_ERROR("unsupported content type: {}", m_content_type); // VOXONE-P10: was INFO, without the URL
+         }
+         goto exit;
+     }
+@@ -5767,7 +5767,7 @@
+ 
+     // exam for invalid content types
+     if (ct_val == CT_NONE) {
+-        AUDIO_LOG_WARN("ContentType {} not supported", ct);
++        AUDIO_LOG_ERROR("unsupported content type: {}", ct); // VOXONE-P10: was WARN, invisible at CORE_DEBUG_LEVEL=1
+         return false;
+     }
+ 

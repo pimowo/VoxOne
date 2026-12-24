@@ -14,7 +14,9 @@ namespace voxone::config {
 enum class LoadStatus : uint8_t {
   NotLoaded,
   Ok,                  // file valid, nothing written
-  Created,             // no file: defaults written
+  Created,             // no file: an all-auto v2 file written (effective = board defaults)
+  Migrated,            // v1 file: migrated to v2 (slots auto) and rewritten once
+  MigrateFailed,       // v1 file: migrated in RAM, rewrite failed; file kept untouched
   CreateFailed,        // no file and writing defaults failed: defaults in RAM only
   Rejected,            // file invalid (see decodeError): defaults in RAM, file kept untouched
   ReadFailed,          // file exists but cannot be read: defaults in RAM, file kept untouched
@@ -31,7 +33,7 @@ class SettingsStore {
 
   LoadStatus loadStatus() const { return status_; }
   DecodeError decodeError() const { return decodeError_; }
-  // Preferences as stored (what the next boot will use, after validation).
+  // Preferences as stored (what the next boot will use, after validation); empty slot = auto.
   const Selection& stored() const { return stored_; }
   // What this boot uses (validated at load; changes apply only after restart).
   const Selection& effective() const { return effective_; }

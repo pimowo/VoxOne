@@ -17,6 +17,10 @@ const char* wifiStateId(WifiState s);
 // buffers are not retained; the local copy is wiped. Call once per boot.
 bool startWifi(const uint8_t* ssid, size_t ssidLen, const uint8_t* password, size_t passwordLen);
 WifiState wifiState();
+// Lab fault injection (VXNET1 drop): disconnects now, suppresses the automatic reconnect for
+// `ms`, then reconnects with the RAM credentials. False when Wi-Fi was never started or a drop
+// is already in progress.
+bool dropWifi(uint32_t ms);
 std::string wifiIp();  // empty when not connected
 
 }  // namespace voxone::net

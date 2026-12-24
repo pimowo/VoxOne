@@ -12,6 +12,10 @@ const char* loadStatusId(LoadStatus s) {
       return "ok";
     case LoadStatus::Created:
       return "created";
+    case LoadStatus::Migrated:
+      return "migrated";
+    case LoadStatus::MigrateFailed:
+      return "migrate_failed";
     case LoadStatus::CreateFailed:
       return "create_failed";
     case LoadStatus::Rejected:
@@ -30,10 +34,10 @@ SettingsStore::SettingsStore(const BuildContext& ctx, storage::FileSystem* fs, s
 void SettingsStore::load() {
   issues_.clear();
   decodeError_ = DecodeError::None;
-  stored_ = defaultSelection(ctx_);
+  stored_ = Selection{};  // all auto: effective = defaultSelection()
   if (fs_ == nullptr || !fs_->makeDir(dir_)) {
     status_ = LoadStatus::StorageUnavailable;
-    effective_ = stored_;
+    effective_ = defaultSelection(ctx_);
     return;
   }
   // A temp file is the leftover of an interrupted save; the config file is still the old one.
@@ -53,8 +57,13 @@ void SettingsStore::load() {
       break;
     case storage::ReadResult::Ok: {
       Selection s;
-      decodeError_ = decodeConfig(bytes, s);
-      if (decodeError_ == DecodeError::None) {
+      uint16_t version = 0;
+      decodeError_ = decodeConfig(bytes, s, &version);
+      if (decodeError_ == DecodeError::None && version == kConfigVersionV1) {
+        stored_ = migrateFromV1(s);
+        // One rewrite; an interrupted save leaves the v1 file, migrated again next boot.
+        status_ = save(stored_) ? LoadStatus::Migrated : LoadStatus::MigrateFailed;
+      } else if (decodeError_ == DecodeError::None) {
         stored_ = std::move(s);
         status_ = LoadStatus::Ok;
       } else {

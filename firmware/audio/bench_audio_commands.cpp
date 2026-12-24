@@ -93,13 +93,18 @@ void formatStatus(const Snapshot& s, char* out, size_t outSize) {
   clean(m.title, title, sizeof(title));
   clean(m.station, station, sizeof(station));
   std::snprintf(out, outSize,
-                "AUDIO state=%s error=%s cause=%s retries=%u volume=%u codec=%s bitrate=%lu sr=%lu ch=%u bits=%u "
-                "vu=%u,%u frames=%lu station=\"%s\" title=\"%s\"",
-                stateId(s.state), errorId(s.error), errorId(s.cause), static_cast<unsigned>(s.retries),
+                "AUDIO state=%s error=%s cause=%s class=%s http=%d retries=%u/%u retry_in_ms=%lu session=%lu "
+                "attempts=%lu recoveries=%lu hls=%d volume=%u codec=%s bitrate=%lu sr=%lu ch=%u bits=%u "
+                "vu=%u,%u frames=%lu lib_reconnects=%lu station=\"%s\" title=\"%s\"",
+                stateId(s.state), errorId(s.error), errorId(s.cause), errorClassId(s.errorClass), m.httpStatus,
+                static_cast<unsigned>(s.retries), static_cast<unsigned>(s.maxRetries),
+                static_cast<unsigned long>(s.retryInMs), static_cast<unsigned long>(s.session),
+                static_cast<unsigned long>(s.attempts), static_cast<unsigned long>(s.recoveries), s.hls ? 1 : 0,
                 static_cast<unsigned>(s.volume), m.codec[0] ? m.codec : "-", static_cast<unsigned long>(m.bitrate),
                 static_cast<unsigned long>(m.sampleRate), static_cast<unsigned>(m.channels),
                 static_cast<unsigned>(m.bitsPerSample), static_cast<unsigned>(m.vuLeft),
-                static_cast<unsigned>(m.vuRight), static_cast<unsigned long>(m.pcmFrames), station, title);
+                static_cast<unsigned>(m.vuRight), static_cast<unsigned long>(m.pcmFrames),
+                static_cast<unsigned long>(m.libraryReconnects), station, title);
 }
 
 }  // namespace voxone::audio::bench

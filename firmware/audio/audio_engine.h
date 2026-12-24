@@ -1,9 +1,18 @@
-// Audio engine (M3a): play/stop/volume state machine with an application stream watchdog.
-// Pure logic over an AudioBackend; driven by tick(now) from one task. Host-tested with a fake.
+// Audio engine (M3a, policy M3b-1): play/stop/volume state machine with error classes, bounded
+// reconnect backoff, network wait and a progress watchdog. Pure logic over an AudioBackend,
+// driven by tick(now) from one task (time is injected: host tests run without waiting).
 //
-// States: idle -> connecting -> playing; failures go to retrying (bounded backoff) or error.
-// Progress = decoded PCM frames advancing; a source that is "running" without new frames is
-// a stall. The URL is never reported: events carry the host only.
+// States: idle -> connecting -> playing. Failures by class:
+//   permanent (bad URL, HTTP 4xx except 408/429, non-audio content, unsupported format) -> error,
+//     no retry;
+//   transient (connect/DNS failure, timeout, HTTP 5xx/408/429, stream ended, stall) -> retrying
+//     with backoff, at most maxRetries per session, then error=retries_exhausted (manual play
+//     retries);
+//   network (Wi-Fi down) -> waiting_network without consuming retries; resumes by itself when
+//     the network is back (after networkSettleMs).
+// Progress = decoded PCM frames advancing (silence decodes too, so VU is never used); HLS gets
+// a longer stall limit because segment/playlist fetches can pause decoding. The URL is never
+// reported: events and the snapshot carry the host only.
 #pragma once
 
 #include <cstddef>
@@ -16,52 +25,74 @@ namespace voxone::audio {
 
 constexpr size_t kUrlMax = 256;
 
-enum class State : uint8_t { Idle, Connecting, Playing, Retrying, Error };
+enum class State : uint8_t { Idle, Connecting, Playing, Retrying, WaitingNetwork, Error };
 
 enum class Error : uint8_t {
   None,
-  BadUrl,            // not http(s)://host..., too long, spaces or control characters
-  NoNetwork,         // Wi-Fi not connected (at play: immediate; during retries: retryable)
-  ConnectFailed,     // request could not be sent (DNS/TCP/TLS)
-  HttpStatus,        // server answered >= 400
-  Unsupported,       // codec/container not supported by the library
-  Timeout,           // no audio within connectTimeoutMs (or library timeout)
-  StreamEnded,       // source closed by the library/server
-  Stalled,           // playing, but no new PCM frames for stallMs
-  RetriesExhausted,  // retryable failure repeated maxRetries times (cause() tells which)
-  BadVolume,         // volume outside 0..100 (state unchanged)
-  Busy,              // request queue full (service facade), nothing changed
+  BadUrl,              // not http(s)://host..., too long, spaces or control characters
+  NoNetwork,           // Wi-Fi not connected (waiting_network)
+  ConnectFailed,       // request could not be sent (DNS/TCP/TLS, connection refused)
+  HttpStatus,          // server answered an error status (snapshot.media.httpStatus)
+  UnsupportedContent,  // 200 with a non-audio Content-Type (e.g. text/html), library P10
+  Unsupported,         // codec/container not supported by the library
+  Timeout,             // no audio within connectTimeoutMs, or the library's header timeout
+  StreamEnded,         // source closed by the server/library
+  Stalled,             // playing, but no new PCM frames for the stall limit
+  RetriesExhausted,    // transient failure repeated maxRetries times (cause says which)
+  BadVolume,           // volume outside 0..100 (state unchanged)
+  Busy,                // request queue full (service facade), nothing changed
 };
+
+enum class ErrorClass : uint8_t { None, Permanent, Transient, Network };
 
 const char* stateId(State s);
 const char* errorId(Error e);
+const char* errorClassId(ErrorClass c);
+
+// HTTP status policy: 408, 429 and 5xx are transient, every other error status is permanent.
+bool httpStatusTransient(int status);
+// Class of a failure; httpStatus is used for Error::HttpStatus.
+ErrorClass classOf(Error e, int httpStatus);
+
+constexpr size_t kBackoffSteps = 6;
 
 struct WatchdogConfig {
   uint32_t connectTimeoutMs = 15000;  // connect() ok -> first PCM frames
-  uint32_t stallMs = 8000;            // playing without new frames
-  uint32_t stableMs = 30000;          // playing this long resets the retry counter
-  uint8_t maxRetries = 3;             // automatic retries per play request
-  uint32_t backoffBaseMs = 2000;      // retry n waits base * 2^(n-1), capped
-  uint32_t backoffMaxMs = 16000;
+  uint32_t stallMs = 10000;           // playing, regular stream: no new frames (GEN1 value)
+  uint32_t hlsStallMs = 20000;        // playing, HLS (.m3u8): segment/playlist fetch pauses
+  uint32_t stableMs = 15000;          // playing this long = success: retries + backoff reset
+  uint8_t maxRetries = 10;            // automatic retries per session
+  // Retry n waits backoffMs[min(n, kBackoffSteps) - 1] (GEN1 radio policy 1/2/5/10/15/30 s).
+  uint32_t backoffMs[kBackoffSteps] = {1000, 2000, 5000, 10000, 15000, 30000};
+  uint32_t networkSettleMs = 1000;    // network back -> wait this long before reconnecting
 };
 
 // Validates an http:// or https:// URL (printable ASCII, no spaces, <= kUrlMax, host present).
 bool validUrl(const char* url);
 // Writes "<scheme>://<host[:port]>" (no user info, path or query) into out; "" if invalid.
 void urlOrigin(const char* url, char* out, size_t outSize);
+// True when the URL path (before ? or #) ends with ".m3u8" (case-insensitive).
+bool isHlsUrl(const char* url);
 // Library log text made safe for the console: quoted parts and every word containing one of
 // "/?=@&%" (URLs, paths, queries, credentials) become "<redacted>"; control chars -> '_'.
 void redactText(const char* in, char* out, size_t outSize);
 
 struct Snapshot {
   State state = State::Idle;
-  Error error = Error::None;   // last failure (None after a successful start or stop)
-  Error cause = Error::None;   // underlying failure when error == RetriesExhausted
-  uint8_t retries = 0;         // automatic retries used for the current request
-  uint8_t volume = 0;          // 0..100
-  bool hasSource = false;      // a play request is active (the URL itself is never exposed)
+  Error error = Error::None;      // last failure (None after a successful start or stop)
+  Error cause = Error::None;      // underlying failure when error == RetriesExhausted
+  ErrorClass errorClass = ErrorClass::None;
+  uint8_t retries = 0;            // automatic retries used in this session since the last success
+  uint8_t maxRetries = 0;
+  uint32_t retryInMs = 0;         // state retrying: time to the next attempt
+  uint32_t session = 0;           // play requests accepted since boot (new session = new value)
+  uint32_t attempts = 0;          // connection attempts in this session
+  uint32_t recoveries = 0;        // returns to playing after a failure, this session
+  uint8_t volume = 0;             // 0..100
+  bool hasSource = false;         // a play request is active (the URL itself is never exposed)
+  bool hls = false;               // source treated as HLS (stall limit)
   uint32_t playingSinceMs = 0;
-  BackendStatus media;         // codec, bitrate, VU, metadata, counters
+  BackendStatus media;            // codec, bitrate, VU, metadata, counters, failure hints
 };
 
 class Engine {
@@ -71,20 +102,24 @@ class Engine {
 
   Engine(AudioBackend& backend, WatchdogConfig cfg, NetworkUp networkUp, Event event);
 
-  Error play(const char* url, uint32_t nowMs);  // BadUrl/NoNetwork immediately, else None
-  void stop();
-  Error setVolume(int percent);                 // BadVolume or None
-  void tick(uint32_t nowMs);                    // poll backend, advance states, watchdog
+  // BadUrl (nothing changed) or None: a new session replaces the previous one; without network
+  // it waits in waiting_network.
+  Error play(const char* url, uint32_t nowMs);
+  void stop();                                   // cancels a scheduled retry / network wait
+  Error setVolume(int percent);                  // BadVolume or None
+  void tick(uint32_t nowMs);                     // poll backend, advance states, watchdog
 
   const Snapshot& snapshot() const { return snap_; }
   const WatchdogConfig& config() const { return cfg_; }
+  uint32_t backoffFor(uint8_t retry) const;      // wait before automatic retry number `retry`
 
  private:
   void attempt(uint32_t nowMs);
   void fail(Error e, uint32_t nowMs);
-  Error classify(Error fallback) const;
+  void waitNetwork();
+  Error classifyStop(bool netUp) const;
   void emit(const char* fmt, ...) __attribute__((format(printf, 2, 3)));
-  uint32_t backoff(uint8_t retry) const;
+  bool netUp() const { return networkUp_ && networkUp_(); }
 
   AudioBackend& backend_;
   WatchdogConfig cfg_;
@@ -97,6 +132,9 @@ class Engine {
   uint32_t lastProgressMs_ = 0;
   uint32_t lastFrames_ = 0;
   uint32_t retryAtMs_ = 0;
+  uint32_t netUpSinceMs_ = 0;
+  bool netSeenUp_ = false;
+  bool failedSinceSuccess_ = false;
 };
 
 }  // namespace voxone::audio

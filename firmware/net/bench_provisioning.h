@@ -56,6 +56,20 @@ enum class Error : uint8_t {
 
 const char* errorId(Error e);
 
+// Lab-only Wi-Fi fault injection on the same console (VOX-GEN2-08 M3b-1):
+//   VXNET1 drop <ms>   disconnect the station now and suppress reconnecting for <ms>
+//                      (1..600000), then reconnect with the RAM credentials.
+// Replies: "NET result=ok cmd=drop ms=<ms>" or "NET result=error code=<bad_format|
+// bad_duration|not_connected>".
+constexpr const char kNetCommand[] = "VXNET1";
+constexpr uint32_t kMaxDropMs = 600000;
+
+enum class NetParse : uint8_t { NotNet, Ok, BadFormat, BadDuration };
+
+const char* netParseId(NetParse p);
+// NotNet when the line is not a VXNET1 command.
+NetParse parseNetLine(const char* line, size_t len, uint32_t& dropMs);
+
 // Zeroes memory in a way the compiler may not drop.
 void secureZero(void* p, size_t n);
 

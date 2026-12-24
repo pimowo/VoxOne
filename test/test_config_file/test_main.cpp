@@ -57,7 +57,7 @@ void test_crc32_reference_vector() {
 void test_roundtrip_and_layout() {
   const std::string f = encodeConfig(sample());
   TEST_ASSERT_EQUAL_STRING_LEN("VXHW", f.data(), 4);
-  TEST_ASSERT_EQUAL_UINT8(1, static_cast<uint8_t>(f[4]));
+  TEST_ASSERT_EQUAL_UINT8(2, static_cast<uint8_t>(f[4]));  // format v2
   TEST_ASSERT_EQUAL_UINT8(0, static_cast<uint8_t>(f[5]));
   TEST_ASSERT_EQUAL_UINT8(16, static_cast<uint8_t>(f[6]));
   const std::string payload = f.substr(16);
@@ -68,6 +68,31 @@ void test_roundtrip_and_layout() {
   TEST_ASSERT_TRUE(decodeConfig(f, back) == DecodeError::None);
   TEST_ASSERT_TRUE(back == sample());
   TEST_ASSERT_TRUE(f == encodeConfig(back));  // canonical
+}
+
+// v1 files (M2b..M3a) decode with version 1; v2 with version 2; the payload is identical.
+void test_version_is_reported_and_v1_migrates_to_auto() {
+  std::string f = encodeConfig(sample());
+  Selection back;
+  uint16_t version = 0;
+  TEST_ASSERT_TRUE(decodeConfig(f, back, &version) == DecodeError::None);
+  TEST_ASSERT_EQUAL(2, version);
+  f[4] = 1;  // same payload as v1; the CRC covers the header, so recompute it
+  const auto* p = reinterpret_cast<const uint8_t*>(f.data());
+  const uint32_t crc = crc32(p + 16, f.size() - 16, crc32(p, 12));
+  for (int i = 0; i < 4; ++i) f[12 + i] = static_cast<char>((crc >> (8 * i)) & 0xFF);
+  version = 0;
+  TEST_ASSERT_TRUE(decodeConfig(f, back, &version) == DecodeError::None);
+  TEST_ASSERT_EQUAL(1, version);
+  TEST_ASSERT_TRUE(back == sample());
+  const Selection m = migrateFromV1(back);
+  for (Slot slot : kSlots) TEST_ASSERT_EQUAL_STRING("", m.slot(slot).c_str());
+  TEST_ASSERT_TRUE(m.options == sample().options);
+  for (uint8_t bad : {0, 3, 255}) {
+    std::string g = encodeConfig(sample());
+    g[4] = static_cast<char>(bad);
+    TEST_ASSERT_TRUE(decodeConfig(g, back) == DecodeError::UnsupportedVersion);
+  }
 }
 
 void test_default_like_selection_with_empty_slots() {
@@ -115,7 +140,8 @@ void test_header_errors() {
   std::string m = f;
   m[0] = 'Y';
   TEST_ASSERT_TRUE(decode(m) == DecodeError::BadMagic);
-  TEST_ASSERT_TRUE(decode(withPayload(kValidPayload, 2)) == DecodeError::UnsupportedVersion);
+  TEST_ASSERT_TRUE(decode(withPayload(kValidPayload, 3)) == DecodeError::UnsupportedVersion);
+  TEST_ASSERT_TRUE(decode(withPayload(kValidPayload, 1)) == DecodeError::None);  // v1: migrated by the store
   TEST_ASSERT_TRUE(decode(withPayload(kValidPayload, 0)) == DecodeError::UnsupportedVersion);
   std::string h = withPayload(kValidPayload);
   h[6] = 20;
@@ -173,6 +199,7 @@ int main() {
   UNITY_BEGIN();
   RUN_TEST(test_crc32_reference_vector);
   RUN_TEST(test_roundtrip_and_layout);
+  RUN_TEST(test_version_is_reported_and_v1_migrates_to_auto);
   RUN_TEST(test_default_like_selection_with_empty_slots);
   RUN_TEST(test_encode_refuses_unrepresentable_values);
   RUN_TEST(test_every_single_bit_flip_is_detected);

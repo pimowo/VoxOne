@@ -40,8 +40,9 @@ test('planned items are informational with their reason; effective choices are m
     assert.ok(!it.marks.includes('w użyciu'));
   }
   assert.deepEqual(byId.st7796s_480x320.marks, ['w użyciu', 'domyślne']);
-  assert.deepEqual(byId.pcm5102a.marks, ['docelowo domyślne']);
-  assert.deepEqual(byId.audio_none.marks, ['w użyciu', 'domyślne']);
+  assert.deepEqual(byId.pcm5102a.marks, ['w użyciu', 'domyślne']);
+  assert.deepEqual(byId.audio_none.marks, []);
+  assert.deepEqual(byId.ec11.marks, ['docelowo domyślne']);
 });
 
 test('state lines', () => {

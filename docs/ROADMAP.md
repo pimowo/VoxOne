@@ -68,3 +68,20 @@ kanoniczną listą pozostaje [`TODO.md`](TODO.md).
   komendy z pilota IR.
 - Snapcast z serwerem OMV jako warstwa dokładnej synchronizacji wielu
   urządzeń VoxOne.
+
+## GEN2 — po Stable 1.0
+
+Decyzja OWNER (VOX-GEN2-08): poniższe pozycje nie wchodzą do Stable 1.0. Zostały usunięte z
+katalogu GEN2 (`firmware/config/catalog.cpp`), więc nie pojawiają się w API, WWW ani menu;
+zapisane w konfiguracji dają `unknown_id` i wartość domyślną. Powrót wymaga osobnej decyzji,
+mechanizmu firmware i testu HIL.
+
+- DSPmini (ADAU1701).
+- MAX98357A stereo (para wzmacniaczy L/R). MAX98357A mono zostaje w katalogu jako `planned`.
+- Wyświetlacze GC9A01A (okrągły TFT) i ST7920 (LCD 128×64).
+- Ethernet W5500.
+- Odbiornik IR.
+- Pomiar prądu/napięcia INA.
+- Dioda RGB.
+- Sterowanie XSMT / AMP_ENABLE.
+- Moduł Hard Power (twarde odcinanie zasilania).

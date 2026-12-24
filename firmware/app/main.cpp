@@ -1,6 +1,6 @@
 // VoxOne GEN2 boot image (M2b): platform facts, board check, data partition, hardware config and
 // capability catalog, ST7796S orientation test pattern, read-only HTTP API v2 + "Sprzęt" page.
-// M3a: AudioService (ESP32-audioI2S 4.0.1+P0-P9, PCM5102A) plays one HTTP stream on request;
+// M3a: AudioService (ESP32-audioI2S 4.0.1+P0-P10, PCM5102A) plays one HTTP stream on request;
 // no input, menu or write path over the network. Wi-Fi only on voxone-bench, from credentials
 // given on the USB console into RAM for one boot (net/bench_provisioning.h); bench audio
 // control on the same console (audio/bench_audio_commands.h).
@@ -16,6 +16,7 @@
 #include <cstdio>
 #include <cstring>
 #include <functional>
+#include <string>
 
 #include "api/api_v2.h"
 #include "api/web_assets.h"
@@ -46,6 +47,7 @@ constexpr uint32_t kFramePeriodMs = 100;
 constexpr uint32_t kStatusPeriodMs = 10000;
 constexpr const char* kConfigDir = "/voxone";
 constexpr const char* kPanelId = "st7796s_480x320";
+constexpr const char* kAudioOutId = "pcm5102a";
 constexpr int kConsoleBytesPerLoop = 256;
 
 const voxone::BoardDescriptor& gBoard = voxone::board();
@@ -106,7 +108,7 @@ bool benchAudioCommand(const char* line, size_t len) {
       e = au::requestVolume(cmd.volume);
       break;
     case ab::Kind::Status: {
-      char status[320];
+      char status[448];
       ab::formatStatus(au::snapshot(), status, sizeof(status));
       Serial.println(status);
       return true;
@@ -127,17 +129,35 @@ bool benchAudioCommand(const char* line, size_t len) {
 #endif
 
 #if VOXONE_BENCH_PROVISIONING
+// Lab-only Wi-Fi fault injection (VXNET1 drop <ms>).
+bool benchNetCommand(const char* line, size_t len) {
+  namespace nb = voxone::net::bench;
+  uint32_t ms = 0;
+  const nb::NetParse p = nb::parseNetLine(line, len, ms);
+  if (p == nb::NetParse::NotNet) return false;
+  if (p != nb::NetParse::Ok) {
+    Serial.printf("NET result=error code=%s\n", nb::netParseId(p));
+  } else if (!voxone::net::dropWifi(ms)) {
+    Serial.println("NET result=error code=not_connected");
+  } else {
+    Serial.printf("NET result=ok cmd=drop ms=%lu\n", static_cast<unsigned long>(ms));
+  }
+  return true;
+}
+
+bool benchOtherCommand(const char* line, size_t len) {
+#if VOXONE_BENCH_AUDIO_CONTROL
+  if (benchAudioCommand(line, len)) return true;
+#endif
+  return benchNetCommand(line, len);
+}
+
 // Lab-only: credentials go from the console line straight into the Wi-Fi driver (RAM only).
 voxone::net::bench::Console gConsole(
     [](const voxone::net::bench::Credentials& c) {
       return voxone::net::startWifi(c.ssid, c.ssidLen, c.password, c.passwordLen);
     },
-    [](const char* reply) { Serial.println(reply); }
-#if VOXONE_BENCH_AUDIO_CONTROL
-    ,
-    benchAudioCommand
-#endif
-);
+    [](const char* reply) { Serial.println(reply); }, benchOtherCommand);
 #endif
 
 voxone::api::SystemInfo systemInfo() {
@@ -223,17 +243,22 @@ void setup() {
   }
   gServices[static_cast<size_t>(voxone::config::Slot::Display)] = gPanelUp ? "ready" : "absent";
 
-  // Audio (M3a): service up when the board check passed; it plays only on request.
+  // Audio: the service runs only if the validated config selects PCM5102A (catalog ->
+  // mechanism svc.audio_i2s); audio_none = no service. It plays only on request.
   bool audioUp = false;
-  if (check.error == voxone::BoardError::None) {
+  const std::string& audioOut = settings.effective().slot(voxone::config::Slot::AudioOut);
+  if (check.error == voxone::BoardError::None && audioOut == kAudioOutId) {
     voxone::audio::ServiceConfig acfg;
     audioUp = voxone::audio::begin(gBoard.audioOut, acfg, networkUp, printLine);
-    Serial.printf("AUDIO service=%s lib=ESP32-audioI2S-4.0.1+P0-P9 i2s=bclk%d,lrck%d,dout%d audio_task_core=%u "
+    Serial.printf("AUDIO service=%s lib=ESP32-audioI2S-4.0.1+P0-P10 i2s=bclk%d,lrck%d,dout%d audio_task_core=%u "
                   "audio_task_stack=%d ctl_core=%u volume=%u\n",
                   audioUp ? "ready" : "failed", gBoard.audioOut.bclk, gBoard.audioOut.lrck, gBoard.audioOut.dout,
                   static_cast<unsigned>(acfg.audioTaskCore), AUDIO_TASK_STACK_SIZE,
                   static_cast<unsigned>(acfg.controlTaskCore), static_cast<unsigned>(acfg.initialVolume));
+  } else {
+    Serial.printf("AUDIO service=off audio_out=%s\n", audioOut.empty() ? "-" : audioOut.c_str());
   }
+  gServices[static_cast<size_t>(voxone::config::Slot::AudioOut)] = audioUp ? "ready" : "absent";
   static voxone::api::Sources api{gCtx, settings, gBoard.name, gServices, systemInfo, voxone::api::findWebAsset,
                                   audioUp ? std::function<voxone::audio::Snapshot()>(voxone::audio::snapshot)
                                           : std::function<voxone::audio::Snapshot()>()};
@@ -267,7 +292,13 @@ void loop() {
     gConsole.feed(static_cast<uint8_t>(Serial.read()));
   }
 #endif
-  if (!gHttpUp && voxone::net::wifiState() == voxone::net::WifiState::Connected) {
+  static voxone::net::WifiState lastWifi = voxone::net::WifiState::Off;
+  const voxone::net::WifiState wifi = voxone::net::wifiState();
+  if (wifi != lastWifi) {  // transitions with a time stamp (reconnect timing in HIL logs)
+    Serial.printf("NET wifi=%s uptime_ms=%lu\n", voxone::net::wifiStateId(wifi), static_cast<unsigned long>(now));
+    lastWifi = wifi;
+  }
+  if (!gHttpUp && wifi == voxone::net::WifiState::Connected) {
     voxone::net::startHttp(*gApi);
     gHttpUp = true;
     Serial.printf("NET http=listening ip=%s port=80\n", voxone::net::wifiIp().c_str());
@@ -277,9 +308,13 @@ void loop() {
     voxone::reportStatus(gFrame);
     if (voxone::audio::started()) {
       const voxone::audio::Snapshot a = voxone::audio::snapshot();
-      Serial.printf("AUDIOSTAT state=%s error=%s retries=%u codec=%s bitrate=%lu vu=%u,%u frames=%lu "
-                    "audio_task_stack_free=%lu ctl_stack_free=%lu\n",
-                    voxone::audio::stateId(a.state), voxone::audio::errorId(a.error), static_cast<unsigned>(a.retries),
+      Serial.printf("AUDIOSTAT state=%s error=%s cause=%s class=%s retries=%u/%u session=%lu attempts=%lu "
+                    "recoveries=%lu codec=%s bitrate=%lu vu=%u,%u frames=%lu audio_task_stack_free=%lu "
+                    "ctl_stack_free=%lu\n",
+                    voxone::audio::stateId(a.state), voxone::audio::errorId(a.error), voxone::audio::errorId(a.cause),
+                    voxone::audio::errorClassId(a.errorClass), static_cast<unsigned>(a.retries),
+                    static_cast<unsigned>(a.maxRetries), static_cast<unsigned long>(a.session),
+                    static_cast<unsigned long>(a.attempts), static_cast<unsigned long>(a.recoveries),
                     a.media.codec[0] ? a.media.codec : "-", static_cast<unsigned long>(a.media.bitrate),
                     static_cast<unsigned>(a.media.vuLeft), static_cast<unsigned>(a.media.vuRight),
                     static_cast<unsigned long>(a.media.pcmFrames),

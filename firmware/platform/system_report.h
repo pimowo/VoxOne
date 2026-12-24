@@ -17,7 +17,8 @@ SystemHealth reportSystem(uint32_t expectedPsramBytes);
 // One line per FreeRTOS task (name, state, priority, core, stack high-water mark in bytes).
 void reportTasks();
 
-// Periodic one-line status: uptime, heap, PSRAM and the caller's counter.
+// Periodic one-line status: uptime, heap, PSRAM, the caller's frame counter and, from the
+// second call on, CPU load per core (IDLE run time) and the frame rate since the last call.
 void reportStatus(uint32_t frames);
 
 }  // namespace voxone

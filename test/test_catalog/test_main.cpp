@@ -65,20 +65,30 @@ void test_ids_unique_and_well_formed() {
   }
 }
 
-// Exactly the list approved by OWNER (VOX-GEN2-04 §4.2), per category.
-void test_catalog_matches_approved_list() {
+// Exactly the Stable 1.0 scope approved by OWNER (VOX-GEN2-04 §4.2 narrowed in VOX-GEN2-08).
+void test_catalog_matches_stable_1_0_scope() {
+  TEST_ASSERT_EQUAL(17, real().count);
   TEST_ASSERT_TRUE((idsOf(Category::Display) ==
                     std::set<std::string>{"st7796s_480x320", "ssd1322_256x64", "ssd1306_128x64", "ssd1306_128x32",
-                                          "ssd1309_128x64", "sh1106_128x64", "ch1116g_128x64", "gc9a01a_240x240",
-                                          "st7920_128x64"}));
-  TEST_ASSERT_TRUE((idsOf(Category::AudioOutput) ==
-                    std::set<std::string>{"pcm5102a", "max98357a_mono", "max98357a_stereo", "adau1701_dspmini",
-                                          "audio_none"}));
+                                          "ssd1309_128x64", "sh1106_128x64", "ch1116g_128x64"}));
+  TEST_ASSERT_TRUE((idsOf(Category::AudioOutput) == std::set<std::string>{"pcm5102a", "max98357a_mono", "audio_none"}));
   TEST_ASSERT_TRUE((idsOf(Category::Input) == std::set<std::string>{"ec11", "buttons3", "input_none"}));
-  TEST_ASSERT_TRUE((idsOf(Category::Option) ==
-                    std::set<std::string>{"ir_receiver", "sd_card", "rtc_ds3231", "eth_w5500", "rgb_led", "dac_xsmt",
-                                          "amp_enable", "hard_power_module"}));
-  TEST_ASSERT_TRUE((idsOf(Category::Power) == std::set<std::string>{"soft_standby", "hard_power", "mute_only"}));
+  TEST_ASSERT_TRUE((idsOf(Category::Option) == std::set<std::string>{"sd_card", "rtc_ds3231"}));
+  TEST_ASSERT_TRUE((idsOf(Category::Power) == std::set<std::string>{"soft_standby", "mute_only"}));
+}
+
+// Deferred after Stable 1.0 (docs/ROADMAP.md): not offered, not even as planned.
+void test_post_stable_items_are_absent() {
+  const char* deferred[] = {"gc9a01a_240x240", "st7920_128x64", "max98357a_stereo", "adau1701_dspmini",
+                            "eth_w5500", "ir_receiver", "rgb_led", "dac_xsmt", "amp_enable",
+                            "hard_power_module", "hard_power"};
+  for (const char* id : deferred) TEST_ASSERT_NULL_MESSAGE(findItem(real(), id), id);
+  for (size_t i = 0; i < real().count; ++i) {
+    for (const char* bad : {"ina2", "ina3", "w5500", "dsp", "stereo"}) {
+      TEST_ASSERT_NULL_MESSAGE(std::strstr(real().items[i].id, bad), real().items[i].id);
+    }
+    TEST_ASSERT_NULL(real().items[i].needsOption);  // only Hard Power used it
+  }
 }
 
 void test_removed_hardware_is_absent() {
@@ -115,14 +125,14 @@ void test_status_reflects_built_mechanisms() {
     if (it.maturity == Maturity::Supported) supported.insert(it.id);
   }
   for (size_t i = 0; i < built.count; ++i) TEST_ASSERT_TRUE(used.count(built.ids[i]) == 1);
-  TEST_ASSERT_TRUE((supported == std::set<std::string>{"st7796s_480x320", "audio_none", "input_none"}));
+  TEST_ASSERT_TRUE((supported == std::set<std::string>{"st7796s_480x320", "pcm5102a", "audio_none", "input_none"}));
 }
 
 void test_bench_capabilities_and_defaults() {
   const BuildContext ctx = benchContext();
   const Selection d = defaultSelection(ctx);
   TEST_ASSERT_EQUAL_STRING("st7796s_480x320", d.slot(Slot::Display).c_str());
-  TEST_ASSERT_EQUAL_STRING("audio_none", d.slot(Slot::AudioOut).c_str());  // PCM5102A: planned
+  TEST_ASSERT_EQUAL_STRING("pcm5102a", d.slot(Slot::AudioOut).c_str());  // supported + fitted
   TEST_ASSERT_EQUAL_STRING("input_none", d.slot(Slot::Input).c_str());     // EC11: planned
   TEST_ASSERT_EQUAL_STRING("", d.slot(Slot::Power).c_str());              // no power mode exists
   TEST_ASSERT_TRUE(d.options.empty());
@@ -130,13 +140,18 @@ void test_bench_capabilities_and_defaults() {
   for (size_t i = 0; i < real().count; ++i) {
     if (availability(ctx, real().items[i], d).available()) caps.insert(real().items[i].id);
   }
-  TEST_ASSERT_TRUE((caps == std::set<std::string>{"st7796s_480x320", "audio_none", "input_none"}));
+  TEST_ASSERT_TRUE((caps == std::set<std::string>{"st7796s_480x320", "pcm5102a", "audio_none", "input_none"}));
+  // audio_none stays a deliberate logical choice
+  TEST_ASSERT_TRUE(checkSelect(ctx, d, Slot::AudioOut, "audio_none") == SetResult::Changed);
 }
 
 void test_planned_is_never_a_capability() {
   const Selection none;
   TEST_ASSERT_TRUE(availability(kCtx, fake("a_plan"), none).reason == Unavailable::Planned);
-  TEST_ASSERT_TRUE(availability(benchContext(), *findItem(real(), "pcm5102a"), none).reason == Unavailable::Planned);
+  for (const char* id : {"max98357a_mono", "ssd1322_256x64", "ec11", "sd_card", "soft_standby"}) {
+    TEST_ASSERT_TRUE_MESSAGE(availability(benchContext(), *findItem(real(), id), none).reason == Unavailable::Planned,
+                             id);
+  }
 }
 
 void test_reasons() {
@@ -222,7 +237,8 @@ void test_effective_selection_rejects_invalid_stored_values() {
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_ids_unique_and_well_formed);
-  RUN_TEST(test_catalog_matches_approved_list);
+  RUN_TEST(test_catalog_matches_stable_1_0_scope);
+  RUN_TEST(test_post_stable_items_are_absent);
   RUN_TEST(test_removed_hardware_is_absent);
   RUN_TEST(test_target_defaults);
   RUN_TEST(test_status_reflects_built_mechanisms);

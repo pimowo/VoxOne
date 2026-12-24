@@ -174,15 +174,24 @@ std::string audioJson(const audio::Snapshot& s) {
       .field("state", audio::stateId(s.state))
       .field("error", audio::errorId(s.error))
       .field("cause", audio::errorId(s.cause))
+      .field("errorClass", audio::errorClassId(s.errorClass))
+      .field("httpStatus", static_cast<uint32_t>(m.httpStatus > 0 ? m.httpStatus : 0))
       .field("retries", static_cast<uint32_t>(s.retries))
+      .field("maxRetries", static_cast<uint32_t>(s.maxRetries))
+      .field("retryInMs", s.retryInMs)
+      .field("session", s.session)
+      .field("attempts", s.attempts)
+      .field("recoveries", s.recoveries)
       .field("volume", static_cast<uint32_t>(s.volume))
-      .field("source", s.hasSource);  // whether a stream is requested; the URL is never exposed
+      .field("source", s.hasSource)  // whether a stream is requested; the URL is never exposed
+      .field("hls", s.hls);
   w.field("codec", m.codec[0] ? m.codec : nullptr)
       .field("bitrate", m.bitrate)
       .field("sampleRate", m.sampleRate)
       .field("channels", static_cast<uint32_t>(m.channels))
       .field("bitsPerSample", static_cast<uint32_t>(m.bitsPerSample))
-      .field("pcmFrames", m.pcmFrames);
+      .field("pcmFrames", m.pcmFrames)
+      .field("libraryReconnects", m.libraryReconnects);
   w.key("vu").beginObject().field("left", static_cast<uint32_t>(m.vuLeft));
   w.field("right", static_cast<uint32_t>(m.vuRight)).endObject();
   w.field("station", m.station[0] ? m.station : nullptr).field("title", m.title[0] ? m.title : nullptr);

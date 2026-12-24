@@ -13,6 +13,7 @@ constexpr size_t kTextMax = 64;  // metadata kept for status/API (truncated, NUL
 struct BackendStatus {
   bool running = false;     // library still has a source open
   uint32_t pcmFrames = 0;   // monotonic count of decoded PCM frames (progress signal)
+  uint32_t libraryReconnects = 0;  // monotonic: the library's own "Stream lost -> reconnect"
   uint32_t bitrate = 0;     // bit/s as reported by the decoder, 0 = unknown
   uint32_t sampleRate = 0;
   uint8_t channels = 0;
@@ -23,7 +24,8 @@ struct BackendStatus {
   char title[kTextMax] = {};    // ICY stream title
   char station[kTextMax] = {};  // ICY station name
   // Failure hints collected from library events since the last connect().
-  int httpStatus = 0;       // >= 400 when the server refused the request
+  int httpStatus = 0;       // error status from the server (library: status > 310)
+  bool unsupportedContent = false;  // non-audio Content-Type (P10 log "unsupported content type")
   bool unsupported = false; // codec / container not supported
   bool timeout = false;     // header or data timeout reported by the library
 };
@@ -31,7 +33,8 @@ struct BackendStatus {
 class AudioBackend {
  public:
   virtual ~AudioBackend() = default;
-  // Opens an HTTP(S) source; false when the request could not be sent (DNS, TCP, TLS).
+  // Opens an HTTP(S) source; false when the request could not be sent (DNS, TCP, TLS). Events
+  // of a previous source must not leak into the new one (the adapter drains them first).
   virtual bool connect(const char* url) = 0;
   virtual void stop() = 0;
   virtual void setVolume(uint8_t percent) = 0;  // 0..100

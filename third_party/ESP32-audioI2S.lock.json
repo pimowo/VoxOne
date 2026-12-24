@@ -47,8 +47,12 @@
     {
       "file": "0009-backport-354fa4b-slow-ogg-stream-start.patch",
       "sha256": "f0ce0842eabc8b6ccd6a5ebe60e77c36bf20065078fdfb6c0926c141a1131578"
+    },
+    {
+      "file": "0010-unsupported-content-type-as-error.patch",
+      "sha256": "df07f40063022e6c794421a03922adaec46ed925dd8f746fb1375d3b7ffb111a"
     }
   ],
-  "patchedTree": "2080a4a2ddd1e39a2af8442e3fd253faaf80cd11d070da44cee89b9767c06bf2",
+  "patchedTree": "ac6543e1cf20802eb5a528e11c6b163d15ed4508c588f9ec86db0a532929993e",
   "patchedFiles": 42
 }

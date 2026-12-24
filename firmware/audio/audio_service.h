@@ -1,6 +1,7 @@
-// AudioService (M3a): owns the decoder backend and the engine in one FreeRTOS task ("audioCtl").
-// Every library call happens in that task; other tasks use this thread-safe facade: requests
-// are queued (non-blocking), the state is read from a snapshot published by the task.
+// AudioService (M3a, M3b-1): owns the decoder backend, the engine and its Controller in one
+// FreeRTOS task ("audioCtl"). Every library call happens in that task; other tasks use this
+// thread-safe facade: requests are queued (non-blocking), the state is read from a snapshot
+// published by the task (audio_control).
 // Device only (FreeRTOS + ESP32-audioI2S); the logic lives in audio_engine (host-tested).
 #pragma once
 
@@ -27,8 +28,8 @@ using Printer = void (*)(const char* line);  // console sink, called from audioC
 bool begin(const I2sOut& pins, const ServiceConfig& cfg, std::function<bool()> networkUp, Printer print);
 bool started();
 
-// Immediate validation (BadUrl / NoNetwork / BadVolume), otherwise queued for audioCtl
-// (Busy when the request queue is full).
+// Immediate validation (BadUrl / BadVolume), otherwise queued for audioCtl (Busy when the
+// request queue is full). PLAY without network is accepted: the engine waits for it.
 Error requestPlay(const char* url);
 Error requestStop();
 Error requestVolume(int percent);

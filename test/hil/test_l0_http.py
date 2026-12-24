@@ -70,7 +70,7 @@ class L0HttpTest(unittest.TestCase):
 
     def test_01b_audio_state_without_url(self):
         audio, body = self.get_json("/api/v2/audio")
-        self.assertIn(audio["state"], ("idle", "connecting", "playing", "retrying", "error"))
+        self.assertIn(audio["state"], ("idle", "connecting", "playing", "retrying", "waiting_network", "error"))
         self.assertTrue(0 <= audio["volume"] <= 100)
         self.assertEqual(set(audio["vu"]), {"left", "right"})
         for word in (b"http", b"url", b"token"):
@@ -79,8 +79,8 @@ class L0HttpTest(unittest.TestCase):
     def test_02_catalog_matches_code(self):
         catalog, body = self.get_json("/api/v2/catalog")
         counts = {m: sum(i["maturity"] == m for i in catalog["items"]) for m in ("supported", "experimental", "planned")}
-        self.assertEqual(counts, {"supported": 3, "experimental": 0, "planned": 25})
-        self.assertEqual(catalog["capabilities"], ["st7796s_480x320", "audio_none", "input_none"])
+        self.assertEqual(counts, {"supported": 4, "experimental": 0, "planned": 13})
+        self.assertEqual(catalog["capabilities"], ["st7796s_480x320", "pcm5102a", "audio_none", "input_none"])
         names = {i["id"]: i["name"] for i in catalog["items"]}
         self.assertEqual(names["st7796s_480x320"], "ST7796S 480×320 TFT")  # UTF-8 on the wire
         self.assertIn("Wyświetlacz", [c["name"] for c in catalog["categories"]])
@@ -90,7 +90,10 @@ class L0HttpTest(unittest.TestCase):
     def test_03_config_is_read_only_and_valid(self):
         config = self.get_json("/api/v2/config")[0]
         self.assertFalse(config["writable"])
-        self.assertEqual(config["load"]["status"], "ok")
+        self.assertIn(config["load"]["status"], ("ok", "migrated"))  # first boot after M3a: v1 -> v2
+        self.assertEqual(config["format"]["version"], 2)
+        self.assertEqual(config["effective"]["audio_out"], "pcm5102a")
+        self.assertEqual(config["services"]["audio_out"], "ready")
         self.assertEqual(config["issues"], [])
         self.assertFalse(config["restartRequired"])
         self.assertEqual(config["effective"]["display"], "st7796s_480x320")

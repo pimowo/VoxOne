@@ -17,11 +17,6 @@ size_t schemeLength(const char* url) {
   return 0;
 }
 
-bool retryable(Error e) {
-  return e == Error::ConnectFailed || e == Error::Timeout || e == Error::StreamEnded || e == Error::Stalled ||
-         e == Error::NoNetwork;  // NoNetwork here = Wi-Fi lost during automatic retries
-}
-
 // Elapsed time with wrap-around of the millisecond counter.
 uint32_t since(uint32_t now, uint32_t then) { return now - then; }
 
@@ -37,6 +32,8 @@ const char* stateId(State s) {
       return "playing";
     case State::Retrying:
       return "retrying";
+    case State::WaitingNetwork:
+      return "waiting_network";
     case State::Error:
       return "error";
   }
@@ -55,6 +52,8 @@ const char* errorId(Error e) {
       return "connect_failed";
     case Error::HttpStatus:
       return "http_status";
+    case Error::UnsupportedContent:
+      return "unsupported_content";
     case Error::Unsupported:
       return "unsupported";
     case Error::Timeout:
@@ -71,6 +70,60 @@ const char* errorId(Error e) {
       return "busy";
   }
   return "unknown";
+}
+
+const char* errorClassId(ErrorClass c) {
+  switch (c) {
+    case ErrorClass::None:
+      return "none";
+    case ErrorClass::Permanent:
+      return "permanent";
+    case ErrorClass::Transient:
+      return "transient";
+    case ErrorClass::Network:
+      return "network";
+  }
+  return "unknown";
+}
+
+bool httpStatusTransient(int status) { return status == 408 || status == 429 || (status >= 500 && status <= 599); }
+
+ErrorClass classOf(Error e, int httpStatus) {
+  switch (e) {
+    case Error::None:
+      return ErrorClass::None;
+    case Error::NoNetwork:
+      return ErrorClass::Network;
+    case Error::HttpStatus:
+      return httpStatusTransient(httpStatus) ? ErrorClass::Transient : ErrorClass::Permanent;
+    case Error::ConnectFailed:
+    case Error::Timeout:
+    case Error::StreamEnded:
+    case Error::Stalled:
+    case Error::RetriesExhausted:
+      return ErrorClass::Transient;
+    case Error::BadUrl:
+    case Error::UnsupportedContent:
+    case Error::Unsupported:
+    case Error::BadVolume:
+    case Error::Busy:
+      return ErrorClass::Permanent;
+  }
+  return ErrorClass::Permanent;
+}
+
+bool isHlsUrl(const char* url) {
+  if (url == nullptr) return false;
+  const size_t end = std::strcspn(url, "?#");
+  if (end < 5) return false;
+  const char* ext = url + end - 5;
+  const char want[] = ".m3u8";
+  for (size_t i = 0; i < 5; ++i) {
+    char c = ext[i];
+    if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    if (c != want[i]) return false;
+  }
+  return true;
 }
 
 bool validUrl(const char* url) {
@@ -144,7 +197,9 @@ void redactText(const char* in, char* out, size_t outSize) {
 }
 
 Engine::Engine(AudioBackend& backend, WatchdogConfig cfg, NetworkUp networkUp, Event event)
-    : backend_(backend), cfg_(cfg), networkUp_(std::move(networkUp)), event_(std::move(event)) {}
+    : backend_(backend), cfg_(cfg), networkUp_(std::move(networkUp)), event_(std::move(event)) {
+  snap_.maxRetries = cfg_.maxRetries;
+}
 
 void Engine::emit(const char* fmt, ...) {
   if (!event_) return;
@@ -156,10 +211,9 @@ void Engine::emit(const char* fmt, ...) {
   event_(line);
 }
 
-uint32_t Engine::backoff(uint8_t retry) const {
-  uint32_t ms = cfg_.backoffBaseMs;
-  for (uint8_t i = 1; i < retry && ms < cfg_.backoffMaxMs; ++i) ms *= 2;
-  return ms < cfg_.backoffMaxMs ? ms : cfg_.backoffMaxMs;
+uint32_t Engine::backoffFor(uint8_t retry) const {
+  const size_t i = retry == 0 ? 0 : (retry > kBackoffSteps ? kBackoffSteps : retry) - 1;
+  return cfg_.backoffMs[i];
 }
 
 Error Engine::play(const char* url, uint32_t nowMs) {
@@ -167,19 +221,28 @@ Error Engine::play(const char* url, uint32_t nowMs) {
     emit("event=play_rejected error=%s", errorId(Error::BadUrl));
     return Error::BadUrl;
   }
-  if (!networkUp_ || !networkUp_()) {
-    emit("event=play_rejected error=%s", errorId(Error::NoNetwork));
-    return Error::NoNetwork;
-  }
-  if (snap_.hasSource) backend_.stop();
+  backend_.stop();  // the previous session ends here; late library events are drained on connect
   std::snprintf(url_, sizeof(url_), "%s", url);
   urlOrigin(url_, origin_, sizeof(origin_));
+  ++snap_.session;
   snap_.hasSource = true;
+  snap_.hls = isHlsUrl(url_);
   snap_.retries = 0;
+  snap_.retryInMs = 0;
+  snap_.attempts = 0;
+  snap_.recoveries = 0;
   snap_.error = Error::None;
   snap_.cause = Error::None;
-  emit("event=play source=%s", origin_);
-  attempt(nowMs);
+  snap_.errorClass = ErrorClass::None;
+  failedSinceSuccess_ = false;
+  emit("event=play session=%lu source=%s hls=%d", static_cast<unsigned long>(snap_.session), origin_,
+       snap_.hls ? 1 : 0);
+  if (!netUp()) {
+    backend_.status(snap_.media);
+    waitNetwork();
+  } else {
+    attempt(nowMs);
+  }
   return Error::None;
 }
 
@@ -189,12 +252,16 @@ void Engine::stop() {
   std::memset(url_, 0, sizeof(url_));
   origin_[0] = '\0';
   snap_.hasSource = false;
+  snap_.hls = false;
   snap_.state = State::Idle;
   snap_.error = Error::None;
   snap_.cause = Error::None;
+  snap_.errorClass = ErrorClass::None;
   snap_.retries = 0;
+  snap_.retryInMs = 0;
   snap_.playingSinceMs = 0;
-  if (had) emit("event=stopped");
+  failedSinceSuccess_ = false;
+  if (had) emit("event=stopped session=%lu", static_cast<unsigned long>(snap_.session));
 }
 
 Error Engine::setVolume(int percent) {
@@ -204,6 +271,17 @@ Error Engine::setVolume(int percent) {
   return Error::None;
 }
 
+void Engine::waitNetwork() {
+  snap_.state = State::WaitingNetwork;
+  snap_.error = Error::NoNetwork;
+  snap_.errorClass = ErrorClass::Network;
+  snap_.retryInMs = 0;
+  snap_.playingSinceMs = 0;
+  netSeenUp_ = false;
+  emit("event=waiting_network session=%lu retries=%u", static_cast<unsigned long>(snap_.session),
+       static_cast<unsigned>(snap_.retries));
+}
+
 void Engine::attempt(uint32_t nowMs) {
   backend_.stop();
   backend_.status(snap_.media);
@@ -211,50 +289,68 @@ void Engine::attempt(uint32_t nowMs) {
   attemptStartMs_ = nowMs;
   lastProgressMs_ = nowMs;
   snap_.playingSinceMs = 0;
+  snap_.retryInMs = 0;
   snap_.state = State::Connecting;
-  emit("event=connecting source=%s attempt=%u", origin_, static_cast<unsigned>(snap_.retries + 1));
-  if (!networkUp_ || !networkUp_()) {
+  ++snap_.attempts;
+  emit("event=connecting session=%lu source=%s attempt=%lu retry=%u/%u", static_cast<unsigned long>(snap_.session),
+       origin_, static_cast<unsigned long>(snap_.attempts), static_cast<unsigned>(snap_.retries),
+       static_cast<unsigned>(cfg_.maxRetries));
+  if (!netUp()) {
     fail(Error::NoNetwork, nowMs);
   } else if (!backend_.connect(url_)) {
+    backend_.status(snap_.media);
     fail(Error::ConnectFailed, nowMs);
   }
 }
 
-Error Engine::classify(Error fallback) const {
+// Why the library closed the source: its hints first, then the network, else a plain end.
+Error Engine::classifyStop(bool up) const {
   const BackendStatus& m = snap_.media;
-  if (m.httpStatus >= 400) return Error::HttpStatus;
+  if (m.httpStatus >= 300) return Error::HttpStatus;
+  if (m.unsupportedContent) return Error::UnsupportedContent;
   if (m.unsupported) return Error::Unsupported;
-  if (m.timeout && fallback == Error::StreamEnded) return Error::Timeout;
-  return fallback;
+  if (m.timeout) return Error::Timeout;
+  if (!up) return Error::NoNetwork;
+  return Error::StreamEnded;
 }
 
 void Engine::fail(Error e, uint32_t nowMs) {
   backend_.stop();
   snap_.playingSinceMs = 0;
+  failedSinceSuccess_ = true;
+  const ErrorClass cls = classOf(e, snap_.media.httpStatus);
   if (e == Error::HttpStatus) {
-    emit("event=failed error=%s status=%d", errorId(e), snap_.media.httpStatus);
+    emit("event=failed error=%s status=%d class=%s", errorId(e), snap_.media.httpStatus, errorClassId(cls));
   } else {
-    emit("event=failed error=%s", errorId(e));
+    emit("event=failed error=%s class=%s", errorId(e), errorClassId(cls));
   }
-  if (retryable(e) && snap_.retries < cfg_.maxRetries) {
+  if (cls == ErrorClass::Network) {
+    waitNetwork();
+    return;
+  }
+  if (cls == ErrorClass::Transient && snap_.retries < cfg_.maxRetries) {
     ++snap_.retries;
     snap_.error = e;
+    snap_.errorClass = cls;
     snap_.state = State::Retrying;
-    const uint32_t wait = backoff(snap_.retries);
+    const uint32_t wait = backoffFor(snap_.retries);
     retryAtMs_ = nowMs + wait;
+    snap_.retryInMs = wait;
     emit("event=retry_scheduled retry=%u/%u in_ms=%lu", static_cast<unsigned>(snap_.retries),
          static_cast<unsigned>(cfg_.maxRetries), static_cast<unsigned long>(wait));
     return;
   }
   snap_.state = State::Error;
-  if (retryable(e)) {
+  snap_.retryInMs = 0;
+  if (cls == ErrorClass::Transient) {
     snap_.error = Error::RetriesExhausted;
     snap_.cause = e;
   } else {
     snap_.error = e;
     snap_.cause = Error::None;
   }
-  emit("event=error error=%s cause=%s", errorId(snap_.error), errorId(snap_.cause));
+  snap_.errorClass = cls;
+  emit("event=error error=%s cause=%s class=%s", errorId(snap_.error), errorId(snap_.cause), errorClassId(cls));
 }
 
 void Engine::tick(uint32_t nowMs) {
@@ -265,35 +361,58 @@ void Engine::tick(uint32_t nowMs) {
     lastFrames_ = m.pcmFrames;
     lastProgressMs_ = nowMs;
   }
+  const bool up = netUp();
   switch (snap_.state) {
     case State::Connecting:
-      if (m.httpStatus >= 400 || m.unsupported) {
-        fail(classify(Error::StreamEnded), nowMs);
-      } else if (progressed && m.running) {
+      if (!m.running) {
+        fail(classifyStop(up), nowMs);
+      } else if (progressed) {
         snap_.state = State::Playing;
         snap_.playingSinceMs = nowMs;
         snap_.error = Error::None;
-        emit("event=playing codec=%s bitrate=%lu sr=%lu ch=%u after_ms=%lu", m.codec[0] ? m.codec : "-",
-             static_cast<unsigned long>(m.bitrate), static_cast<unsigned long>(m.sampleRate),
+        snap_.errorClass = ErrorClass::None;
+        if (failedSinceSuccess_) ++snap_.recoveries;
+        emit("event=playing session=%lu codec=%s bitrate=%lu sr=%lu ch=%u after_ms=%lu", static_cast<unsigned long>(snap_.session),
+             m.codec[0] ? m.codec : "-", static_cast<unsigned long>(m.bitrate), static_cast<unsigned long>(m.sampleRate),
              static_cast<unsigned>(m.channels), static_cast<unsigned long>(since(nowMs, attemptStartMs_)));
-      } else if (!m.running) {
-        fail(classify(Error::StreamEnded), nowMs);
       } else if (since(nowMs, attemptStartMs_) >= cfg_.connectTimeoutMs) {
-        fail(Error::Timeout, nowMs);
+        fail(up ? Error::Timeout : Error::NoNetwork, nowMs);
       }
       break;
-    case State::Playing:
+    case State::Playing: {
+      // A short Wi-Fi drop may be bridged by the buffer and the open connection: the network
+      // state alone never stops playback; only the library or the stall limit does.
+      const uint32_t limit = snap_.hls ? cfg_.hlsStallMs : cfg_.stallMs;
       if (!m.running) {
-        fail(classify(Error::StreamEnded), nowMs);
-      } else if (since(nowMs, lastProgressMs_) >= cfg_.stallMs) {
-        fail(Error::Stalled, nowMs);
-      } else if (snap_.retries != 0 && since(nowMs, snap_.playingSinceMs) >= cfg_.stableMs) {
+        fail(classifyStop(up), nowMs);
+      } else if (since(nowMs, lastProgressMs_) >= limit) {
+        fail(up ? Error::Stalled : Error::NoNetwork, nowMs);
+      } else if (failedSinceSuccess_ && since(nowMs, snap_.playingSinceMs) >= cfg_.stableMs) {
+        failedSinceSuccess_ = false;
+        emit("event=stable retries_reset=%u", static_cast<unsigned>(snap_.retries));
         snap_.retries = 0;
-        emit("event=stable retries_reset=1");
       }
       break;
+    }
     case State::Retrying:
-      if (static_cast<int32_t>(nowMs - retryAtMs_) >= 0) attempt(nowMs);
+      if (!up) {
+        waitNetwork();  // keeps the retry count; resumes when the network is back
+      } else if (static_cast<int32_t>(nowMs - retryAtMs_) >= 0) {
+        attempt(nowMs);
+      } else {
+        snap_.retryInMs = retryAtMs_ - nowMs;
+      }
+      break;
+    case State::WaitingNetwork:
+      if (!up) {
+        netSeenUp_ = false;
+      } else if (!netSeenUp_) {
+        netSeenUp_ = true;
+        netUpSinceMs_ = nowMs;
+      } else if (since(nowMs, netUpSinceMs_) >= cfg_.networkSettleMs) {
+        emit("event=network_back session=%lu", static_cast<unsigned long>(snap_.session));
+        attempt(nowMs);
+      }
       break;
     case State::Idle:
     case State::Error:
