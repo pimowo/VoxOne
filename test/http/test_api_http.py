@@ -173,7 +173,7 @@ class ApiHttpTest(unittest.TestCase):
         audio = json.loads(body)
         self.assertEqual(audio["api"], "voxone.v2")
         self.assertEqual((audio["state"], audio["error"], audio["source"]), ("idle", "none", False))
-        self.assertEqual(audio["volume"], 30)
+        self.assertEqual(audio["volume"], 19)  # M4a: 25 % of maxVolume 75 (round half up)
         self.assertIsNone(audio["codec"])
         self.assertEqual(set(audio["vu"]), {"left", "right"})
         self.assertEqual((audio["errorClass"], audio["httpStatus"], audio["session"], audio["hls"]),
@@ -182,7 +182,7 @@ class ApiHttpTest(unittest.TestCase):
             "api", "state", "error", "cause", "errorClass", "httpStatus", "retries", "maxRetries", "retryInMs",
             "session", "attempts", "recoveries", "netStalls", "volume", "source", "hls", "codec", "bitrate", "sampleRate",
             "channels", "bitsPerSample", "pcmFrames", "libraryReconnects", "vu", "station", "title",
-            "radio", "requests"})
+            "radio", "requests", "activeSource", "lastStationId", "level", "selection"})  # M4a
         # M3b-2: the saved station (id + name only) and request progress; nothing requested yet.
         self.assertEqual(audio["radio"], {"stationId": None, "stationName": None})
         self.assertEqual(audio["requests"], {"accepted": 0, "applied": 0})

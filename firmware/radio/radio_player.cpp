@@ -15,8 +15,6 @@ PlayStatus fromAudio(audio::Error e) {
       return PlayStatus::Accepted;
     case audio::Error::Busy:
       return PlayStatus::Busy;
-    case audio::Error::BadVolume:
-      return PlayStatus::BadVolume;
     default:
       return PlayStatus::Unavailable;  // BadUrl cannot happen: saved URLs passed checkUrl
   }
@@ -36,9 +34,35 @@ const char* playStatusId(PlayStatus s) {
       return "station_not_found";
     case PlayStatus::Busy:
       return "busy";
-    case PlayStatus::BadVolume:
-      return "invalid_volume";
     case PlayStatus::Unavailable:
+      return "audio_unavailable";
+    case PlayStatus::NoMedia:
+      return "no_media";
+    case PlayStatus::NoSelection:
+      return "no_selection";
+    case PlayStatus::Unsupported:
+      return "unsupported_for_source";
+  }
+  return "unknown";
+}
+
+const char* selectStatusId(SelectStatus s) {
+  switch (s) {
+    case SelectStatus::Moved:
+      return "moved";
+    case SelectStatus::AtEdge:
+      return "at_edge";
+    case SelectStatus::Cancelled:
+      return "cancelled";
+    case SelectStatus::Unchanged:
+      return "unchanged";
+    case SelectStatus::NoStations:
+      return "no_stations";
+    case SelectStatus::NotFound:
+      return "station_not_found";
+    case SelectStatus::Unsupported:
+      return "unsupported_for_source";
+    case SelectStatus::Unavailable:
       return "audio_unavailable";
   }
   return "unknown";
@@ -88,34 +112,19 @@ PlayOutcome RadioPlayer::play(uint32_t id) {
   std::lock_guard<std::mutex> g(lock_);
   const Station* s = stations_.list().find(id);
   if (s == nullptr) return {PlayStatus::NotFound, 0, id};
-  return start(*s);
-}
-
-PlayOutcome RadioPlayer::move(int dir) {
-  const StationList& list = stations_.list();
-  if (list.empty()) return {PlayStatus::NoStations, 0, 0};
-  int at = list.indexOf(cursor_);
-  if (at < 0) at = list.indexOf(activeLocked(audio_->snapshot()));
-  const int n = static_cast<int>(list.size());
-  int target;
-  if (at < 0) {
-    target = dir > 0 ? 0 : n - 1;
-  } else {
-    target = ((at + dir) % n + n) % n;
+  const PlayOutcome o = start(*s);
+  if (o.status == PlayStatus::Accepted || o.status == PlayStatus::Unchanged) {
+    session_.close(core::CloseReason::Confirmed);
   }
-  return start(list.items()[static_cast<size_t>(target)]);
+  return o;
 }
 
-PlayOutcome RadioPlayer::next() {
+PlayOutcome RadioPlayer::resume() {
   if (audio_ == nullptr) return {};
   std::lock_guard<std::mutex> g(lock_);
-  return move(1);
-}
-
-PlayOutcome RadioPlayer::previous() {
-  if (audio_ == nullptr) return {};
-  std::lock_guard<std::mutex> g(lock_);
-  return move(-1);
+  const Station* s = cursor_ != 0 ? stations_.list().find(cursor_) : nullptr;
+  if (s == nullptr) return {PlayStatus::NoMedia, 0, 0};
+  return start(*s);
 }
 
 PlayOutcome RadioPlayer::stop() {
@@ -135,13 +144,132 @@ PlayOutcome RadioPlayer::stop() {
   return o;
 }
 
-PlayOutcome RadioPlayer::volume(int64_t percent) {
+// ---- selection: never an audio request except in confirm ----
+
+uint32_t RadioPlayer::anchorLocked() {
+  const uint32_t active = activeLocked(audio_->snapshot());
+  return active != 0 ? active : cursor_;
+}
+
+void RadioPlayer::refreshLocked(core::Source source, uint32_t nowMs, uint32_t timeoutMs) {
+  session_.refresh(StationsList(stations_.list()), source, nowMs, timeoutMs);
+}
+
+SelectionView RadioPlayer::viewLocked(uint32_t nowMs, uint32_t timeoutMs) const {
+  SelectionView v;
+  v.open = session_.isOpen();
+  v.source = session_.source();
+  v.stationId = session_.highlighted();
+  v.index = v.open ? stations_.list().indexOf(v.stationId) : -1;
+  v.count = static_cast<uint32_t>(stations_.list().size());
+  v.timeoutMs = timeoutMs;
+  v.leftMs = session_.leftMs(nowMs, timeoutMs);
+  v.opened = session_.opened();
+  v.lastClose = session_.lastClose();
+  return v;
+}
+
+namespace {
+
+SelectStatus fromMove(core::MoveResult r) {
+  switch (r) {
+    case core::MoveResult::Moved:
+      return SelectStatus::Moved;
+    case core::MoveResult::AtEdge:
+      return SelectStatus::AtEdge;
+    case core::MoveResult::Empty:
+      return SelectStatus::NoStations;
+    case core::MoveResult::Unsupported:
+      break;
+  }
+  return SelectStatus::Unsupported;
+}
+
+}  // namespace
+
+SelectOutcome RadioPlayer::browse(core::Source source, uint32_t nowMs, uint32_t timeoutMs) {
   if (audio_ == nullptr) return {};
-  if (percent < 0 || percent > 100) return {PlayStatus::BadVolume, 0, 0};
   std::lock_guard<std::mutex> g(lock_);
-  PlayOutcome o;
-  o.status = fromAudio(audio_->volume(static_cast<int>(percent), &o.ticket));
+  refreshLocked(source, nowMs, timeoutMs);
+  SelectOutcome o;
+  o.status = fromMove(session_.open(StationsList(stations_.list()), source, anchorLocked(), nowMs));
+  o.selection = viewLocked(nowMs, timeoutMs);
   return o;
+}
+
+SelectOutcome RadioPlayer::move(core::Source source, int dir, uint32_t nowMs, uint32_t timeoutMs) {
+  if (audio_ == nullptr) return {};
+  std::lock_guard<std::mutex> g(lock_);
+  refreshLocked(source, nowMs, timeoutMs);
+  SelectOutcome o;
+  o.status = fromMove(session_.move(StationsList(stations_.list()), source, dir, anchorLocked(), nowMs));
+  o.selection = viewLocked(nowMs, timeoutMs);
+  return o;
+}
+
+SelectOutcome RadioPlayer::select(core::Source source, uint32_t id, uint32_t nowMs, uint32_t timeoutMs) {
+  if (audio_ == nullptr) return {};
+  std::lock_guard<std::mutex> g(lock_);
+  refreshLocked(source, nowMs, timeoutMs);
+  SelectOutcome o;
+  const StationsList list(stations_.list());
+  if (!core::sourceHasList(source)) {
+    o.status = SelectStatus::Unsupported;
+  } else if (list.size() == 0) {
+    o.status = SelectStatus::NoStations;
+  } else if (session_.isOpen() && session_.highlighted() == id) {
+    session_.select(list, source, id, nowMs);  // restarts the timeout
+    o.status = SelectStatus::AtEdge;
+  } else {
+    o.status = session_.select(list, source, id, nowMs) ? SelectStatus::Moved : SelectStatus::NotFound;
+  }
+  o.selection = viewLocked(nowMs, timeoutMs);
+  return o;
+}
+
+SelectOutcome RadioPlayer::cancel(core::Source source, uint32_t nowMs, uint32_t timeoutMs) {
+  if (audio_ == nullptr) return {};
+  std::lock_guard<std::mutex> g(lock_);
+  refreshLocked(source, nowMs, timeoutMs);
+  SelectOutcome o;
+  if (!core::sourceHasList(source)) {
+    o.status = SelectStatus::Unsupported;
+  } else if (session_.isOpen()) {
+    session_.close(core::CloseReason::Cancelled);
+    o.status = SelectStatus::Cancelled;
+  } else {
+    o.status = SelectStatus::Unchanged;
+  }
+  o.selection = viewLocked(nowMs, timeoutMs);
+  return o;
+}
+
+PlayOutcome RadioPlayer::confirm(core::Source source, uint32_t nowMs, uint32_t timeoutMs) {
+  if (audio_ == nullptr) return {};
+  std::lock_guard<std::mutex> g(lock_);
+  if (!core::sourceHasList(source)) return {PlayStatus::Unsupported, 0, 0};
+  refreshLocked(source, nowMs, timeoutMs);
+  if (!session_.isOpen()) return {PlayStatus::NoSelection, 0, 0};
+  const Station* s = stations_.list().find(session_.highlighted());
+  if (s == nullptr) return {PlayStatus::NoSelection, 0, 0};  // refresh closes it; defensive
+  const PlayOutcome o = start(*s);
+  if (o.status != PlayStatus::Busy) session_.close(core::CloseReason::Confirmed);
+  return o;
+}
+
+SelectionView RadioPlayer::selection(core::Source source, uint32_t nowMs, uint32_t timeoutMs) {
+  std::lock_guard<std::mutex> g(lock_);
+  refreshLocked(source, nowMs, timeoutMs);
+  return viewLocked(nowMs, timeoutMs);
+}
+
+bool RadioPlayer::tick(core::Source source, uint32_t nowMs, uint32_t timeoutMs, core::CloseReason* reason) {
+  std::lock_guard<std::mutex> g(lock_);
+  refreshLocked(source, nowMs, timeoutMs);
+  if (session_.closes() == reportedCloses_) return false;
+  reportedCloses_ = session_.closes();
+  if (reason != nullptr) *reason = session_.lastClose();
+  return true;
 }
 
 }  // namespace voxone::radio

@@ -83,7 +83,9 @@ Error requestPlay(const char* url, uint32_t tag, uint32_t* ticket) {
 
 Error requestStop(uint32_t* ticket) { return gCtl ? gCtl->requestStop(ticket) : Error::Busy; }
 
-Error requestVolume(int percent, uint32_t* ticket) { return gCtl ? gCtl->requestVolume(percent, ticket) : Error::Busy; }
+Error requestLevel(int percent, bool transition, uint32_t* ticket) {
+  return gCtl ? gCtl->requestLevel(percent, transition, ticket) : Error::Busy;
+}
 
 Snapshot snapshot() { return gCtl ? gCtl->snapshot() : Snapshot{}; }
 

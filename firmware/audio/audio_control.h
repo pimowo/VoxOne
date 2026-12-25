@@ -9,6 +9,12 @@
 // several play/stop requests waiting in one step only the last is applied (the earlier ones
 // are superseded: counted as applied, never connected), so a burst of next/play opens at most
 // one stream.
+// VOX-GEN2-13 (M4a): the output level is not queued. requestLevel() writes a "latest value"
+// register (never Busy, still ticketed): several level requests before one step collapse into
+// the last one and all their tickets count as applied in that step. Callers pass the final
+// output level (audio/level_control maps the user scale, limit, MUTE and LINE). A transition
+// request (output mode change) first sets the engine to 0 and applies the target
+// kLevelTransitionMs later (controlled transient mute; the library ramps every change).
 // Pure C++ (std::mutex), host-tested with threads; AudioService runs it in audioCtl.
 #pragma once
 
@@ -23,15 +29,17 @@ namespace voxone::audio {
 class Controller {
  public:
   static constexpr size_t kQueueDepth = 4;
+  static constexpr uint32_t kLevelTransitionMs = 300;
 
   explicit Controller(Engine& engine);
 
-  // Validation happens here (BadUrl / BadVolume, nothing queued); otherwise None or Busy.
+  // Validation happens here (BadUrl / BadVolume, nothing queued); otherwise None or Busy
+  // (requestLevel: None or BadVolume, never Busy).
   // A play request is accepted without network: the engine waits for it (waiting_network).
   // ticket (optional) receives the request's ticket when accepted.
   Error requestPlay(const char* url, uint32_t tag = 0, uint32_t* ticket = nullptr);
   Error requestStop(uint32_t* ticket = nullptr);
-  Error requestVolume(int percent, uint32_t* ticket = nullptr);
+  Error requestLevel(int percent, bool transition = false, uint32_t* ticket = nullptr);
 
   // Owner task only: apply queued requests, tick the engine when `tick` is set, publish.
   void step(uint32_t nowMs, bool tick);
@@ -39,18 +47,17 @@ class Controller {
   Snapshot snapshot() const;  // any task: latest published copy
   uint32_t applied() const;   // requests applied so far (tests, diagnostics)
   uint32_t superseded() const;  // play/stop requests replaced by a later one in the same step
+  uint32_t levelsCoalesced() const;  // level requests replaced by a later one before a step
 
  private:
-  enum class Kind : uint8_t { Play, Stop, Volume };
+  enum class Kind : uint8_t { Play, Stop };
   struct Cmd {
     Kind kind = Kind::Stop;
-    int volume = 0;
     uint32_t tag = 0;
     char url[kUrlMax + 1] = {};
   };
 
   Error push(const Cmd& c, uint32_t* ticket);
-  bool pop(Cmd& out);
 
   Engine& engine_;
   mutable std::mutex queueLock_;
@@ -58,11 +65,18 @@ class Controller {
   size_t head_ = 0;
   size_t count_ = 0;
   uint32_t accepted_ = 0;  // under queueLock_
+  bool levelPending_ = false;  // level register, under queueLock_
+  bool levelTransition_ = false;
+  int levelValue_ = 0;
+  uint32_t levelRequests_ = 0;  // level requests waiting in the register (1 + coalesced)
   mutable std::mutex snapLock_;
   Snapshot snap_;
   uint32_t applied_ = 0;
   uint32_t superseded_ = 0;
+  uint32_t levelsCoalesced_ = 0;
   uint32_t tag_ = 0;  // owner task only
+  int rampTarget_ = -1;  // owner task only: level applied at rampAtMs_ (-1 = none)
+  uint32_t rampAtMs_ = 0;
 };
 
 }  // namespace voxone::audio

@@ -1,4 +1,4 @@
-"""HIL procedure (M3b-2): saved stations and the authenticated playback API against the real L0.
+"""HIL procedure (M3b-2, M4a semantics): saved stations and the authenticated playback API against the real L0.
 
 Imported by the HIL orchestrator, which owns the secrets (password, session ids, CSRF tokens) in
 its own memory; nothing here prints, logs or returns a secret, and results name stations by id,
@@ -10,8 +10,9 @@ Phases:
   play_each(base, auth, ids)              play by id: 202 + ticket, outcome from GET /api/v2/audio
                                           (requests.applied >= ticket, state, stationId), then sound
                                           evidence: PCM frames advancing, bitrate, VU, codec
-  queue(base, auth, ids)                  next/previous with wrap, unchanged replays, volume, stop,
-                                          errors (404/400/409), a burst of next -> one stream
+  queue(base, auth, ids)                  next moves the selection only (M4a), confirm switches,
+                                          unchanged replays, volume (mapped level), stop, errors
+                                          (404/400/409), a burst of play -> one stream
   unauthorized(base, auth, other)         401/403/405 matrix: list and audio requests unchanged
   after_restart(base, password, old, ids) list persisted, old session 401, nothing plays by itself
   after_corrupt(base, password, stations) load=rejected (crc_mismatch), empty list, restored via API
@@ -220,17 +221,23 @@ def queue(base: str, auth: tuple[str, str], ids: list[int]) -> dict:
     check(r, "same_station_unchanged", (st, doc["result"], doc["ticket"]) == (200, "unchanged", None), status=st)
     st, _, doc, _ = a.call("DELETE", f"/api/v2/stations/{ids[0]}")
     check(r, "delete_active_409", (st, code_of(doc)) == (409, "station_in_use"), status=st, code=code_of(doc))
-    seen = []
-    for action, want in (("next", ids[1]), ("previous", ids[0]), ("previous", ids[-1]), ("next", ids[0])):
-        st, doc, _ = a.playback({"action": action})
-        snap, secs = wait_applied(a.d, doc["ticket"], "playing", want)
-        seen.append({"action": action, "target": doc.get("station", {}).get("id"), "want": want, "status": st,
-                     "seconds_to_playing": round(secs, 2)})
-    check(r, "next_previous_wrap", all(x["target"] == x["want"] and x["status"] == 202 and x["seconds_to_playing"] >= 0
-                                       for x in seen), steps=seen)
+    before = audio(a.d)
+    st, doc, _ = a.playback({"action": "next"})
+    time.sleep(1.0)
+    after = audio(a.d)
+    check(r, "next_moves_selection_only", st == 200 and doc["ticket"] is None and
+          doc["selection"]["stationId"] == ids[1] and after["radio"]["stationId"] == ids[0] and
+          after["requests"]["accepted"] == before["requests"]["accepted"] and after["session"] == before["session"],
+          status=st, selection=doc.get("selection", {}).get("stationId"), playing=after["radio"]["stationId"])
+    st, doc, _ = a.playback({"action": "confirm"})
+    snap, secs = wait_applied(a.d, doc["ticket"], "playing", ids[1]) if st == 202 else (None, -1.0)
+    check(r, "confirm_switches", st == 202 and secs >= 0 and not doc["selection"]["open"], status=st,
+          seconds_to_playing=round(secs, 2))
     st, doc, _ = a.playback({"action": "volume", "volume": 40})
+    want = doc.get("level", {}).get("output")
     snap, _ = wait_applied(a.d, doc["ticket"], "playing")
-    check(r, "volume_40", st == 202 and snap["volume"] == 40, status=st, volume=snap and snap["volume"])
+    check(r, "volume_40_mapped", st == 202 and want == (40 * doc["level"]["maxVolume"] + 50) // 100 and
+          snap["volume"] == want, status=st, output=want, volume=snap and snap["volume"])
     st, doc, _ = a.playback({"action": "volume", "volume": 101})
     check(r, "volume_101_400", (st, code_of(doc)) == (400, "invalid_volume"), status=st, code=code_of(doc))
     st, doc, _ = a.playback({"action": "volume", "volume": 25.5})
@@ -242,10 +249,10 @@ def queue(base: str, auth: tuple[str, str], ids: list[int]) -> dict:
     st, doc, _ = a.playback({"action": "raw", "command": "x"})
     check(r, "unknown_action_400", st == 400, status=st, code=code_of(doc))
     before = audio(a.d)
-    tickets = [a.playback({"action": "next"})[1] for _ in range(3)]
+    tickets = [a.playback({"action": "play", "stationId": i})[1] for i in (ids[2], ids[0], ids[2])]
     want = tickets[-1]["station"]["id"]
     snap, secs = wait_applied(a.d, tickets[-1]["ticket"], "playing", want)
-    check(r, "burst_next_one_stream", secs >= 0 and snap["session"] - before["session"] <= 3 and
+    check(r, "burst_play_one_stream", secs >= 0 and snap["session"] - before["session"] <= 3 and
           snap["requests"]["applied"] >= tickets[-1]["ticket"], sessions_opened=snap["session"] - before["session"],
           target=want)
     st, doc, _ = a.playback({"action": "stop"})

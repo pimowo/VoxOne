@@ -6,6 +6,46 @@ kodu jest w pliku [VERSION](VERSION); każdy wpis ma tag git o tej samej nazwie.
 
 ## [Unreleased]
 
+## [2.0.1] - 2026-12-25
+
+Wersja rozwojowa (VOX-GEN2-13, M4a): model ustawień użytkownika, poziomu i sesji wyboru stacji
+według `docs/gen2/UX_CONTRACT.md`. Nadal etap rozwojowy, nie wydanie Stable; UI ekranów, WWW,
+WebSocket, HA i pozostałe źródła są w [docs/TODO.md](docs/TODO.md) (G2-UX).
+
+### Added
+
+- Ustawienia użytkownika w osobnym pliku `/voxone/user.cfg` (format `VXUS` v1: wersja, długość,
+  CRC-32, zapis atomowy z odczytem kontrolnym; odczyt nic nie zapisuje; uszkodzony plik zostaje
+  jako dowód, a urządzenie startuje z bezpiecznymi wartościami domyślnymi i jawnym statusem):
+  `maxVolume` (wspólna nastawa „Maksymalna głośność” / „Poziom LINE”, domyślnie 75), głośność po
+  starcie `fixed` (25 %) albo `last` (zapis z debounce 2 s, nie na każdy krok), tryb wyjścia
+  `local`/`line`, tryb enkodera `volume`/`navigation`, „Czas powrotu” 0–120 s (domyślnie 10).
+- `GET /api/v2/settings` (publiczny) i `PATCH /api/v2/settings` (sesja + CSRF): wartości,
+  domyślne, efektywne, limity; zmiany działają od razu, całe żądanie albo nic.
+- Jedno mapowanie poziomu (`audio::outputLevel`, zaokrąglenie połówek w górę): bieżąca głośność
+  0–100 % jest względna wobec `maxVolume`, który ogranicza każde wejście (API, konsola).
+  MUTE (`{"action":"mute"}`) nigdy nie jest zapisywany. LINE: stały poziom `maxVolume`, głośność
+  i MUTE wyłączone (`409 unsupported_in_output_mode`), wejście kończy MUTE, powrót przywraca
+  lokalną głośność; przełączenie przez krótkie wyciszenie (300 ms).
+- Sesja wyboru stacji (`core::SelectionSession`, testowalna na hoście) i akcje `browse`,
+  `select`, `confirm`, `cancel`; `play` bez `stationId` wznawia ostatnio odtwarzaną stację albo
+  zwraca `409 no_media`. Stabilne kody: `unsupported_for_source`, `unsupported_in_output_mode`,
+  `no_media`, `no_selection`; `invalid_value` z polem `field`.
+- `GET /api/v2/audio`: `level{…}`, `selection{…}`, `activeSource`, `lastStationId`. Konsola:
+  `SETTINGS load=…` przy starcie, `LEVELSTAT`, `level=`/`level_target=` w `AUDIOSTAT`,
+  `RADIO selection closed reason=…`; factory reset usuwa też `user.cfg` (`settings=removed`).
+
+### Changed
+
+- **Zmiana znaczenia API:** `next`/`previous` w `POST /api/v2/playback` tylko przesuwają wybór
+  (bez odtwarzania, bez zawijania, `200` z `ticket: null`); stację uruchamia `confirm`.
+  `confirm` stacji już grającej nie wczytuje jej ponownie.
+- `volume` jest głośnością użytkownika (0–100 % z `maxVolume`), a nie bezpośrednim poziomem
+  silnika: po starcie z ustawieniami domyślnymi 25 % z 75 daje poziom 19 (wcześniej 25).
+  `VXAUDIO1 volume` na stanowisku działa w tej samej skali.
+- Kontroler audio: poziom w rejestrze „ostatnia wartość” obok kolejki play/stop (nigdy `busy`,
+  z numerem `ticket`); `Controller::requestVolume` zastąpiono `requestLevel`.
+
 ## [2.0.0] - 2026-12-25
 
 Pierwsza numerowana wersja linii GEN2: **etap rozwojowy, nie wydanie Stable ani kandydat

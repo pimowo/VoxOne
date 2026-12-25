@@ -45,6 +45,13 @@ tylko strumień zwykły, tylko po rzeczywistej utracie sieci, okno 120 s, HLS be
 procedurę stacji i odtwarzania wykonuje `test/hil/l0_radio_flow.py` (orkiestrator HIL trzyma
 sesję i CSRF w pamięci; uszkodzenie pliku na L0 robi laboratoryjna linia `VXFAULT1
 stations-corrupt` obrazu bench).
+M4a (ustawienia użytkownika, poziom, LINE, wybór stacji): `test_levels` (format `VXUS`/CRC,
+uszkodzony plik zachowany, mapowanie i zaokrąglenie, limit, MUTE, LINE, debounce `last`, rejestr
+poziomu w kontrolerze), `test_selection` (czysta `SelectionSession`, wybór w odtwarzaczu, kontrakt
+API: brak połączeń przy ruchu, `confirm`, `no_media`, `unsupported_for_source`,
+`unsupported_in_output_mode`, `PATCH /api/v2/settings`), `http/test_levels_http.py` (trwałość
+i restart, wybór bez połączeń, źródło `--source bluetooth`, uszkodzony `user.cfg`). Na L0 procedurę
+wykonuje `test/hil/l0_levels_flow.py`.
 M3b-3: `py/test_l0_radio_eval.py` sprawdza ocenę startu stacji używaną przez HIL
 (`evaluate_start`: osobno osiągnięcie `playing`, stałość stanu, postęp ramek, najdłuższa przerwa
 bez postępu, „zamrożona” migawka, pierwotna reguła M3b-2 co 0,5 s) — nieudany krok HIL zawsze

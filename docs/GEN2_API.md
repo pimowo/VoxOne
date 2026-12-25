@@ -111,15 +111,18 @@ Kody odmowy zmiany: `unknown_id`, `wrong_category`, `planned`, `unavailable`,
 
 Odczyt stanu jest publiczny w sieci lokalnej (jak w M2b). Zapisy: endpointy administratora i
 `PUT`/`PATCH /api/v2/config/hardware` (M2c), lista stacji i sterowanie odtwarzaniem (M3b-2,
-sekcja „Radio”). Lista stacji (z URL) jest dostępna tylko dla zalogowanego administratora.
-Brak OTA, restartu i zapisu innych kluczy przez sieć.
+sekcja „Radio”), ustawienia użytkownika (M4a, sekcja „Ustawienia użytkownika i poziom”). Lista
+stacji (z URL) jest dostępna tylko dla zalogowanego administratora. Brak OTA, restartu i zapisu
+innych kluczy przez sieć.
 
 | Metoda i ścieżka | Dostęp | Treść |
 |---|---|---|
 | `GET /api/v2/catalog` | publiczny | kategorie, pozycje ze stanem dostępności i powodem, `capabilities` |
 | `GET /api/v2/config` | publiczny | `format`, `load`, `stored`, `effective`, `default`, `issues`, `restartRequired`, `services`, `writable` (czy obraz ma API zapisu), `writableKeys` (`["audio_out"]`); nigdy poświadczenia |
 | `GET /api/v2/system` | publiczny | produkt, firmware, build, płyta, chip, pamięć, magazyn, stan sieci (bez sekretów) |
-| `GET /api/v2/audio` | publiczny | stan usługi audio (jak w M3b-1) + `radio{stationId,stationName}` i `requests{accepted,applied}` (M3b-2); bez URL; tylko gdy usługa audio wystartowała |
+| `GET /api/v2/audio` | publiczny | stan usługi audio (jak w M3b-1) + `radio{stationId,stationName}` i `requests{accepted,applied}` (M3b-2); M4a: `activeSource`, `lastStationId`, `level{…}`, `selection{…}` (sekcja „Ustawienia użytkownika i poziom”); bez URL; tylko gdy usługa audio wystartowała |
+| `GET /api/v2/settings` | publiczny | ustawienia użytkownika: `format`, `load`, `settings`, `default`, `effective`, `limits`, `restartRequired` (zawsze `false`), `writable`, `writableKeys` |
+| `PATCH /api/v2/settings` | sesja + CSRF | dowolny niepusty podzbiór `{"maxVolume","startupMode","startupVolume","outputMode","encoderMode","returnTimeoutS"}` → `200` `changed`/`unchanged`, `ticket` (poziom wyjścia) albo `null`, `settings` (pełny dokument GET); zapis atomowy z CRC tylko przy zmianie; działa od razu |
 | `GET /api/v2/auth/session` | publiczny | `account` (`setup_required`/`ready`/`corrupt`/`storage_unavailable`), `authenticated`, `csrfToken` (tylko zalogowany, inaczej `null`), `idleLeftS`, `ageLeftS`, `idleTimeoutS`, `maxAgeS`, `setup{available,validS,channel}`, `passwordPolicy{minChars,maxBytes}`; nigdy id sesji |
 | `POST /api/v2/auth/setup` | kod z wyświetlacza | `{"setupCode","password"}` → konto + sesja (jak login) |
 | `POST /api/v2/auth/login` | — | `{"password"}` → `Set-Cookie` + dokument sesji z `csrfToken` |
@@ -130,7 +133,7 @@ Brak OTA, restartu i zapisu innych kluczy przez sieć.
 | `POST /api/v2/stations` | sesja + CSRF | `{"name","url"}` → `201`, nowa lista |
 | `PATCH /api/v2/stations/{id}` | sesja + CSRF | dowolny podzbiór `{"name","url","position"}` → `200` `changed`/`unchanged` |
 | `DELETE /api/v2/stations/{id}` | sesja + CSRF | `200`; `409 station_in_use`, gdy stacja gra lub czeka w kolejce |
-| `POST /api/v2/playback` | sesja + CSRF | `{"action":"play","stationId":N}`, `next`, `previous`, `stop`, `{"action":"volume","volume":0-100}` → `202 accepted` + `ticket` albo `200 unchanged` |
+| `POST /api/v2/playback` | sesja + CSRF | `{"action":"play"[,"stationId":N]}`, `stop`, `next`, `previous`, `browse`, `{"action":"select","stationId":N}`, `confirm`, `cancel`, `{"action":"volume","volume":0-100}`, `{"action":"mute","muted":true|false}` (sekcja „Radio”, M4a) |
 | `GET /`, `/app.mjs`, `/view.mjs`, `/auth.mjs`, `/app.css` | publiczny | strona „Sprzęt” z panelem administratora (pliki z `web/`) |
 
 Błąd ma postać `{"error":{"code":…,"message":…[,"reason":…]}}`. Kolejność decyzji (z samego
@@ -150,7 +153,22 @@ pola `400 invalid_request`, wartość spoza katalogu/niedostępna `400 invalid_v
 `500 storage_failed` (plik bez zmian). Auth: `401 invalid_credentials` (jednakowo dla każdej
 przyczyny), `429 rate_limited` + `Retry-After`, `409 already_configured`,
 `401 setup_code_invalid`, `403 setup_unavailable`, `400 weak_password` (`reason`: `too_short`,
-`too_long`, `invalid_utf8`, `control_char`). GET nigdy nie zmienia stanu.
+`too_long`, `invalid_utf8`, `control_char`). GET nigdy nie zmienia stanu (wyjątek bez skutków
+dla dźwięku: odczyt może zamknąć wybór, którego czas powrotu już minął).
+
+Kody stanu (M4a, UX_CONTRACT §15.2): polecenie poprawne składniowo, ale niewykonalne w bieżącym
+stanie urządzenia, dostaje `409` z jednym z kodów poniżej i niczego nie zmienia (dźwięk, pliki,
+kolejka audio, wybór):
+
+| Kod | Status | Kiedy | `reason` |
+|---|---|---|---|
+| `unsupported_for_source` | 409 | `next`, `previous`, `browse`, `select`, `confirm`, `cancel` przy źródle bez listy (VoxOneBT, HA, brak źródła; UX-LST-006) | id źródła: `bluetooth`, `home_assistant`, `none` |
+| `unsupported_in_output_mode` | 409 | `volume` i `mute` w trybie LINE (UX-LVL-009) | `line` |
+| `no_media` | 409 | `play` bez `stationId`, gdy od startu nie odtworzono żadnej stacji albo została usunięta (UXD-039, UXD-059) | — |
+| `no_selection` | 409 | `confirm` bez otwartego wyboru (zamknięty, anulowany, po czasie powrotu) | — |
+
+Błąd wartości ustawienia ma dodatkowo pole `field` (nazwa klucza API), np.
+`{"error":{"code":"invalid_value","message":…,"reason":"out_of_range","field":"maxVolume"}}`.
 
 ### Konto administratora (M2c)
 
@@ -177,7 +195,7 @@ przyczyny), `429 rate_limited` + `Retry-After`, `409 already_configured`,
   sesje, limiter i kod setup są czyszczone, magazyny konta/konfiguracji/stacji usuwają pliki i
   stan w pamięci, potem **cała partycja `voxone` jest kasowana** (`esp_partition_erase_range`
   na 0x3D0000 B w krokach 64 KiB, także zwolnione bloki) i odczytywana kontrolnie jako same 0xFF;
-  potem restart (`RESET result=ok account=removed config=removed stations=removed data=erased
+  potem restart (`RESET result=ok account=removed config=removed stations=removed settings=removed data=erased
   erase_ms=… verify_ms=… restarting=1`), a start tworzy na wymazanej partycji nowy LittleFS
   (`storage=formatted`). Watchdog nie jest wyłączany. Kasowanie działa także przy partycji
   niemożliwej do zamontowania (`mount_failed`). Błąd: `result=error` z
@@ -289,20 +307,43 @@ przyczyny), `429 rate_limited` + `Retry-After`, `409 already_configured`,
   efektu (`unchanged`) nic nie zapisuje.
 - `radio_player` — odtwarzanie wyłącznie zapisanych stacji (endpoint nie przyjmuje URL), przez
   kolejkę `audio_control` (jedyny właściciel strumienia):
-  - `play` istniejącej stacji: nowa sesja (także po `error`/`idle`); ta sama stacja już
-    zlecona lub żywa (`connecting`/`playing`/`retrying`/`waiting_network`) → `200 unchanged`;
-  - `next`/`previous` według kolejności listy z zawinięciem (ostatnia → pierwsza i odwrotnie);
-    punkt odniesienia to ostatnio zlecona stacja, a gdy jej już nie ma — stacja aktywnego
-    strumienia, inaczej `next` zaczyna od pierwszej, `previous` od ostatniej; pusta lista
-    `409 no_stations`; jedna stacja grająca → `unchanged`;
-  - `stop`: aktywny lub zlecony strumień → `202`, nic do zatrzymania → `200 unchanged`;
-  - `volume` 0–100 (liczba całkowita), stosowana przez silnik; głośność nie jest zapisywana
-    (po starcie 25 %);
+  - `play` z `stationId`: nowa sesja (także po `error`/`idle`); ta sama stacja już zlecona lub
+    żywa (`connecting`/`playing`/`retrying`/`waiting_network`) → `200 unchanged`. Jawne
+    odtworzenie stacji jest wyborem: zamyka otwarty wybór;
+  - `play` bez `stationId` (M4a, zdalne PLAY, UXD-059): wznawia stację odtworzoną ostatnio
+    (`lastStationId`; radio LIVE: nowa sesja, UX-PLY-009); gdy od startu nic nie grało albo
+    stację usunięto → `409 no_media`; wybór zostaje bez zmian;
+  - `stop`: aktywny lub zlecony strumień → `202`, nic do zatrzymania → `200 unchanged`; wybór
+    zostaje (późniejsze `confirm` uruchamia podświetloną stację);
   - pełna kolejka kontrolera (4) → `429 busy` z `Retry-After: 1`, nic się nie zmienia; brak
     usługi audio (`audio_none`) → `503 audio_unavailable` (listę można dalej edytować).
   Z kilku poleceń play/stop czekających w kolejce na jeden krok kontrolera stosowane jest tylko
-  ostatnie (wcześniejsze liczą się jako zastosowane, nie łączą się), więc seria `next` otwiera
+  ostatnie (wcześniejsze liczą się jako zastosowane, nie łączą się), więc seria `play` otwiera
   najwyżej jeden strumień.
+- Wybór stacji (M4a, `core/selection_session` + `radio_player`, UX-LST-001…006): stan
+  podświetlenia wspólny dla API i przyszłego UI Core. **Zmiana znaczenia względem M3b-2:**
+  `next`/`previous` nie zawijają i nie uruchamiają odtwarzania; tylko przesuwają wybór.
+  - `next`/`previous`: zamknięty wybór otwiera się na stacji odniesienia (aktywnej, inaczej
+    ostatnio odtworzonej) i od razu przesuwa o jedną pozycję (UX-PLY-002); bez stacji
+    odniesienia — pierwsza pozycja w obu kierunkach. Otwarty wybór przesuwa się o jedną pozycję
+    i zatrzymuje na pierwszej/ostatniej (`result: unchanged`, bez zawijania);
+  - `browse`: otwiera wybór na stacji odniesienia bez przesuwania (otwarty: `unchanged`, odlicza
+    czas od nowa); `select` + `stationId`: podświetla wskazaną stację (`404 station_not_found`);
+  - ruch wyboru nigdy nie trafia do kolejki audio: `200`, `ticket: null`, bez nowego połączenia,
+    bez zmiany sesji i metadanych (UX-LST-003);
+  - `confirm`: inna stacja niż grająca → przełącza (`202` + `ticket`); dowolna stacja w STOP/
+    `idle`/`error` → uruchamia (`202`); stacja żywa (gra albo łączy się) → `200 unchanged`, bez
+    ponownego wczytania i nowej sesji (UX-LST-004); zamyka wybór. Bez otwartego wyboru
+    `409 no_selection`; przy pełnej kolejce `429 busy` i wybór zostaje otwarty;
+  - `cancel`: zamyka wybór (`cancelled`; zamknięty: `unchanged`), dźwięk bez zmian;
+  - czas powrotu: wspólne „Czas powrotu” (`returnTimeoutS`, domyślnie 10 s, 0 = bez
+    auto-anulowania) liczony od ostatniego zdarzenia wyboru (otwarcie, ruch, `select`,
+    `browse`); po nim wybór się zamyka (`lastClose: timeout`), dźwięk bez zmian;
+  - usunięcie podświetlonej stacji zamyka wybór (`list_changed`), zmiana kolejności go
+    zachowuje (podświetlenie to id); inne aktywne źródło zamyka wybór (`source_changed`);
+  - źródło bez listy (VoxOneBT, HA, brak): akcje wyboru → `409 unsupported_for_source`; w tym
+    obrazie jedynym źródłem jest radio (pozostałe źródła w kolejnych etapach);
+  - pusta lista → `409 no_stations`.
 - Usunięcie stacji, która gra albo czeka w kolejce (także w stanie `error`): `409
   station_in_use` — najpierw `stop`. Zmiana URL grającej stacji nie przerywa strumienia; nowy
   adres działa od następnego `play` (odpowiedź `appliesOnNextPlay: true`). Restart: lista
@@ -314,12 +355,19 @@ polecenia), nie „gra”. Wynik czyta się z `GET /api/v2/audio`: polecenie jes
 `radio.stationId` mówią, co faktycznie robi usługa audio. Żądanie HTTP nie czeka na połączenie
 ze stacją.
 
+Odpowiedzi akcji wyboru (`next`, `previous`, `browse`, `select`, `cancel`): `200`, `result`
+(`moved`/`unchanged`/`cancelled`), `action`, `ticket: null`, `station` (podświetlona, `null`
+po zamknięciu), `selection{…}`, `status`. `play`/`stop`/`confirm`: jak dotąd `result`
+(`accepted`/`unchanged`), `ticket`, `station`, plus `selection{…}`. `volume`/`mute`: `202`
+`accepted` + `ticket` albo `200 unchanged` (`ticket: null`), `level{…}`.
+
 Odpowiedzi: `GET`/`POST`/`PATCH`/`DELETE` stacji zwracają listę (`id`, `name`, `url`, `hls`,
 `count`, `limits{maxStations,nameMaxBytes,urlMaxBytes}`, `load{status,reason}`,
 `activeStationId`, `playback`); zapisy dodatkowo `result` (`created`/`changed`/`unchanged`/
 `deleted`), `id`, `appliesOnNextPlay` i listę w `list`. `playback`: `result`, `action`,
 `ticket` (`null` przy `unchanged`), `station{id,name}`, `status` (`/api/v2/audio`). Błędy
-walidacji: `400 invalid_request` (brak/nadmiarowe pola, zły typ), `invalid_action`,
+walidacji: `400 invalid_request` (brak/nadmiarowe pola, zły typ: `select` wymaga `stationId`,
+`volume` liczby całkowitej `volume`, `mute` wartości logicznej `muted`), `invalid_action`,
 `invalid_name`, `invalid_url`, `url_credentials`, `invalid_position`, `invalid_volume`;
 `404 station_not_found` (także id spoza zakresu); błędne id w ścieżce (`0`, zera wiodące,
 nie-cyfry, > 4294967295) to `404 not_found` przed uwierzytelnieniem.
@@ -327,9 +375,94 @@ nie-cyfry, > 4294967295) to `404 not_found` przed uwierzytelnieniem.
 Prywatność: URL (mogą zawierać tokeny) zwraca tylko `GET /api/v2/stations` i odpowiedzi zapisów
 administratora; publiczne `GET /api/v2/audio` podaje tylko id i nazwę zapisanej stacji. Logi:
 `RADIO station action=<add|update|delete> id=N result=… [count=N]`, `RADIO playback action=…
-station=N result=… ticket=N` — bez nazw i URL; silnik loguje jak dotąd tylko
+station=N result=… ticket=N` (wybór: `RADIO playback action=next result=moved selection=N|closed`,
+poziom: `RADIO playback action=volume result=changed ticket=N`), `RADIO selection closed
+reason=<confirmed|cancelled|timeout|list_changed|source_changed>`, `SETTINGS write keys=… result=…
+[field=…] ticket=N` — bez nazw i URL; silnik loguje jak dotąd tylko
 `scheme://host[:port]`. Start: `RADIO stations load=… reason=… count=N max=64 playback=ready|off`;
 `AUDIOSTAT` zawiera `station=<id>` i `req=<applied>/<accepted>`.
+
+## Ustawienia użytkownika i poziom (M4a)
+
+`firmware/config/user_settings` (model, plik), `firmware/audio/level_control` (stan i jedyne
+mapowanie poziomu), testy `test/test_levels`, `test/test_selection`, `test/http/test_levels_http.py`.
+Jedno źródło prawdy dla ustawień zmienianych przez użytkownika (UX_CONTRACT §11, §12,
+UX-INP-001), oddzielone od `hardware.cfg`; WWW, API i przyszłe menu/enkoder/WebSocket/HA widzą
+tę samą wartość (UXD-036). Żadne z nich nie wymaga restartu (`restartRequired: false`).
+
+| Klucz API (plik) | Zakres | Domyślnie | Znaczenie |
+|---|---|---|---|
+| `maxVolume` (`max_volume`) | 1–100 | 75 | jedna nastawa „Maksymalna głośność” (wyjście lokalne: sufit skali) / „Poziom LINE” (LINE: stały poziom), UX-LVL-007 |
+| `startupMode` (`startup_mode`) | `fixed`, `last` | `fixed` | głośność po starcie (UX-LVL-003) |
+| `startupVolume` (`startup_volume`) | 0–100 | 25 | wartość `fixed` w skali użytkownika; to nie jest bieżąca głośność |
+| `lastVolume` (`last_volume`) | 0–100 | 25 | tylko odczyt: ostatnia niewyciszona głośność dla `last` (zapisuje ją `level_control`) |
+| `outputMode` (`output_mode`) | `local`, `line` | `local` | tryb wyjścia (UX-LVL-005, UX-LVL-009) |
+| `encoderMode` (`encoder_mode`) | `volume`, `navigation` | `volume` | trwały wybór; w LINE efektywnie `navigation` bez zmiany wyboru; trzeciego trybu nie ma |
+| `returnTimeoutS` (`return_timeout_s`) | 0–120 | 10 | „Czas powrotu”, 0 = bez auto-powrotu (UX-TMO-001); dziś używa go wybór stacji |
+
+Plik `/voxone/user.cfg`, format v1: nagłówek 16 B jak w `hardware.cfg` (`VXUS`, wersja 1,
+rozmiar nagłówka 16, długość ładunku ≤ 256 B, CRC-32 nagłówka i ładunku), ładunek
+`klucz=wartość\n` — każdy klucz z tabeli dokładnie raz (przy odczycie dowolna kolejność, zapis
+w stałej), liczby dziesiętnie bez zer wiodących, tryby po identyfikatorze. Odczyt przy starcie
+nic nie zapisuje: brak pliku = wartości domyślne (`load=defaults`, plik nie powstaje); pozostałość
+`.tmp` jest usuwana; plik, którego nie da się odczytać (`load=rejected` z `reason` jak
+`crc_mismatch`, `bad_structure`, `unsupported_version`, `too_large`; albo `read_failed`), zostaje
+nietknięty, a w pamięci są bezpieczne wartości domyślne (wyjście lokalne). Pierwszy jawny zapis
+(`PATCH`) przenosi go do `user.cfg.rejected` (dowód), potem zapisuje nowy; automatyczny zapis
+`lastVolume` nigdy nie zastępuje odrzuconego pliku. Każda zmiana: walidacja całego żądania →
+plik tymczasowy → odczyt kontrolny → `rename` → podmiana w pamięci; błąd (`500 storage_failed`,
+`503 storage_unavailable`) zostawia plik, wartości i poziom bez zmian; zmiana bez efektu nic nie
+zapisuje. Factory reset usuwa plik razem z kopią `.rejected`.
+
+Stan w RAM (nigdy w pliku): bieżąca głośność użytkownika 0–100 i MUTE.
+- Start, restart, zanik zasilania (i przyszłe wybudzenie): głośność = `startupVolume` (`fixed`)
+  albo `lastVolume` (`last`), MUTE wyłączony, brak autoodtwarzania (UX-LVL-008, UXD-039).
+- MUTE (`{"action":"mute","muted":true}`) wycisza bez zmiany zapamiętanej głośności; `volume`
+  w MUTE zmienia zapamiętaną wartość, MUTE zostaje (UX-VOL-002).
+- `last`: głośność zapisywana z debounce 2 s po ostatniej zmianie (ścieżka `loop()` co 100 ms)
+  i przy standby (gdy powstanie SOFT_STANDBY), nigdy na każdy krok; MUTE jej nie nadpisuje.
+  Przełączenie na `last` zapisuje bieżącą głośność w tym samym zapisie.
+- LINE: `volume` i `mute` → `409 unsupported_in_output_mode`, nic się nie zmienia; lokalna
+  głośność jest zachowana na powrót. Wejście w LINE kończy MUTE; powrót do `local` przywraca
+  zapamiętaną głośność bez MUTE. Zmiana trybu idzie przez kontrolowane przejściowe wyciszenie:
+  poziom 0, po 300 ms poziom docelowy (`level.transition: true` w tym czasie); biblioteka
+  dodatkowo rampuje każdą zmianę wzmocnienia, więc nie ma skoku ponad poziom docelowy.
+
+Mapowanie (jedno miejsce: `audio::outputLevel`), poziom wyjścia w procentach skali biblioteki
+(ESP32-audioI2S, 100 kroków głośności 1:1, jej krzywa i rampa wzmocnienia bez zmian):
+- `local`, bez MUTE: `round(volume × maxVolume / 100)`, zaokrąglenie połówek w górę
+  (`(v·m + 50) / 100` w liczbach całkowitych), więc 0 ≤ wyjście ≤ `maxVolume`, `volume` 100 =
+  dokładnie `maxVolume`, a funkcja jest monotoniczna (np. 25 % z 75 = 19, 55 % z 75 = 41);
+- `local` + MUTE: 0; `line`: `maxVolume` niezależnie od lokalnej głośności.
+Obniżenie `maxVolume` od razu obniża wyjście (UX-LVL-004). Limit obowiązuje każde wejście:
+API/WWW (`playback`), konsolę stanowiska (`VXAUDIO1 volume` też w skali użytkownika) i przyszłe
+enkoder, WebSocket i HA, bo wszystkie przechodzą przez `level_control`. Korekty `ovol` nie ma
+(UXD-060).
+
+Kontroler audio przyjmuje poziom w osobnym rejestrze „ostatnia wartość” obok kolejki play/stop:
+nigdy `busy`, z numerem `ticket` jak inne polecenia; kilka zmian przed jednym krokiem daje jedną
+zmianę w silniku, a wszystkie ich numery liczą się jako zastosowane.
+
+`GET /api/v2/audio` (M4a): `volume` = poziom faktycznie ustawiony w usłudze audio (migawka),
+`level{outputMode, volume (skala użytkownika), muted, maxVolume, output (poziom żądany przez
+mapowanie), volumeAdjustable, muteAvailable, encoderMode, encoderModeEffective, transition}`,
+`activeSource` (`radio`), `lastStationId` (cel `play` bez stacji, `null` po zimnym starcie),
+`selection{open, source, stationId, stationName, index, count, timeoutS, leftMs, opened,
+lastClose}` — tylko id i nazwy, nigdy URL. `GET /api/v2/settings`: `format{magic:"VXUS",
+version:1}`, `load{status,reason}`, `settings{…}` (jak tabela), `default{…}`,
+`effective{maxVolumeLabel ("Maksymalna głośność"|"Poziom LINE"), volumeAdjustable,
+muteAvailable, encoderMode, startupVolumeActive}`, `limits{maxVolume,startupVolume,
+returnTimeoutS: {min,max}}`, `restartRequired`, `writable`, `writableKeys`. `PATCH`: tylko klucze
+z `writableKeys` (`lastVolume` i inne → `400 invalid_request`), typy: liczby całkowite dla
+`maxVolume`/`startupVolume`/`returnTimeoutS`, tekst dla trybów; wartość spoza zakresu albo
+nieznany tryb → `400 invalid_value` z `field`; całe żądanie albo nic.
+
+Konsola: przy starcie `SETTINGS load=… reason=… max_volume=… startup=… startup_volume=…
+last_volume=… output_mode=… encoder=… return_timeout_s=… volume=… output_level=…`; co 10 s
+`LEVELSTAT mode=… volume=… muted=… max=… output=… last_pending=… last_saves=…
+last_save_failures=… settings_writes=…`, a `AUDIOSTAT` ma dodatkowo `level=` (zastosowany)
+i `level_target=`. `VXAUDIO1 volume <0-100>` działa w skali użytkownika; w LINE odpowiada
+`AUDIO result=error code=unsupported_in_output_mode`.
 
 ## Wi-Fi na stanowisku (tylko `voxone-bench`)
 
@@ -428,7 +561,8 @@ VXFAULT1 stations-corrupt     (test HIL: przekłamuje 1 bajt CRC w stations.bin;
 ```
 
 Odpowiedzi: `AUDIO result=ok cmd=…` (dla `play` tylko `source=<origin>`), `AUDIO result=error
-code=<bad_format|bad_url|bad_volume|busy>` albo linia stanu `AUDIO state=… error=… cause=…
+code=<bad_format|bad_url|bad_volume|busy|unsupported_in_output_mode>` (głośność w skali
+użytkownika przez `level_control`, sekcja „Ustawienia użytkownika i poziom”) albo linia stanu `AUDIO state=… error=… cause=…
 class=… http=… retries=n/max retry_in_ms=… session=… attempts=… recoveries=… net_stalls=… hls=… …
 lib_reconnects=…`.
 `VXFAULT1` (tylko obraz bench, tylko konsola USB): `FAULT result=ok cmd=stations-corrupt

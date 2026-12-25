@@ -106,6 +106,8 @@ struct Snapshot {
   uint32_t sourceTag = 0;         // opaque tag of the applied play request (radio station id), 0 = none
   uint32_t requestsAccepted = 0;  // tickets handed out so far (each accepted request gets the next)
   uint32_t requestsApplied = 0;   // tickets applied by the owner task (applied >= t: request t done)
+  bool levelTransition = false;   // transient mute of an output mode change in progress
+  uint8_t levelTarget = 0;        // output level being applied (= volume outside a transition)
 };
 
 class Engine {

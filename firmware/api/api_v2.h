@@ -5,7 +5,11 @@
 // POST /api/v2/playback (play a saved station by id, next, previous, stop, volume). Route,
 // method, auth, Content-Type and size are decided from the head alone (Router::accept), so a
 // rejected request body is never read. Station URLs appear only in the administrator's
-// /api/v2/stations answers, never in public JSON or logs. See docs/GEN2_API.md.
+// /api/v2/stations answers, never in public JSON or logs. VOX-GEN2-13 (M4a): user settings
+// (GET /api/v2/settings public, PATCH with session + CSRF), playback volume/MUTE through
+// audio/level_control (limit, LINE: unsupported_in_output_mode), the station selection
+// (browse/next/previous/select/confirm/cancel: only confirm plays) and PLAY without a station
+// (no_media). See docs/GEN2_API.md.
 #pragma once
 
 #include <cstddef>
@@ -16,9 +20,11 @@
 #include <vector>
 
 #include "audio/audio_engine.h"
+#include "audio/level_control.h"
 #include "auth/auth_service.h"
 #include "config/capabilities.h"
 #include "config/settings_store.h"
+#include "core/selection_session.h"
 #include "net/http_message.h"
 #include "net/http_server.h"
 #include "radio/radio_player.h"
@@ -70,6 +76,12 @@ struct Sources {
   // answers 503 audio_unavailable; the list can still be edited).
   radio::StationStore* stations = nullptr;
   radio::RadioPlayer* radio = nullptr;
+  // User settings and the output level (nullptr = no /api/v2/settings; playback volume/mute
+  // answer 503 audio_unavailable).
+  audio::LevelControl* levels = nullptr;
+  // Active source (empty = radio, the only source of this image). Selection actions for a
+  // source without a list answer 409 unsupported_for_source.
+  std::function<core::Source()> source = nullptr;
 };
 
 using Response = net::HttpResponse;
@@ -78,6 +90,7 @@ constexpr size_t kAuthBodyMax = 1024;    // setup, login, logout, password
 constexpr size_t kConfigBodyMax = 4096;  // config/hardware
 constexpr size_t kStationBodyMax = 2048;  // stations: name (64 B) + URL (256 B), escapes included
 constexpr size_t kPlaybackBodyMax = 1024;
+constexpr size_t kSettingsBodyMax = 1024;
 constexpr const char* kSessionCookie = "vx_session";
 
 class Router final : public net::HttpHandler {
@@ -99,8 +112,18 @@ std::string catalogJson(const Sources& src);
 std::string configJson(const Sources& src);
 std::string sessionJson(const Sources& src, const auth::SessionView& v);
 std::string systemJson(const Sources& src);
+// Optional parts of GET /api/v2/audio (M4a): output level and station selection.
+struct AudioExtras {
+  const audio::LevelView* level = nullptr;
+  const radio::SelectionView* selection = nullptr;
+  const char* selectionName = nullptr;  // saved name of selection->stationId
+  core::Source source = core::Source::Radio;
+  uint32_t lastStationId = 0;  // station played last (resume target), 0 = none
+};
 // Never contains the source URL; stationName = saved name of s.sourceTag (nullptr = unknown).
-std::string audioJson(const audio::Snapshot& s, const char* stationName = nullptr);
+std::string audioJson(const audio::Snapshot& s, const char* stationName = nullptr, const AudioExtras* extra = nullptr);
+// GET /api/v2/settings (no secrets).
+std::string settingsJson(const Sources& src);
 // Administrator only (contains the URLs).
 std::string stationsJson(const Sources& src);
 

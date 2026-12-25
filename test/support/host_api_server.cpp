@@ -4,12 +4,16 @@
 //                                   [--sessions N] [--setup-valid-ms N] [--request-timeout-ms N]
 //                                   [--http-idle-ms N] [--queue-ms N] [--reclaim-idle-ms N] [--max-conns N] [--max-queued N]
 //                                   [--max-sockets N] [--max-requests N]   (HTTP server limits)
+//                                   [--last-debounce-ms N] [--source radio|bluetooth|home_assistant|none]
 // Prints "LISTENING <port> load=<status> account=<state>" on stdout. The host stand-in for the
 // device display: the one-time setup code is written to <data_dir>/display_setup_code (outside
 // the emulated LittleFS tree) and never printed. Auth events go to stderr (no secrets).
 // M3b-2: stations in <data_dir>/voxone/stations.bin and a simulated audio backend under the real
 // Engine + Controller (owner thread, 10 ms steps): any saved URL "plays" (PCM frames advance),
 // except hosts ending in ".invalid" (connect fails), so the playback API runs end to end.
+// M4a: user settings in <data_dir>/voxone/user.cfg, level_control on the Controller level
+// register; --source simulates the active source (selection: unsupported_for_source); the
+// backend's applied level and its connect count are written to stderr on change ("SIM ...").
 #include <chrono>
 #include <csignal>
 #include <cstdio>
@@ -24,6 +28,9 @@
 #include "api/api_v2.h"
 #include "audio/audio_control.h"
 #include "audio/audio_engine.h"
+#include "audio/level_control.h"
+#include "config/user_settings.h"
+#include "core/selection_session.h"
 #include "radio/radio_player.h"
 #include "radio/station_store.h"
 #include "api/web_assets.h"
@@ -59,6 +66,13 @@ uint32_t argValue(int argc, char** argv, const char* name, uint32_t def) {
   return def;
 }
 
+const char* argText(int argc, char** argv, const char* name, const char* def) {
+  for (int i = 2; i + 1 < argc; ++i) {
+    if (std::strcmp(argv[i], name) == 0) return argv[i + 1];
+  }
+  return def;
+}
+
 volatile std::sig_atomic_t gStop = 0;
 
 // Stand-in for the decoder library: no network, no sound; only the signals the engine reads.
@@ -71,10 +85,18 @@ struct SimBackend final : voxone::audio::AudioBackend {
     const bool fail = host.size() >= 8 && host.compare(host.size() - 8, 8, ".invalid") == 0;
     st.httpStatus = 0;
     st.running = !fail;
+    ++connects;
+    std::fprintf(stderr, "SIM connect n=%d ok=%d\n", connects, fail ? 0 : 1);
     return !fail;
   }
   void stop() override { st.running = false; }
-  void setVolume(uint8_t) override {}
+  void setVolume(uint8_t percent) override {
+    // Changes only: the boot level is set asynchronously by the engine and visible in GET /api/v2/audio.
+    if (volume >= 0 && percent != volume) std::fprintf(stderr, "SIM level=%u\n", static_cast<unsigned>(percent));
+    volume = percent;
+  }
+  int connects = 0;
+  int volume = -1;
   void status(voxone::audio::BackendStatus& out) override {
     if (st.running) {
       st.pcmFrames += 1152;
@@ -121,13 +143,27 @@ int main(int argc, char** argv) {
 
   voxone::radio::StationStore stations(&fs, "/voxone");
   stations.load();
+  voxone::config::UserSettingsStore userSettings(&fs, "/voxone");
+  userSettings.load();
   SimBackend backend;
   voxone::audio::Engine engine(backend, voxone::audio::WatchdogConfig{}, [] { return true; },
                                [](const char* line) { std::fprintf(stderr, "AUDIO %s\n", line); });
-  engine.setVolume(30);
+  voxone::audio::LevelPort* noPort = nullptr;
+  voxone::audio::LevelControl boot(userSettings, noPort);  // the startup level, as on the device
+  boot.begin(nowMs(), false);
+  engine.setVolume(boot.view().output);
   voxone::audio::Controller controller(engine);
   voxone::radio::ControllerPort port(controller);
   voxone::radio::RadioPlayer player(stations, &port);
+  voxone::audio::ControllerLevelPort levelPort(controller);
+  voxone::audio::LevelControl levels(userSettings, &levelPort,
+                                     argValue(argc, argv, "--last-debounce-ms", voxone::audio::LevelControl::kLastSaveDebounceMs));
+  levels.begin(nowMs(), false);
+  const std::string sourceArg = argText(argc, argv, "--source", "radio");
+  const voxone::core::Source source = sourceArg == "bluetooth"        ? voxone::core::Source::Bluetooth
+                                      : sourceArg == "home_assistant" ? voxone::core::Source::HomeAssistant
+                                      : sourceArg == "none"           ? voxone::core::Source::None
+                                                                      : voxone::core::Source::Radio;
   std::atomic<bool> audioStop{false};
   std::thread audioOwner([&] {  // the host "audioCtl" task
     uint32_t lastTick = nowMs();
@@ -163,7 +199,9 @@ int main(int argc, char** argv) {
                                  nowMs,
                                  [](const std::string& line) { std::fprintf(stderr, "%s\n", line.c_str()); },
                                  &stations,
-                                 &player};
+                                 &player,
+                                 &levels,
+                                 [source] { return source; }};
 
   voxone::api::Router router(src);
   voxone::net::ServerLimits limits;
@@ -180,12 +218,23 @@ int main(int argc, char** argv) {
     std::perror("listen");
     return 1;
   }
-  std::printf("LISTENING %u load=%s account=%s\n", server.port(),
-              voxone::config::loadStatusId(settings.loadStatus()), voxone::auth::accountStateId(auth.account()));
+  std::printf("LISTENING %u load=%s account=%s settings=%s\n", server.port(),
+              voxone::config::loadStatusId(settings.loadStatus()), voxone::auth::accountStateId(auth.account()),
+              voxone::config::userLoadId(userSettings.loadStatus()));
   std::fflush(stdout);
   std::signal(SIGTERM, [](int) { gStop = 1; });
   std::signal(SIGPIPE, SIG_IGN);
-  while (!gStop) server.poll(50);
+  // The HTTP thread is the owner of the stores (as the device's API lock): level and selection
+  // housekeeping runs here between polls.
+  while (!gStop) {
+    server.poll(20);
+    const uint32_t now = nowMs();
+    levels.tick(now);
+    voxone::core::CloseReason why = voxone::core::CloseReason::None;
+    if (player.tick(source, now, levels.returnTimeoutMs(), &why)) {
+      std::fprintf(stderr, "RADIO selection closed reason=%s\n", voxone::core::closeReasonId(why));
+    }
+  }
   audioStop = true;
   audioOwner.join();
   const voxone::net::ServerStats& st = server.stats();

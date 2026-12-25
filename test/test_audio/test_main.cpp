@@ -827,23 +827,27 @@ void test_controller_queue_and_snapshot() {
   Rig r;
   Controller ctl(r.engine);
   TEST_ASSERT_EQUAL(static_cast<int>(Error::BadUrl), static_cast<int>(ctl.requestPlay("ftp://x")));
-  TEST_ASSERT_EQUAL(static_cast<int>(Error::BadVolume), static_cast<int>(ctl.requestVolume(101)));
+  TEST_ASSERT_EQUAL(static_cast<int>(Error::BadVolume), static_cast<int>(ctl.requestLevel(101)));
   r.net = false;  // accepted without network: the engine waits
   TEST_ASSERT_EQUAL(static_cast<int>(Error::None), static_cast<int>(ctl.requestPlay(kUrl)));
-  TEST_ASSERT_EQUAL(static_cast<int>(Error::None), static_cast<int>(ctl.requestVolume(30)));
+  TEST_ASSERT_EQUAL(static_cast<int>(Error::None), static_cast<int>(ctl.requestLevel(30)));
   TEST_ASSERT_EQUAL(static_cast<int>(Error::None), static_cast<int>(ctl.requestStop()));
   TEST_ASSERT_EQUAL(static_cast<int>(Error::None), static_cast<int>(ctl.requestPlay(kUrl)));
+  TEST_ASSERT_EQUAL(static_cast<int>(Error::None), static_cast<int>(ctl.requestPlay(kUrl)));
   TEST_ASSERT_EQUAL(static_cast<int>(Error::Busy), static_cast<int>(ctl.requestStop()));  // queue full
+  // M4a: the level is a register beside the queue, never Busy (latest value wins).
+  TEST_ASSERT_EQUAL(static_cast<int>(Error::None), static_cast<int>(ctl.requestLevel(31)));
   TEST_ASSERT_EQUAL_STRING("idle", stateId(ctl.snapshot().state));  // nothing applied before step()
   ctl.step(0, false);
-  TEST_ASSERT_EQUAL_UINT32(4, ctl.applied());
-  TEST_ASSERT_EQUAL_UINT32(2, ctl.superseded());  // play + stop replaced by the last play (M3b-2)
+  TEST_ASSERT_EQUAL_UINT32(6, ctl.applied());
+  TEST_ASSERT_EQUAL_UINT32(3, ctl.superseded());  // play + stop + play replaced by the last play (M3b-2)
+  TEST_ASSERT_EQUAL_UINT32(1, ctl.levelsCoalesced());
   const Snapshot s = ctl.snapshot();
   TEST_ASSERT_EQUAL_STRING("waiting_network", stateId(s.state));
   TEST_ASSERT_EQUAL_UINT32(1, s.session);  // one session for the whole burst
-  TEST_ASSERT_EQUAL_UINT32(4, s.requestsAccepted);
-  TEST_ASSERT_EQUAL_UINT32(4, s.requestsApplied);
-  TEST_ASSERT_EQUAL(30, s.volume);
+  TEST_ASSERT_EQUAL_UINT32(6, s.requestsAccepted);
+  TEST_ASSERT_EQUAL_UINT32(6, s.requestsApplied);
+  TEST_ASSERT_EQUAL(31, s.volume);
   r.net = true;
   ctl.step(100, true);
   ctl.step(1100, true);
@@ -881,7 +885,7 @@ void test_controller_threads_no_parallel_sessions() {
             if (e == Error::None) ++plays;
             break;
           case 1:
-            e = ctl.requestVolume(i % 101);
+            e = ctl.requestLevel(i % 101);
             break;
           default:
             e = ctl.requestStop();

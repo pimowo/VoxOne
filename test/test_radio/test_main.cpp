@@ -2,8 +2,9 @@
 //  - station_list: name/URL validation, limits, ids, CRUD, order, VXST encode/decode, CRC,
 //    version, corrupt files;
 //  - station_store: no write on load, atomic save, faults, rejected file kept, factory reset;
-//  - radio_player over the real Controller + Engine and a fake backend: play/next/previous/stop/
-//    volume, edge cases, delete/update of the active station, bursts (one stream), threads;
+//  - radio_player over the real Controller + Engine and a fake backend: play/resume/stop, edge
+//    cases, delete/update of the active station, bursts (one stream), threads (selection and
+//    level: test/test_selection, test/test_levels);
 //  - API (Router with a real AuthService, memory FS, fake clock): auth/CSRF/origin matrix for
 //    every new route, validation without writes, URLs only for the administrator.
 #include <unity.h>
@@ -21,7 +22,10 @@
 #include "auth/auth_service.h"
 #include "board/board.h"
 #include "config/crc32.h"
+#include "audio/level_control.h"
 #include "config/settings_store.h"
+#include "config/user_settings.h"
+#include "core/selection_session.h"
 #include "radio/radio_player.h"
 #include "radio/station_list.h"
 #include "radio/station_store.h"
@@ -437,56 +441,41 @@ void test_play_edges() {
   TEST_ASSERT_EQUAL_STRING("unchanged", radio::playStatusId(r.player.stop().status));
   r.a.step();
   TEST_ASSERT_EQUAL_UINT32(accepted, r.a.snap().requestsAccepted);
-  // Volume: range and type checked here, applied by the engine.
-  TEST_ASSERT_EQUAL_STRING("invalid_volume", radio::playStatusId(r.player.volume(-1).status));
-  TEST_ASSERT_EQUAL_STRING("invalid_volume", radio::playStatusId(r.player.volume(101).status));
-  TEST_ASSERT_EQUAL_STRING("accepted", radio::playStatusId(r.player.volume(55).status));
+  // PLAY without a station resumes the station played last (a new LIVE session).
+  const radio::PlayOutcome res = r.player.resume();
+  TEST_ASSERT_EQUAL_STRING("accepted", radio::playStatusId(res.status));
+  TEST_ASSERT_EQUAL_UINT32(r.A, res.stationId);
   r.a.step();
-  TEST_ASSERT_EQUAL(55, r.a.snap().volume);
-  TEST_ASSERT_EQUAL(55, r.a.be.lastVolume);
+  TEST_ASSERT_EQUAL_UINT32(3, r.a.snap().session);
 }
 
-void test_next_previous_wrap_and_anchor() {
+// M4a: next/previous are selection moves (no wrap, no audio request); the detailed rules live in
+// test/test_selection. Here: they never reach the Controller, whatever the station list.
+void test_next_previous_do_not_play() {
   PlayerRig r;
-  auto target = [&](radio::PlayOutcome o) {
-    TEST_ASSERT_EQUAL_STRING("accepted", radio::playStatusId(o.status));
-    r.a.step();
-    TEST_ASSERT_EQUAL_UINT32(o.stationId, r.a.snap().sourceTag);
-    return o.stationId;
-  };
-  TEST_ASSERT_EQUAL_UINT32(r.A, target(r.player.next()));      // nothing yet: next = first
-  TEST_ASSERT_EQUAL_UINT32(r.B, target(r.player.next()));
-  TEST_ASSERT_EQUAL_UINT32(r.C, target(r.player.next()));
-  TEST_ASSERT_EQUAL_UINT32(r.A, target(r.player.next()));      // wrap at the end
-  TEST_ASSERT_EQUAL_UINT32(r.C, target(r.player.previous()));  // wrap at the start
-  TEST_ASSERT_EQUAL_UINT32(r.B, target(r.player.previous()));
-  // After stop the anchor stays: next continues from the last station.
-  r.player.stop();
+  for (int i = 0; i < 5; ++i) {
+    r.player.move(core::Source::Radio, 1, 0, 10000);
+    r.player.move(core::Source::Radio, -1, 0, 10000);
+  }
   r.a.step();
-  TEST_ASSERT_EQUAL_UINT32(r.C, target(r.player.next()));
-  PlayerRig fresh;
-  TEST_ASSERT_EQUAL_UINT32(fresh.C, fresh.player.previous().stationId);  // nothing yet: previous = last
-  // One station: next is the same station, already live -> unchanged.
+  TEST_ASSERT_EQUAL_UINT32(0, r.a.snap().requestsAccepted);
+  TEST_ASSERT_EQUAL(0, r.a.be.connects.load());
+  TEST_ASSERT_EQUAL_UINT32(0, r.player.activeStation());
+  TEST_ASSERT_EQUAL_UINT32(r.A, r.player.selection(core::Source::Radio, 0, 10000).stationId);
   PlayerRig one;
+  one.store.remove(one.A);
   one.store.remove(one.B);
   one.store.remove(one.C);
-  TEST_ASSERT_EQUAL_STRING("accepted", radio::playStatusId(one.player.next().status));
-  one.a.step();
-  TEST_ASSERT_EQUAL_STRING("unchanged", radio::playStatusId(one.player.next().status));
-  // Empty list.
-  one.player.stop();
-  one.a.step();
-  one.store.remove(one.A);
-  TEST_ASSERT_EQUAL_STRING("no_stations", radio::playStatusId(one.player.next().status));
-  TEST_ASSERT_EQUAL_STRING("no_stations", radio::playStatusId(one.player.previous().status));
+  TEST_ASSERT_EQUAL_STRING("no_stations",
+                           radio::selectStatusId(one.player.move(core::Source::Radio, 1, 0, 10000).status));
 }
 
 void test_burst_opens_one_stream() {
   PlayerRig r;
-  // Three next requests before the owner task runs: tickets 1..3, one connect (the last).
-  const radio::PlayOutcome n1 = r.player.next();
-  const radio::PlayOutcome n2 = r.player.next();
-  const radio::PlayOutcome n3 = r.player.next();
+  // Three play requests before the owner task runs: tickets 1..3, one connect (the last).
+  const radio::PlayOutcome n1 = r.player.play(r.A);
+  const radio::PlayOutcome n2 = r.player.play(r.B);
+  const radio::PlayOutcome n3 = r.player.play(r.C);
   TEST_ASSERT_EQUAL_UINT32(r.A, n1.stationId);
   TEST_ASSERT_EQUAL_UINT32(r.B, n2.stationId);  // the cursor follows the requests, not the engine
   TEST_ASSERT_EQUAL_UINT32(r.C, n3.stationId);
@@ -498,11 +487,12 @@ void test_burst_opens_one_stream() {
   TEST_ASSERT_EQUAL_UINT32(1, r.a.snap().session);
   TEST_ASSERT_EQUAL_UINT32(r.C, r.a.snap().sourceTag);
   // Queue full: busy, nothing changes (the cursor stays at the last accepted station).
-  for (int i = 0; i < 4; ++i) r.a.ctl.requestVolume(10);
-  const radio::PlayOutcome busy = r.player.next();
+  for (int i = 0; i < 4; ++i) r.a.ctl.requestStop();
+  const radio::PlayOutcome busy = r.player.play(r.A);
   TEST_ASSERT_EQUAL_STRING("busy", radio::playStatusId(busy.status));
   TEST_ASSERT_EQUAL_UINT32(r.C, r.player.cursor());
-  TEST_ASSERT_EQUAL_STRING("busy", radio::playStatusId(r.player.volume(20).status));
+  TEST_ASSERT_EQUAL_STRING("busy", radio::playStatusId(r.player.stop().status));
+  TEST_ASSERT_EQUAL_STRING("unchanged", radio::playStatusId(r.player.resume().status));  // C is live
 }
 
 void test_delete_and_update_of_the_active_station() {
@@ -522,12 +512,14 @@ void test_delete_and_update_of_the_active_station() {
   r.player.play(r.B);
   r.a.step();
   TEST_ASSERT_EQUAL_STRING(url.c_str(), r.a.be.lastUrl.c_str());
-  // Deleting the cursor station while idle: next falls back to the first entry.
+  // Deleting the station played last while idle: nothing to resume, the selection starts at the
+  // first entry.
   r.player.stop();
   r.a.step();
   TEST_ASSERT_EQUAL_UINT32(0, r.player.activeStation());
   r.store.remove(r.B);
-  TEST_ASSERT_EQUAL_UINT32(r.A, r.player.next().stationId);
+  TEST_ASSERT_EQUAL_STRING("no_media", radio::playStatusId(r.player.resume().status));
+  TEST_ASSERT_EQUAL_UINT32(r.A, r.player.browse(core::Source::Radio, 0, 10000).selection.stationId);
   // A stream started elsewhere (bench console, tag 0) is not a radio station, but stop stops it.
   PlayerRig c;
   c.a.ctl.requestPlay("http://console.example/x.mp3");
@@ -541,8 +533,8 @@ void test_delete_and_update_of_the_active_station() {
   radio::StationStore st(&fs, "/voxone");
   radio::RadioPlayer none(st, nullptr);
   TEST_ASSERT_FALSE(none.available());
-  TEST_ASSERT_EQUAL_STRING("audio_unavailable", radio::playStatusId(none.next().status));
-  TEST_ASSERT_EQUAL_STRING("audio_unavailable", radio::playStatusId(none.volume(5).status));
+  TEST_ASSERT_EQUAL_STRING("audio_unavailable", radio::playStatusId(none.play(1).status));
+  TEST_ASSERT_EQUAL_STRING("audio_unavailable", radio::playStatusId(none.resume().status));
   TEST_ASSERT_EQUAL_UINT32(0, none.activeStation());
 }
 
@@ -565,25 +557,32 @@ void test_threads_one_stream_and_consistent_state() {
     clients.emplace_back([&, c] {
       for (int i = 0; i < 300; ++i) {
         radio::PlayOutcome o;
-        switch ((i + c) % 5) {
+        const uint32_t now = static_cast<uint32_t>(i);
+        switch ((i + c) % 6) {
           case 0:
             o = r.player.play(i % 2 ? r.A : r.C);
             break;
           case 1:
-            o = r.player.next();
+            if (r.player.move(core::Source::Radio, 1, now, 10000).status != radio::SelectStatus::Moved &&
+                r.player.selection(core::Source::Radio, now, 10000).stationId != r.C) {
+              ++bad;  // an edge is only possible on the last station
+            }
             break;
           case 2:
-            o = r.player.previous();
+            r.player.move(core::Source::Radio, -1, now, 10000);
             break;
           case 3:
             o = r.player.stop();
             break;
+          case 4:
+            o = r.player.confirm(core::Source::Radio, now, 10000);
+            break;
           default:
-            o = r.player.volume(i % 101);
+            o = r.player.resume();
             break;
         }
         if (o.status == radio::PlayStatus::NotFound || o.status == radio::PlayStatus::NoStations ||
-            o.status == radio::PlayStatus::Unavailable || o.status == radio::PlayStatus::BadVolume) {
+            o.status == radio::PlayStatus::Unsupported) {
           ++bad;
         }
         const uint32_t active = r.player.activeStation();
@@ -627,6 +626,9 @@ struct ApiRig {
   radio::StationStore stations{&fs, "/voxone"};
   AudioRig a;
   radio::RadioPlayer player{stations, &a.port};
+  config::UserSettingsStore user{&fs, "/voxone"};
+  audio::ControllerLevelPort levelPort{a.ctl};
+  audio::LevelControl levels{user, &levelPort};
   std::vector<std::string> events;
   api::Sources src{ctx,
                    settings,
@@ -639,7 +641,8 @@ struct ApiRig {
                    [this] { return now; },
                    [this](const std::string& l) { events.push_back(l); },
                    &stations,
-                   &player};
+                   &player,
+                   &levels};
   api::Router router{src};
   std::string sid, csrf, sid2, csrf2;
 
@@ -647,6 +650,8 @@ struct ApiRig {
     settings.load();
     auth.begin();
     stations.load();
+    user.load();
+    levels.begin(now, false);  // no ticket: the request counters below start at 0
     auth.issueSetupCode(now);
     TEST_ASSERT_TRUE(auth.setup(auth.setupCodeDisplay(now), "a long test passphrase", 7, now).status ==
                      auth::AuthStatus::Ok);
@@ -710,6 +715,10 @@ void test_api_auth_matrix_for_every_new_route() {
       {"POST", "/api/v2/playback", "{\"action\":\"play\",\"stationId\":1}"},
       {"POST", "/api/v2/playback", "{\"action\":\"volume\",\"volume\":50}"},
       {"POST", "/api/v2/playback", "{\"action\":\"next\"}"},
+      {"POST", "/api/v2/playback", "{\"action\":\"confirm\"}"},
+      {"POST", "/api/v2/playback", "{\"action\":\"mute\",\"muted\":true}"},
+      {"POST", "/api/v2/playback", "{\"action\":\"play\"}"},
+      {"PATCH", "/api/v2/settings", "{\"maxVolume\":10}"},
   };
   const std::string wrong = std::string(r.csrf.size(), 'a');
   for (const Case& c : writes) {
@@ -742,7 +751,8 @@ void test_api_auth_matrix_for_every_new_route() {
   for (const M& m : {M{"PUT", "/api/v2/stations", "GET, POST"}, M{"DELETE", "/api/v2/stations", "GET, POST"},
                      M{"GET", "/api/v2/stations/1", "PATCH, DELETE"}, M{"PUT", "/api/v2/stations/1", "PATCH, DELETE"},
                      M{"POST", "/api/v2/stations/1", "PATCH, DELETE"}, M{"GET", "/api/v2/playback", "POST"},
-                     M{"PUT", "/api/v2/playback", "POST"}, M{"POST", "/api/v2/audio", "GET"}}) {
+                     M{"PUT", "/api/v2/playback", "POST"}, M{"POST", "/api/v2/audio", "GET"},
+                     M{"POST", "/api/v2/settings", "GET, PATCH"}}) {
     const api::Response e = r.call(m.method, m.path);
     TEST_ASSERT_EQUAL_MESSAGE(405, e.status, m.path);
     bool allow = false;
@@ -870,7 +880,7 @@ void test_api_playback_actions_and_errors() {
   };
   for (const Bad& b : {Bad{"{}", 400, "invalid_request"}, Bad{"{\"action\":1}", 400, "invalid_request"},
                        Bad{"{\"action\":\"raw\"}", 400, "invalid_action"},
-                       Bad{"{\"action\":\"play\"}", 400, "invalid_request"},
+                       Bad{"{\"action\":\"play\"}", 409, "no_media"},
                        Bad{"{\"action\":\"play\",\"stationId\":\"1\"}", 400, "invalid_request"},
                        Bad{"{\"action\":\"play\",\"url\":\"http://evil.example/\"}", 400, "invalid_request"},
                        Bad{"{\"action\":\"play\",\"stationId\":1,\"url\":\"http://e/\"}", 400, "invalid_request"},
@@ -890,10 +900,10 @@ void test_api_playback_actions_and_errors() {
   r.a.step();
   TEST_ASSERT_EQUAL_UINT32(0, r.a.ctl.applied());
   TEST_ASSERT_EQUAL(202, pb("{\"action\":\"volume\",\"volume\":0}").status);
-  TEST_ASSERT_EQUAL(202, pb("{\"action\":\"next\"}").status);
+  TEST_ASSERT_EQUAL(200, pb("{\"action\":\"next\"}").status);  // M4a: a selection move, no ticket
   // Busy queue -> 429 with Retry-After, nothing else changes.
-  for (int i = 0; i < 4; ++i) r.a.ctl.requestVolume(5);
-  const api::Response busy = pb("{\"action\":\"volume\",\"volume\":9}");
+  for (int i = 0; i < 4; ++i) r.a.ctl.requestStop();
+  const api::Response busy = pb("{\"action\":\"play\",\"stationId\":1}");
   TEST_ASSERT_EQUAL(429, busy.status);
   bool retry = false;
   for (const auto& h : busy.headers) retry = retry || (h.first == "Retry-After" && h.second == "1");
@@ -924,7 +934,7 @@ int main() {
   RUN_TEST(test_store_corrupt_file_is_kept_as_evidence);
   RUN_TEST(test_play_is_accepted_then_confirmed_by_the_audio_state);
   RUN_TEST(test_play_edges);
-  RUN_TEST(test_next_previous_wrap_and_anchor);
+  RUN_TEST(test_next_previous_do_not_play);
   RUN_TEST(test_burst_opens_one_stream);
   RUN_TEST(test_delete_and_update_of_the_active_station);
   RUN_TEST(test_threads_one_stream_and_consistent_state);

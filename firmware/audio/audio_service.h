@@ -18,7 +18,7 @@ struct ServiceConfig {
   uint8_t controlTaskCore = 1;        // audioCtl: network read, events, watchdog
   uint32_t controlStackBytes = 12288;  // M3b-3: 8 KiB left 2256 B at Wi-Fi drops/HLS (TLS reconnects)
   uint8_t controlPriority = 2;        // above loopTask (1), equal to AudioTask (2) on the other core
-  uint8_t initialVolume = 25;         // percent; nothing plays until requested
+  uint8_t initialVolume = 0;          // output level until level_control applies the startup rule
   uint32_t tickMs = 50;               // engine/watchdog period
   WatchdogConfig watchdog;
 };
@@ -33,7 +33,9 @@ bool started();
 // tag/ticket: see audio_control.h (radio station id; ticket of the accepted request).
 Error requestPlay(const char* url, uint32_t tag = 0, uint32_t* ticket = nullptr);
 Error requestStop(uint32_t* ticket = nullptr);
-Error requestVolume(int percent, uint32_t* ticket = nullptr);
+// Output level (percent of the backend scale), never Busy: only audio/level_control calls it
+// (user scale, limit, MUTE, LINE are mapped there).
+Error requestLevel(int percent, bool transition = false, uint32_t* ticket = nullptr);
 
 Snapshot snapshot();               // latest published state (copy)
 uint32_t audioTaskStackFree();     // bytes, lifetime minimum (AudioTask)

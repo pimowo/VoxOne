@@ -1,8 +1,8 @@
 """Host HTTP test (M3b-2): stations and playback through the real socket server, router, auth
 service, station store and audio Controller (simulated backend in the host API server).
 
-Covers: the administrator flow (add, list with URLs, reorder, play by id, next/previous, volume,
-stop, delete refused while active), the outcome read from GET /api/v2/audio (requests.applied +
+Covers: the administrator flow (add, list with URLs, reorder, play by id, next/previous as
+selection moves + confirm (M4a), volume through the limit, stop, delete refused while active), the outcome read from GET /api/v2/audio (requests.applied +
 state, never assumed from 202), unauthorized writes without any effect (file and audio requests
 unchanged), restart (list persists, sessions do not, nothing plays by itself), a corrupt station
 file kept as evidence, and that neither public JSON nor the server log carries a station URL path
@@ -98,20 +98,28 @@ class RadioHttpTest(unittest.TestCase):
         status, _, d = self.call(s, auth, "DELETE", "/api/v2/stations/1")
         self.assertEqual((status, d["error"]["code"]), (409, "station_in_use"))
 
-        _, _, n = self.call(s, auth, "POST", "/api/v2/playback", {"action": "next"})
-        self.wait_audio(s, n["ticket"], "playing", 2)
-        _, _, n = self.call(s, auth, "POST", "/api/v2/playback", {"action": "next"})
-        self.wait_audio(s, n["ticket"], "playing", 3)
-        _, _, n = self.call(s, auth, "POST", "/api/v2/playback", {"action": "next"})  # wraps
-        self.wait_audio(s, n["ticket"], "playing", 1)
-        _, _, n = self.call(s, auth, "POST", "/api/v2/playback", {"action": "previous"})  # wraps back
-        self.wait_audio(s, n["ticket"], "playing", 3)
+        # M4a: next/previous only move the selection (no ticket, no wrap); confirm plays it.
+        _, _, before = s.json("GET", "/api/v2/audio")
+        for want in (2, 3, 3):  # the last one stays on 3/3
+            status, _, n = self.call(s, auth, "POST", "/api/v2/playback", {"action": "next"})
+            self.assertEqual((status, n["ticket"], n["selection"]["stationId"]), (200, None, want), n)
+        _, _, n = self.call(s, auth, "POST", "/api/v2/playback", {"action": "previous"})
+        self.assertEqual(n["selection"]["stationId"], 2)
+        time.sleep(0.2)
+        _, _, a = s.json("GET", "/api/v2/audio")
+        self.assertEqual((a["requests"], a["session"], a["radio"]["stationId"]),
+                         (before["requests"], before["session"], 1))
+        status, _, c = self.call(s, auth, "POST", "/api/v2/playback", {"action": "confirm"})
+        self.assertEqual((status, c["station"]["id"], c["selection"]["open"]), (202, 2, False), c)
+        self.wait_audio(s, c["ticket"], "playing", 2)
         status, _, v = self.call(s, auth, "POST", "/api/v2/playback", {"action": "volume", "volume": 55})
         self.assertEqual(status, 202, v)
-        self.assertEqual(self.wait_audio(s, v["ticket"], "playing")["volume"], 55)
-        # Burst: several next requests at once open one stream (the last target).
+        self.assertEqual(v["level"]["volume"], 55)
+        self.assertEqual(self.wait_audio(s, v["ticket"], "playing")["volume"], 41)  # 55 % of the limit 75
+        # Burst: several play requests at once open one stream (the last target).
         _, _, before = s.json("GET", "/api/v2/audio")
-        tickets = [self.call(s, auth, "POST", "/api/v2/playback", {"action": "next"})[2] for _ in range(3)]
+        tickets = [self.call(s, auth, "POST", "/api/v2/playback", {"action": "play", "stationId": i})[2]
+                   for i in (1, 2, 3)]
         targets = [t["station"]["id"] for t in tickets]
         self.assertEqual(targets, [1, 2, 3])
         a = self.wait_audio(s, tickets[-1]["ticket"], "playing", 3)
@@ -171,6 +179,9 @@ class RadioHttpTest(unittest.TestCase):
             ("POST", "/api/v2/playback", {"action": "play", "stationId": 1}),
             ("POST", "/api/v2/playback", {"action": "volume", "volume": 99}),
             ("POST", "/api/v2/playback", {"action": "next"}),
+            ("POST", "/api/v2/playback", {"action": "confirm"}),
+            ("POST", "/api/v2/playback", {"action": "mute", "muted": True}),
+            ("PATCH", "/api/v2/settings", {"outputMode": "line"}),
         ]
         for method, path, body in cases:
             self.assertEqual(s.json(method, path, body)[0], 401, path)
@@ -185,9 +196,10 @@ class RadioHttpTest(unittest.TestCase):
         self.assertEqual(s.json("PUT", "/api/v2/stations")[0], 405)
         self.assertEqual(s.json("GET", "/api/v2/playback")[0], 405)
         self.assertEqual(digest(self.data / STATIONS), before)
+        self.assertFalse((self.data / "voxone/user.cfg").exists())
         _, _, a1 = s.json("GET", "/api/v2/audio")
         self.assertEqual(a1["requests"], a0["requests"])
-        self.assertEqual((a1["state"], a1["volume"]), ("idle", 30))
+        self.assertEqual((a1["state"], a1["volume"]), ("idle", 19))  # start 25 % of the limit 75
 
     def test_corrupt_station_file_is_kept(self):
         (self.data / "voxone").mkdir(parents=True)

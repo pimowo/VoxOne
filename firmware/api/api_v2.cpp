@@ -58,12 +58,51 @@ Response json(int status, std::string body) {
   return r;
 }
 
-Response fail(int status, const char* code, const char* message, const char* reason = nullptr) {
+Response fail(int status, const char* code, const char* message, const char* reason = nullptr,
+              const char* field = nullptr) {
   JsonWriter w;
   w.beginObject().key("error").beginObject().field("code", code).field("message", message);
   if (reason != nullptr) w.field("reason", reason);
+  if (field != nullptr) w.field("field", field);
   w.endObject().endObject();
   return json(status, w.str());
+}
+
+// Output level (M4a). volume = user scale 0..100, output = level requested by the mapping
+// (the snapshot's top-level "volume" is the level the audio service applied).
+void levelObject(JsonWriter& w, const audio::LevelView& l, bool transition) {
+  w.key("level").beginObject()
+      .field("outputMode", config::outputModeId(l.settings.outputMode))
+      .field("volume", static_cast<uint32_t>(l.volume))
+      .field("muted", l.muted)
+      .field("maxVolume", static_cast<uint32_t>(l.settings.maxVolume))
+      .field("output", static_cast<uint32_t>(l.output))
+      .field("volumeAdjustable", l.volumeAdjustable)
+      .field("muteAvailable", l.muteAvailable)
+      .field("encoderMode", config::encoderModeId(l.settings.encoderMode))
+      .field("encoderModeEffective", config::encoderModeId(l.encoderEffective))
+      .field("transition", transition)
+      .endObject();
+}
+
+// Station selection (M4a): ids and names only, never URLs.
+void selectionObject(JsonWriter& w, const radio::SelectionView& v, const char* name) {
+  w.key("selection").beginObject().field("open", v.open).field("source", core::sourceId(v.source));
+  w.key("stationId");
+  if (v.open) {
+    w.value(v.stationId);
+  } else {
+    w.null();
+  }
+  w.field("stationName", v.open ? name : nullptr);
+  w.key("index");
+  if (v.open && v.index >= 0) {
+    w.value(static_cast<int64_t>(v.index));
+  } else {
+    w.null();
+  }
+  w.field("count", v.count).field("timeoutS", v.timeoutMs / 1000).field("leftMs", v.leftMs);
+  w.field("opened", v.opened).field("lastClose", core::closeReasonId(v.lastClose)).endObject();
 }
 
 }  // namespace
@@ -181,7 +220,7 @@ std::string systemJson(const Sources& src) {
   return w.str();
 }
 
-std::string audioJson(const audio::Snapshot& s, const char* stationName) {
+std::string audioJson(const audio::Snapshot& s, const char* stationName, const AudioExtras* extra) {
   const audio::BackendStatus& m = s.media;
   JsonWriter w;
   w.beginObject()
@@ -221,7 +260,80 @@ std::string audioJson(const audio::Snapshot& s, const char* stationName) {
   w.field("stationName", s.sourceTag != 0 ? stationName : nullptr).endObject();
   w.key("requests").beginObject().field("accepted", s.requestsAccepted).field("applied", s.requestsApplied);
   w.endObject();
+  if (extra != nullptr) {
+    w.field("activeSource", core::sourceId(extra->source));
+    w.key("lastStationId");
+    if (extra->lastStationId != 0) {
+      w.value(extra->lastStationId);
+    } else {
+      w.null();
+    }
+    if (extra->level != nullptr) levelObject(w, *extra->level, s.levelTransition);
+    if (extra->selection != nullptr) selectionObject(w, *extra->selection, extra->selectionName);
+  }
   w.endObject();
+  return w.str();
+}
+
+namespace {
+
+void userSettings(JsonWriter& w, const char* name, const config::UserSettings& u) {
+  w.key(name).beginObject()
+      .field("maxVolume", static_cast<uint32_t>(u.maxVolume))
+      .field("startupMode", config::startupModeId(u.startupMode))
+      .field("startupVolume", static_cast<uint32_t>(u.startupVolume))
+      .field("lastVolume", static_cast<uint32_t>(u.lastVolume))
+      .field("outputMode", config::outputModeId(u.outputMode))
+      .field("encoderMode", config::encoderModeId(u.encoderMode))
+      .field("returnTimeoutS", static_cast<uint32_t>(u.returnTimeoutS))
+      .endObject();
+}
+
+void range(JsonWriter& w, const char* name, uint32_t lo, uint32_t hi) {
+  w.key(name).beginObject().field("min", lo).field("max", hi).endObject();
+}
+
+}  // namespace
+
+std::string settingsJson(const Sources& src) {
+  const audio::LevelControl& lc = *src.levels;
+  const audio::LevelView v = lc.view();
+  JsonWriter w;
+  w.beginObject().field("api", kApi);
+  w.key("format").beginObject().field("magic", "VXUS").field("version", uint32_t{config::kUserVersion});
+  w.endObject();
+  w.key("load").beginObject().field("status", config::userLoadId(lc.loadStatus()));
+  w.key("reason");
+  if (lc.decodeError() == config::DecodeError::None) {
+    w.null();
+  } else {
+    w.value(config::decodeErrorId(lc.decodeError()));
+  }
+  w.endObject();
+  userSettings(w, "settings", v.settings);
+  userSettings(w, "default", config::UserSettings{});
+  const bool line = v.settings.outputMode == config::OutputMode::Line;
+  w.key("effective").beginObject()
+      .field("maxVolumeLabel", line ? "Poziom LINE" : "Maksymalna głośność")
+      .field("volumeAdjustable", v.volumeAdjustable)
+      .field("muteAvailable", v.muteAvailable)
+      .field("encoderMode", config::encoderModeId(v.encoderEffective))
+      .field("startupVolumeActive", !line)
+      .endObject();
+  w.key("limits").beginObject();
+  range(w, "maxVolume", config::kMaxVolumeMin, config::kVolumeMax);
+  range(w, "startupVolume", 0, config::kVolumeMax);
+  range(w, "returnTimeoutS", 0, config::kReturnTimeoutMaxS);
+  w.endObject();
+  w.field("restartRequired", false);  // every user setting applies at once
+  w.field("writable", src.auth != nullptr);
+  w.key("writableKeys").beginArray();
+  if (src.auth != nullptr) {
+    for (const char* k : {"maxVolume", "startupMode", "startupVolume", "outputMode", "encoderMode", "returnTimeoutS"}) {
+      w.value(k);
+    }
+  }
+  w.endArray().endObject();
   return w.str();
 }
 
@@ -295,6 +407,7 @@ struct Route {
   Body body;
   size_t maxBody;
   bool idSuffix = false;  // path + "<id>": decimal 1..4294967295 without leading zeros
+  bool publicGet = false;  // GET is public, the other methods use `access`
 };
 
 constexpr Route kRoutes[] = {
@@ -311,6 +424,7 @@ constexpr Route kRoutes[] = {
     {"/api/v2/stations", "GET, POST", Access::Admin, Body::Json, kStationBodyMax},
     {"/api/v2/stations/", "PATCH, DELETE", Access::Admin, Body::Json, kStationBodyMax, true},
     {"/api/v2/playback", "POST", Access::Admin, Body::Json, kPlaybackBodyMax},
+    {"/api/v2/settings", "GET, PATCH", Access::Admin, Body::Json, kSettingsBodyMax, false, true},
 };
 constexpr Route kAssetRoute = {"", "GET", Access::Public, Body::None, 0};
 
@@ -350,6 +464,7 @@ const Route* findRoute(const Sources& src, const std::string& path) {
     if (hit) {
       if (path == "/api/v2/audio" && !src.audio) return nullptr;
       if (radioRoute(path) && src.stations == nullptr) return nullptr;
+      if (path == "/api/v2/settings" && src.levels == nullptr) return nullptr;
       return &r;
     }
   }
@@ -579,89 +694,299 @@ Response stationWrite(const Sources& src, const std::string& method, const std::
   return stationResult(src, 200, "changed", id, active);
 }
 
-// POST /api/v2/playback {"action": play|next|previous|stop|volume, "stationId"?, "volume"?}
-Response playback(const Sources& src, const JsonObject& o) {
-  const JsonField* action = o.find("action");
-  if (action == nullptr || action->type != JsonField::Type::String) {
-    return fail(400, "invalid_request", "Wymagane pole action: play, next, previous, stop lub volume");
-  }
-  const std::string& a = action->str;
-  static const char* const kPlayKeys[] = {"action", "stationId", nullptr};
-  static const char* const kVolumeKeys[] = {"action", "volume", nullptr};
-  static const char* const kBareKeys[] = {"action", nullptr};
-  const JsonField* station = o.find("stationId");
-  const JsonField* volume = o.find("volume");
-  bool ok;
-  if (a == "play") {
-    ok = o.onlyKeys(kPlayKeys) && station != nullptr && station->type == JsonField::Type::Integer;
-  } else if (a == "volume") {
-    ok = o.onlyKeys(kVolumeKeys) && volume != nullptr && volume->type == JsonField::Type::Integer;
-  } else if (a == "next" || a == "previous" || a == "stop") {
-    ok = o.onlyKeys(kBareKeys);
+core::Source activeSource(const Sources& src) { return src.source ? src.source() : core::Source::Radio; }
+
+uint32_t returnTimeoutMs(const Sources& src) {
+  return src.levels != nullptr ? src.levels->returnTimeoutMs() : uint32_t{config::UserSettings{}.returnTimeoutS} * 1000u;
+}
+
+const char* stationName(const Sources& src, uint32_t id) {
+  const radio::Station* st = id != 0 ? src.stations->list().find(id) : nullptr;
+  return st != nullptr ? st->name.c_str() : nullptr;
+}
+
+void stationObject(JsonWriter& w, const Sources& src, uint32_t id) {
+  w.key("station");
+  const char* name = stationName(src, id);
+  if (name != nullptr) {
+    w.beginObject().field("id", id).field("name", name).endObject();
   } else {
-    return fail(400, "invalid_action", "Nieznana akcja: dozwolone play, next, previous, stop, volume");
+    w.null();
   }
-  if (!ok) {
-    return fail(400, "invalid_request",
-                "play wymaga stationId (liczba całkowita), volume wymaga volume (0-100); inne akcje bez dodatkowych pól");
-  }
-  if (src.radio == nullptr || !src.radio->available()) {
-    return fail(503, "audio_unavailable", "Usługa audio nie działa w tej konfiguracji");
-  }
-  radio::PlayOutcome r;
-  if (a == "play") {
-    const int64_t id = station->integer;
-    r = id >= 1 && id <= 0xFFFFFFFFll ? src.radio->play(static_cast<uint32_t>(id))
-                                      : radio::PlayOutcome{radio::PlayStatus::NotFound, 0, 0};
-  } else if (a == "next") {
-    r = src.radio->next();
-  } else if (a == "previous") {
-    r = src.radio->previous();
-  } else if (a == "stop") {
-    r = src.radio->stop();
-  } else {
-    r = src.radio->volume(volume->integer);
-  }
-  radioEvent(src, "playback action=" + a + " station=" + std::to_string(r.stationId) +
-                      " result=" + radio::playStatusId(r.status) + " ticket=" + std::to_string(r.ticket));
-  switch (r.status) {
-    case radio::PlayStatus::Accepted:
-    case radio::PlayStatus::Unchanged: {
-      const bool accepted = r.status == radio::PlayStatus::Accepted;
-      const radio::Station* st = r.stationId != 0 ? src.stations->list().find(r.stationId) : nullptr;
-      JsonWriter w;
-      w.beginObject().field("api", kApi).field("result", accepted ? "accepted" : "unchanged").field("action", a);
-      w.key("ticket");
-      if (accepted) {
-        w.value(r.ticket);
-      } else {
-        w.null();
-      }
-      w.key("station");
-      if (st != nullptr) {
-        w.beginObject().field("id", st->id).field("name", st->name).endObject();
-      } else {
-        w.null();
-      }
-      // Accepted means queued: the outcome is the audio state (GET /api/v2/audio, requests.applied).
-      w.field("status", "/api/v2/audio").endObject();
-      return json(accepted ? 202 : 200, w.str());
-    }
+}
+
+Response unsupportedForSource(core::Source s) {
+  return fail(409, "unsupported_for_source", "Bieżące źródło nie ma listy wyboru (NEXT/PREV, wybór, zatwierdzenie)",
+              core::sourceId(s));
+}
+
+Response unsupportedInOutputMode() {
+  return fail(409, "unsupported_in_output_mode",
+              "W trybie LINE głośność i MUTE są wyłączone: stały poziom wyjścia (Poziom LINE)", "line");
+}
+
+Response busy() {
+  Response e = fail(429, "busy", "Kolejka poleceń audio jest pełna: spróbuj ponownie");
+  e.headers.emplace_back("Retry-After", "1");
+  return e;
+}
+
+Response playFailure(radio::PlayStatus st) {
+  switch (st) {
     case radio::PlayStatus::NoStations:
       return fail(409, "no_stations", "Lista stacji jest pusta");
     case radio::PlayStatus::NotFound:
       return fail(404, "station_not_found", "Nie ma stacji o tym identyfikatorze");
-    case radio::PlayStatus::Busy: {
-      Response e = fail(429, "busy", "Kolejka poleceń audio jest pełna: spróbuj ponownie");
-      e.headers.emplace_back("Retry-After", "1");
-      return e;
-    }
-    case radio::PlayStatus::BadVolume:
-      return fail(400, "invalid_volume", "Głośność: liczba całkowita 0-100");
-    case radio::PlayStatus::Unavailable:
+    case radio::PlayStatus::Busy:
+      return busy();
+    case radio::PlayStatus::NoMedia:
+      return fail(409, "no_media", "Nie ma czego wznowić: od startu nie wybrano stacji (wybierz stację)");
+    case radio::PlayStatus::NoSelection:
+      return fail(409, "no_selection", "Brak otwartego wyboru do zatwierdzenia (najpierw next, previous, browse lub select)");
+    case radio::PlayStatus::Unsupported:
+      return unsupportedForSource(core::Source::None);
+    default:
       break;
   }
   return fail(503, "audio_unavailable", "Usługa audio nie działa w tej konfiguracji");
+}
+
+// Accepted (202 + ticket) or unchanged (200) answer of play/stop/confirm.
+Response playResult(const Sources& src, const std::string& action, const radio::PlayOutcome& r) {
+  const bool accepted = r.status == radio::PlayStatus::Accepted;
+  const uint32_t now = src.nowMs ? src.nowMs() : 0;
+  const radio::SelectionView sel = src.radio->selection(activeSource(src), now, returnTimeoutMs(src));
+  JsonWriter w;
+  w.beginObject().field("api", kApi).field("result", accepted ? "accepted" : "unchanged").field("action", action);
+  w.key("ticket");
+  if (accepted) {
+    w.value(r.ticket);
+  } else {
+    w.null();
+  }
+  stationObject(w, src, r.stationId);
+  selectionObject(w, sel, stationName(src, sel.stationId));
+  // Accepted means queued: the outcome is the audio state (GET /api/v2/audio, requests.applied).
+  w.field("status", "/api/v2/audio").endObject();
+  return json(accepted ? 202 : 200, w.str());
+}
+
+// Selection moves: never an audio request, 200 with the selection.
+Response selectResult(const Sources& src, const std::string& action, const radio::SelectOutcome& r) {
+  switch (r.status) {
+    case radio::SelectStatus::Moved:
+    case radio::SelectStatus::AtEdge:
+    case radio::SelectStatus::Cancelled:
+    case radio::SelectStatus::Unchanged:
+      break;
+    case radio::SelectStatus::NoStations:
+      return fail(409, "no_stations", "Lista stacji jest pusta");
+    case radio::SelectStatus::NotFound:
+      return fail(404, "station_not_found", "Nie ma stacji o tym identyfikatorze");
+    case radio::SelectStatus::Unsupported:
+      return unsupportedForSource(activeSource(src));
+    case radio::SelectStatus::Unavailable:
+      return fail(503, "audio_unavailable", "Usługa audio nie działa w tej konfiguracji");
+  }
+  const char* result = r.status == radio::SelectStatus::Moved       ? "moved"
+                       : r.status == radio::SelectStatus::Cancelled ? "cancelled"
+                                                                    : "unchanged";
+  JsonWriter w;
+  w.beginObject().field("api", kApi).field("result", result).field("action", action);
+  w.key("ticket").null();
+  stationObject(w, src, r.selection.open ? r.selection.stationId : 0);
+  selectionObject(w, r.selection, stationName(src, r.selection.stationId));
+  w.field("status", "/api/v2/audio").endObject();
+  return json(200, w.str());
+}
+
+Response levelResult(const Sources& src, const std::string& action, const audio::LevelOutcome& r) {
+  switch (r.status) {
+    case audio::LevelStatus::Changed:
+    case audio::LevelStatus::Unchanged:
+      break;
+    case audio::LevelStatus::UnsupportedInOutputMode:
+      return unsupportedInOutputMode();
+    case audio::LevelStatus::InvalidValue:
+      return fail(400, "invalid_volume", "Głośność: liczba całkowita 0-100");
+    default:
+      return fail(500, "internal", "Błąd wewnętrzny");
+  }
+  const bool changed = r.status == audio::LevelStatus::Changed;
+  const audio::Snapshot snap = src.audio ? src.audio() : audio::Snapshot{};
+  JsonWriter w;
+  w.beginObject().field("api", kApi).field("result", changed ? "accepted" : "unchanged").field("action", action);
+  w.key("ticket");
+  if (changed && r.ticket != 0) {
+    w.value(r.ticket);
+  } else {
+    w.null();
+  }
+  levelObject(w, src.levels->view(), snap.levelTransition);
+  w.field("status", "/api/v2/audio").endObject();
+  return json(changed && r.ticket != 0 ? 202 : 200, w.str());
+}
+
+// POST /api/v2/playback {"action", "stationId"?, "volume"?, "muted"?}
+//   play [stationId]  stop  next  previous  browse  select stationId  confirm  cancel
+//   volume volume  mute muted
+Response playback(const Sources& src, const JsonObject& o) {
+  const JsonField* action = o.find("action");
+  if (action == nullptr || action->type != JsonField::Type::String) {
+    return fail(400, "invalid_request",
+                "Wymagane pole action: play, stop, next, previous, browse, select, confirm, cancel, volume lub mute");
+  }
+  const std::string& a = action->str;
+  static const char* const kStationKeys[] = {"action", "stationId", nullptr};
+  static const char* const kVolumeKeys[] = {"action", "volume", nullptr};
+  static const char* const kMuteKeys[] = {"action", "muted", nullptr};
+  static const char* const kBareKeys[] = {"action", nullptr};
+  const JsonField* station = o.find("stationId");
+  const JsonField* volume = o.find("volume");
+  const JsonField* muted = o.find("muted");
+  const bool list = a == "next" || a == "previous" || a == "browse" || a == "select" || a == "confirm" || a == "cancel";
+  bool ok;
+  if (a == "play") {
+    ok = o.onlyKeys(kStationKeys) && (station == nullptr || station->type == JsonField::Type::Integer);
+  } else if (a == "select") {
+    ok = o.onlyKeys(kStationKeys) && station != nullptr && station->type == JsonField::Type::Integer;
+  } else if (a == "volume") {
+    ok = o.onlyKeys(kVolumeKeys) && volume != nullptr && volume->type == JsonField::Type::Integer;
+  } else if (a == "mute") {
+    ok = o.onlyKeys(kMuteKeys) && muted != nullptr && muted->type == JsonField::Type::Bool;
+  } else if (a == "stop" || list) {
+    ok = o.onlyKeys(kBareKeys);
+  } else {
+    return fail(400, "invalid_action",
+                "Nieznana akcja: dozwolone play, stop, next, previous, browse, select, confirm, cancel, volume, mute");
+  }
+  if (!ok) {
+    return fail(400, "invalid_request",
+                "play: opcjonalnie stationId (liczba całkowita); select: stationId; volume: volume (0-100); "
+                "mute: muted (true/false); inne akcje bez dodatkowych pól");
+  }
+  if (src.radio == nullptr || !src.radio->available() ||
+      ((a == "volume" || a == "mute") && src.levels == nullptr)) {
+    return fail(503, "audio_unavailable", "Usługa audio nie działa w tej konfiguracji");
+  }
+  const uint32_t t = src.nowMs ? src.nowMs() : 0;
+  const core::Source source = activeSource(src);
+  const uint32_t timeout = returnTimeoutMs(src);
+
+  if (a == "volume" || a == "mute") {
+    const audio::LevelOutcome r = a == "volume" ? src.levels->setVolume(volume->integer, t)
+                                                : src.levels->setMute(muted->boolean, t);
+    radioEvent(src, "playback action=" + a + " result=" + audio::levelStatusId(r.status) +
+                        " ticket=" + std::to_string(r.ticket));
+    return levelResult(src, a, r);
+  }
+  if (list && !core::sourceHasList(source)) {
+    radioEvent(src, "playback action=" + a + " result=unsupported_for_source source=" + core::sourceId(source));
+    return unsupportedForSource(source);
+  }
+  if (a == "next" || a == "previous" || a == "browse" || a == "select" || a == "cancel") {
+    radio::SelectOutcome r;
+    if (a == "browse") {
+      r = src.radio->browse(source, t, timeout);
+    } else if (a == "cancel") {
+      r = src.radio->cancel(source, t, timeout);
+    } else if (a == "select") {
+      const int64_t id = station->integer;
+      r = id >= 1 && id <= 0xFFFFFFFFll ? src.radio->select(source, static_cast<uint32_t>(id), t, timeout)
+                                        : radio::SelectOutcome{radio::SelectStatus::NotFound, {}};
+    } else {
+      r = src.radio->move(source, a == "next" ? 1 : -1, t, timeout);
+    }
+    radioEvent(src, "playback action=" + a + " result=" + radio::selectStatusId(r.status) +
+                        " selection=" + (r.selection.open ? std::to_string(r.selection.stationId) : std::string("closed")));
+    return selectResult(src, a, r);
+  }
+  radio::PlayOutcome r;
+  if (a == "play" && station != nullptr) {
+    const int64_t id = station->integer;
+    r = id >= 1 && id <= 0xFFFFFFFFll ? src.radio->play(static_cast<uint32_t>(id))
+                                      : radio::PlayOutcome{radio::PlayStatus::NotFound, 0, 0};
+  } else if (a == "play") {
+    r = src.radio->resume();
+  } else if (a == "confirm") {
+    r = src.radio->confirm(source, t, timeout);
+  } else {
+    r = src.radio->stop();
+  }
+  radioEvent(src, "playback action=" + a + " station=" + std::to_string(r.stationId) +
+                      " result=" + radio::playStatusId(r.status) + " ticket=" + std::to_string(r.ticket));
+  if (r.status == radio::PlayStatus::Accepted || r.status == radio::PlayStatus::Unchanged) {
+    return playResult(src, a, r);
+  }
+  return playFailure(r.status);
+}
+
+// PATCH /api/v2/settings: any subset of the writable keys, validated as a whole (nothing
+// changes on any error), one atomic write, applied at once.
+Response settingsWrite(const Sources& src, const JsonObject& o) {
+  static const char* const kKeys[] = {"maxVolume", "startupMode", "startupVolume", "outputMode",
+                                      "encoderMode", "returnTimeoutS", nullptr};
+  if (o.fields().empty() || !o.onlyKeys(kKeys)) {
+    return fail(400, "invalid_request",
+                "Dozwolone pola: maxVolume, startupMode, startupVolume, outputMode, encoderMode, returnTimeoutS "
+                "(lastVolume tylko do odczytu)");
+  }
+  audio::SettingsPatch p;
+  for (const JsonField& f : o.fields()) {
+    const bool number = f.key == "maxVolume" || f.key == "startupVolume" || f.key == "returnTimeoutS";
+    if (number != (f.type == JsonField::Type::Integer) || (!number && f.type != JsonField::Type::String)) {
+      return fail(400, "invalid_request", "maxVolume, startupVolume, returnTimeoutS: liczby całkowite; "
+                  "startupMode, outputMode, encoderMode: tekst", nullptr, f.key.c_str());
+    }
+    bool known = true;
+    if (f.key == "maxVolume") {
+      p.maxVolume = f.integer;
+    } else if (f.key == "startupVolume") {
+      p.startupVolume = f.integer;
+    } else if (f.key == "returnTimeoutS") {
+      p.returnTimeoutS = f.integer;
+    } else if (f.key == "startupMode") {
+      config::StartupMode m;
+      known = config::parseStartupMode(f.str, m);
+      p.startupMode = m;
+    } else if (f.key == "outputMode") {
+      config::OutputMode m;
+      known = config::parseOutputMode(f.str, m);
+      p.outputMode = m;
+    } else {
+      config::EncoderMode m;
+      known = config::parseEncoderMode(f.str, m);
+      p.encoderMode = m;
+    }
+    if (!known) return fail(400, "invalid_value", "Nieznana wartość ustawienia", "unknown_value", f.key.c_str());
+  }
+  const audio::LevelOutcome r = src.levels->update(p, src.nowMs ? src.nowMs() : 0);
+  if (src.event) {
+    std::string keys;
+    for (const JsonField& f : o.fields()) keys += (keys.empty() ? "" : ",") + f.key;
+    src.event("SETTINGS write keys=" + keys + " result=" + audio::levelStatusId(r.status) +
+              (r.field ? std::string(" field=") + r.field : std::string()) + " ticket=" + std::to_string(r.ticket));
+  }
+  switch (r.status) {
+    case audio::LevelStatus::Changed:
+    case audio::LevelStatus::Unchanged: {
+      const bool changed = r.status == audio::LevelStatus::Changed;
+      std::string body = std::string("{\"api\":\"") + kApi + "\",\"result\":\"" + (changed ? "changed" : "unchanged") +
+                         "\",\"changed\":" + (changed ? "true" : "false") + ",\"ticket\":" +
+                         (r.ticket != 0 ? std::to_string(r.ticket) : std::string("null")) +
+                         ",\"restartRequired\":false,\"settings\":" + settingsJson(src) + "}";
+      return json(200, std::move(body));
+    }
+    case audio::LevelStatus::InvalidValue:
+      return fail(400, "invalid_value", "Wartość poza zakresem (limits w GET /api/v2/settings)", "out_of_range", r.field);
+    case audio::LevelStatus::StorageUnavailable:
+      return fail(503, "storage_unavailable", "Pamięć danych niedostępna");
+    case audio::LevelStatus::StorageFailed:
+      return fail(500, "storage_failed", "Zapis ustawień nie powiódł się; plik i wartości pozostały bez zmian");
+    default:
+      break;
+  }
+  return fail(500, "internal", "Błąd wewnętrzny");
 }
 
 }  // namespace
@@ -678,7 +1003,8 @@ bool Router::accept(const net::HttpRequest& q, Response& err, size_t& maxBody) {
     err.headers.emplace_back("Allow", r->allow);
     return false;
   }
-  if (r->access != Access::Public) {
+  const Access access = r->publicGet && q.method == "GET" ? Access::Public : r->access;
+  if (access != Access::Public) {
     if (!sameOrigin(q)) {
       err = fail(403, "origin_mismatch", "Żądanie z innego pochodzenia");
       return false;
@@ -688,7 +1014,7 @@ bool Router::accept(const net::HttpRequest& q, Response& err, size_t& maxBody) {
       return false;
     }
   }
-  if (r->access == Access::Admin) {
+  if (access == Access::Admin) {
     if (src_.auth->account() != auth::AccountState::Ready) {
       err = accountUnavailable(src_.auth->account());
       return false;
@@ -747,8 +1073,23 @@ Response Router::handle(net::HttpRequest& q) {
     const audio::Snapshot snap = src_.audio();
     const radio::Station* st =
         src_.stations != nullptr && snap.sourceTag != 0 ? src_.stations->list().find(snap.sourceTag) : nullptr;
-    return json(200, audioJson(snap, st != nullptr ? st->name.c_str() : nullptr));
+    AudioExtras extra;
+    extra.source = activeSource(src_);
+    audio::LevelView level;
+    if (src_.levels != nullptr) {
+      level = src_.levels->view();
+      extra.level = &level;
+    }
+    radio::SelectionView sel;
+    if (src_.radio != nullptr && src_.stations != nullptr) {
+      sel = src_.radio->selection(extra.source, now(src_), returnTimeoutMs(src_));
+      extra.selection = &sel;
+      extra.selectionName = stationName(src_, sel.stationId);
+      extra.lastStationId = src_.radio->cursor();
+    }
+    return json(200, audioJson(snap, st != nullptr ? st->name.c_str() : nullptr, &extra));
   }
+  if (path == "/api/v2/settings" && q.method == "GET") return json(200, settingsJson(src_));
   if (path == "/api/v2/stations" && q.method == "GET") return json(200, stationsJson(src_));
   if (path == "/api/v2/auth/session") {
     auth::SessionView v;
@@ -832,6 +1173,13 @@ Response Router::handle(net::HttpRequest& q) {
     if (a.status != auth::AuthStatus::Ok) return authFailure(a);
     if (path == "/api/v2/playback") return playback(src_, o);
     return stationWrite(src_, q.method, path, o, parsed);
+  }
+
+  if (path == "/api/v2/settings") {
+    auth::AuthResult a;  // the session may have expired while the body was read
+    a.status = au.authorize(cookie(q, kSessionCookie), header(q, "x-csrf-token"), true, t);
+    if (a.status != auth::AuthStatus::Ok) return authFailure(a);
+    return settingsWrite(src_, o);
   }
 
   if (path == "/api/v2/config/hardware") {

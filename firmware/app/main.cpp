@@ -9,6 +9,10 @@
 // the KDF never blocks loop() or audio; one mutex serialises request handling with the physical
 // factory reset ("VXRESET1 factory" on the native USB console, every build).
 //
+// M4a (VOX-GEN2-13): user settings (/voxone/user.cfg) and level_control (limit, MUTE, LINE,
+// startup volume) on the audio service; the station selection (next/previous move a highlight,
+// only confirm plays) with the "Czas powrotu" timeout ticked from loop().
+//
 // PIO_UNIT_TESTING: on-target test images (test/device/*) provide their own setup()/loop().
 #ifndef PIO_UNIT_TESTING
 
@@ -30,6 +34,7 @@
 #include "app/mechanisms.h"
 #include "audio/audio_service.h"
 #include "audio/bench_audio_commands.h"
+#include "audio/level_control.h"
 #include "auth/auth_service.h"
 #include "auth/crypto_esp.h"
 #include "app/test_pattern.h"
@@ -37,6 +42,8 @@
 #include "board/board.h"
 #include "board/board_check.h"
 #include "config/settings_store.h"
+#include "config/user_settings.h"
+#include "core/selection_session.h"
 #include "drivers/st7796s.h"
 #include "net/bench_provisioning.h"
 #include "net/http_server.h"
@@ -71,6 +78,7 @@ constexpr uint32_t kAuthIterations = 8000;
 constexpr uint32_t kHttpStack = 12288;
 constexpr uint32_t kNoticeCheckMs = 1000;
 constexpr const char* kResetCommand = "VXRESET1 factory";
+constexpr uint32_t kHousekeepingMs = 100;  // level (last-volume debounce) and selection timeout
 
 const voxone::BoardDescriptor& gBoard = voxone::board();
 const voxone::config::BuildContext gCtx{voxone::config::catalog(), voxone::builtMechanisms(),
@@ -81,6 +89,10 @@ voxone::storage::LittleFsFileSystem gFs;
 voxone::storage::MountResult gMount{};
 voxone::config::SettingsStore* gSettings = nullptr;
 voxone::radio::StationStore* gStations = nullptr;
+voxone::config::UserSettingsStore* gUserSettings = nullptr;
+voxone::audio::LevelControl* gLevels = nullptr;
+voxone::radio::RadioPlayer* gPlayer = nullptr;
+uint32_t gNextHousekeepingMs = 0;
 voxone::api::ServiceStates gServices{"absent", "absent", "absent", "absent"};
 voxone::api::Sources* gApi = nullptr;
 voxone::auth::AuthService* gAuth = nullptr;
@@ -104,10 +116,15 @@ class ServicePort final : public voxone::radio::AudioPort {
     return voxone::audio::requestPlay(url, tag, ticket);
   }
   voxone::audio::Error stop(uint32_t* ticket) override { return voxone::audio::requestStop(ticket); }
-  voxone::audio::Error volume(int percent, uint32_t* ticket) override {
-    return voxone::audio::requestVolume(percent, ticket);
-  }
   voxone::audio::Snapshot snapshot() override { return voxone::audio::snapshot(); }
+};
+
+// level_control -> AudioService level register.
+class ServiceLevelPort final : public voxone::audio::LevelPort {
+ public:
+  voxone::audio::Error level(int percent, bool transition, uint32_t* ticket) override {
+    return voxone::audio::requestLevel(percent, transition, ticket);
+  }
 };
 
 // One write per line, so lines from the audio control task and loop() do not interleave mid-line.
@@ -269,14 +286,16 @@ bool factoryResetCommand(const char* line, size_t len) {
   // with an unmountable partition (mount_failed) the file steps fail but the wipe still runs.
   const bool config = gSettings != nullptr && gSettings->factoryReset();
   const bool stations = gStations != nullptr && gStations->factoryReset();
+  const bool user = gUserSettings != nullptr && gUserSettings->factoryReset();
   const bool account = gAuth != nullptr && gAuth->factoryReset(millis(), false);
   const voxone::storage::WipeResult w = voxone::storage::wipeDataPartition();
   const char* data = !w.found ? "no_partition" : !w.erased ? "erase_failed" : !w.blank ? "not_blank" : "erased";
   char out[200];
   std::snprintf(out, sizeof(out),
-                "RESET result=%s account=%s config=%s stations=%s data=%s erase_ms=%lu verify_ms=%lu restarting=1",
+                "RESET result=%s account=%s config=%s stations=%s settings=%s data=%s erase_ms=%lu verify_ms=%lu "
+                "restarting=1",
                 w.ok() ? "ok" : "error", account ? "removed" : "failed", config ? "removed" : "failed",
-                stations ? "removed" : "failed", data, static_cast<unsigned long>(w.eraseMs),
+                stations ? "removed" : "failed", user ? "removed" : "failed", data, static_cast<unsigned long>(w.eraseMs),
                 static_cast<unsigned long>(w.verifyMs));
   printLine(out);
   Serial.flush();
@@ -327,9 +346,28 @@ bool benchAudioCommand(const char* line, size_t len) {
     case ab::Kind::Stop:
       e = au::requestStop();
       break;
-    case ab::Kind::Volume:
-      e = au::requestVolume(cmd.volume);
+    case ab::Kind::Volume: {
+      // User scale through level_control: the limit and LINE hold for the console too.
+      if (gLevels == nullptr) {
+        e = au::Error::Busy;
+        break;
+      }
+      voxone::audio::LevelOutcome r;
+      {
+        ApiLock lock(pdMS_TO_TICKS(3000));
+        if (!lock.held()) {
+          e = au::Error::Busy;
+          break;
+        }
+        r = gLevels->setVolume(cmd.volume, millis());
+      }
+      if (r.status == voxone::audio::LevelStatus::UnsupportedInOutputMode) {
+        Serial.println("AUDIO result=error code=unsupported_in_output_mode");
+        return true;
+      }
+      e = r.status == voxone::audio::LevelStatus::InvalidValue ? au::Error::BadVolume : au::Error::None;
       break;
+    }
     case ab::Kind::Status: {
       char status[448];
       ab::formatStatus(au::snapshot(), status, sizeof(status));
@@ -520,12 +558,34 @@ void setup() {
   }
   gServices[static_cast<size_t>(voxone::config::Slot::Display)] = gPanelUp ? "ready" : "absent";
 
+  // User settings (M4a): read only (a missing file = defaults, nothing written); the output
+  // level follows the startup rule, MUTE off, nothing plays.
+  static voxone::config::UserSettingsStore userSettings(gMount.ok() ? &gFs : nullptr, kConfigDir);
+  gUserSettings = &userSettings;
+  userSettings.load();
+  static ServiceLevelPort levelPort;
+  // The port is safe before the audio service runs (requestLevel answers busy without it).
+  static voxone::audio::LevelControl levels(userSettings, &levelPort);
+  gLevels = &levels;
+  levels.begin(millis(), false);  // the mapped startup level becomes the engine's initial level
+  {
+    const voxone::audio::LevelView lv = levels.view();
+    Serial.printf("SETTINGS load=%s reason=%s max_volume=%u startup=%s startup_volume=%u last_volume=%u output_mode=%s "
+                  "encoder=%s return_timeout_s=%u volume=%u output_level=%u\n",
+                  voxone::config::userLoadId(userSettings.loadStatus()),
+                  voxone::config::decodeErrorId(userSettings.decodeError()), static_cast<unsigned>(lv.settings.maxVolume),
+                  voxone::config::startupModeId(lv.settings.startupMode), static_cast<unsigned>(lv.settings.startupVolume),
+                  static_cast<unsigned>(lv.settings.lastVolume), voxone::config::outputModeId(lv.settings.outputMode),
+                  voxone::config::encoderModeId(lv.settings.encoderMode), static_cast<unsigned>(lv.settings.returnTimeoutS),
+                  static_cast<unsigned>(lv.volume), static_cast<unsigned>(lv.output));
+  }
   // Audio: the service runs only if the validated config selects PCM5102A (catalog ->
   // mechanism svc.audio_i2s); audio_none = no service. It plays only on request.
   bool audioUp = false;
   const std::string& audioOut = settings.effective().slot(voxone::config::Slot::AudioOut);
   if (check.error == voxone::BoardError::None && audioOut == kAudioOutId) {
     voxone::audio::ServiceConfig acfg;
+    acfg.initialVolume = levels.view().output;
     audioUp = voxone::audio::begin(gBoard.audioOut, acfg, networkUp, printLine);
     Serial.printf("AUDIO service=%s lib=ESP32-audioI2S-4.0.1+P0-P10 i2s=bclk%d,lrck%d,dout%d audio_task_core=%u "
                   "audio_task_stack=%d ctl_core=%u volume=%u\n",
@@ -570,6 +630,7 @@ void setup() {
   stations.load();
   static ServicePort servicePort;
   static voxone::radio::RadioPlayer player(stations, audioUp ? &servicePort : nullptr);
+  gPlayer = &player;
   Serial.printf("RADIO stations load=%s reason=%s count=%u max=%u playback=%s\n",
                 voxone::radio::storeLoadId(stations.loadStatus()),
                 voxone::radio::stationDecodeId(stations.decodeError()), static_cast<unsigned>(stations.list().size()),
@@ -586,7 +647,9 @@ void setup() {
                                   [] { return static_cast<uint32_t>(millis()); },
                                   [](const std::string& line) { printLine(line.c_str()); },
                                   &stations,
-                                  &player};
+                                  &player,
+                                  &levels,
+                                  [] { return voxone::core::Source::Radio; }};
   gApi = &api;
 #if VOXONE_BENCH_PROVISIONING
   Serial.println("NET wifi=off reason=awaiting-console-provisioning");
@@ -604,6 +667,23 @@ void setup() {
                 voxone::config::loadStatusId(settings.loadStatus()));
   gNextFrameMs = millis();
   gNextStatusMs = millis() + kStatusPeriodMs;
+  gNextHousekeepingMs = millis();
+}
+
+// Debounced last-volume write and the selection timeout, under the API lock (the stores are
+// owned by the request handler); skipped for this round while a request (e.g. a KDF) holds it.
+void housekeeping(uint32_t now) {
+  if (gLevels == nullptr || static_cast<int32_t>(now - gNextHousekeepingMs) < 0) return;
+  gNextHousekeepingMs = now + kHousekeepingMs;
+  ApiLock lock(pdMS_TO_TICKS(20));
+  if (!lock.held()) return;
+  gLevels->tick(now);
+  voxone::core::CloseReason why = voxone::core::CloseReason::None;
+  if (gPlayer != nullptr && gPlayer->tick(voxone::core::Source::Radio, now, gLevels->returnTimeoutMs(), &why)) {
+    char line[64];
+    std::snprintf(line, sizeof(line), "RADIO selection closed reason=%s", voxone::core::closeReasonId(why));
+    printLine(line);
+  }
 }
 
 void loop() {
@@ -632,6 +712,7 @@ void loop() {
                   voxone::net::wifiIp().c_str(), static_cast<unsigned long>(kHttpStack));
   }
   updateNotice(now);
+  housekeeping(now);
   if (static_cast<int32_t>(now - gNextStatusMs) >= 0) {
     voxone::reportStatus(gFrame);
     printHttpStat();
@@ -639,7 +720,7 @@ void loop() {
       const voxone::audio::Snapshot a = voxone::audio::snapshot();
       Serial.printf("AUDIOSTAT state=%s error=%s cause=%s class=%s retries=%u/%u session=%lu attempts=%lu "
                     "recoveries=%lu codec=%s bitrate=%lu vu=%u,%u frames=%lu station=%lu req=%lu/%lu "
-                    "audio_task_stack_free=%lu ctl_stack_free=%lu ctl_tick_gap_max_ms=%lu\n",
+                    "audio_task_stack_free=%lu ctl_stack_free=%lu ctl_tick_gap_max_ms=%lu level=%u level_target=%u\n",
                     voxone::audio::stateId(a.state), voxone::audio::errorId(a.error), voxone::audio::errorId(a.cause),
                     voxone::audio::errorClassId(a.errorClass), static_cast<unsigned>(a.retries),
                     static_cast<unsigned>(a.maxRetries), static_cast<unsigned long>(a.session),
@@ -650,7 +731,17 @@ void loop() {
                     static_cast<unsigned long>(a.requestsApplied), static_cast<unsigned long>(a.requestsAccepted),
                     static_cast<unsigned long>(voxone::audio::audioTaskStackFree()),
                     static_cast<unsigned long>(voxone::audio::controlTaskStackFree()),
-                    static_cast<unsigned long>(voxone::audio::takeTickGapMaxMs()));
+                    static_cast<unsigned long>(voxone::audio::takeTickGapMaxMs()), static_cast<unsigned>(a.volume),
+                    static_cast<unsigned>(a.levelTarget));
+      if (gLevels != nullptr) {
+        const voxone::audio::LevelView lv = gLevels->view();
+        Serial.printf("LEVELSTAT mode=%s volume=%u muted=%d max=%u output=%u last_pending=%d last_saves=%lu "
+                      "last_save_failures=%lu settings_writes=%lu\n",
+                      voxone::config::outputModeId(lv.settings.outputMode), static_cast<unsigned>(lv.volume),
+                      lv.muted ? 1 : 0, static_cast<unsigned>(lv.settings.maxVolume), static_cast<unsigned>(lv.output),
+                      lv.lastSavePending ? 1 : 0, static_cast<unsigned long>(lv.lastSaves),
+                      static_cast<unsigned long>(lv.lastSaveFailures), static_cast<unsigned long>(gLevels->writes()));
+      }
     }
     gNextStatusMs += kStatusPeriodMs;
   }
