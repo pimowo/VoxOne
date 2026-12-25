@@ -88,7 +88,13 @@ void HttpServer::acceptOne(uint32_t now) {
   sockaddr_in peer{};
   socklen_t plen = sizeof(peer);
   const int fd = ::accept(listenFd_, reinterpret_cast<sockaddr*>(&peer), &plen);
-  if (fd < 0) return;
+  if (fd < 0) {
+    if (!wouldBlock()) {
+      ++stats_.acceptErrors;
+      stats_.lastAcceptErrno = errno;
+    }
+    return;
+  }
   setNonBlocking(fd);
   Conn c;
   c.fd = fd;
@@ -286,6 +292,7 @@ void HttpServer::poll(uint32_t waitMs) {
   tv.tv_sec = static_cast<long>(waitMs / 1000);
   tv.tv_usec = static_cast<long>((waitMs % 1000) * 1000);
   const int ready = maxFd >= 0 ? ::select(maxFd + 1, &rd, &wr, nullptr, &tv) : 0;
+  if (ready < 0) ++stats_.selectErrors;
   const uint32_t now = clock_();
   if (ready > 0 && conns_.size() < limits_.maxConnections && FD_ISSET(listenFd_, &rd)) acceptOne(now);
   for (Conn& c : conns_) {

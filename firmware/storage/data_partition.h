@@ -31,20 +31,19 @@ constexpr const char* kDataLabel = "voxone";
 MountResult mountDataPartition();
 
 struct WipeResult {
-  bool found = false;      // the "voxone" LittleFS data partition exists (and nothing else is touched)
-  bool erased = false;     // esp_partition_erase_range over the whole partition succeeded
-  bool blank = false;      // read back: every byte 0xFF
-  bool formatted = false;  // fresh LittleFS created and mounted again
+  bool found = false;   // the "voxone" LittleFS data partition exists (and nothing else is touched)
+  bool erased = false;  // every 64 KiB step of esp_partition_erase_range succeeded
+  bool blank = false;   // read back: every byte 0xFF
   uint32_t eraseMs = 0;
   uint32_t verifyMs = 0;
-  uint32_t formatMs = 0;
-  bool ok() const { return found && erased && blank && formatted; }
+  bool ok() const { return found && erased && blank; }
 };
 
-// Factory reset of the GEN2 data partition: unmounts LittleFS, erases every sector of the
-// "voxone" partition (old blocks included: account, config, stations, freed blocks), checks
-// that it reads back blank, then formats and mounts a new LittleFS. Only that partition: NVS,
-// otadata and the app slots are never addressed. Caller must hold off every other FS user.
+// Factory reset of the GEN2 data partition: unmounts LittleFS and erases every sector of the
+// "voxone" partition (old and freed blocks included: account, config, stations), then checks
+// that it reads back blank. The caller restarts; the boot finds an erased partition and creates
+// a new LittleFS (mountDataPartition, storage=formatted). Only that partition is addressed:
+// NVS, otadata and the app slots never. Caller must hold off every other FS user until restart.
 WipeResult wipeDataPartition();
 
 }  // namespace voxone::storage

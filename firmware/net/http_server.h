@@ -45,6 +45,9 @@ struct ServerStats {
   uint32_t rejected = 0;   // answered after the head without reading the body
   uint32_t timeouts = 0;   // 408 or response deadline
   uint32_t malformed = 0;  // parser errors
+  uint32_t acceptErrors = 0;  // accept() failed although the listen socket was readable
+  int lastAcceptErrno = 0;
+  uint32_t selectErrors = 0;
 };
 
 class HttpServer {

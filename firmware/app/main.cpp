@@ -44,6 +44,7 @@
 #include "platform/system_report.h"
 #include "radio/radio_player.h"
 #include "radio/station_store.h"
+#include "net/net_diag.h"
 #include "storage/data_partition.h"
 #include "storage/littlefs_file_system.h"
 
@@ -220,8 +221,8 @@ void updateNotice(uint32_t now) {
 
 // Physical factory reset (native USB console): drops all sessions and the in-memory state of
 // the account, hardware config and station list, then erases the whole GEN2 LittleFS data
-// partition (every sector, freed blocks included) and creates a new one; never NVS, otadata or
-// the app slots. The API lock is held until the restart, so no request sees the half-reset state.
+// partition (every sector, freed blocks included) and restarts; the boot creates a new LittleFS
+// on the erased partition. Never NVS, otadata or the app slots. The API lock is held until the restart, so no request sees the half-reset state.
 // Present in every build; there is no network path to it.
 bool factoryResetCommand(const char* line, size_t len) {
   while (len > 0 && (line[len - 1] == '\r' || line[len - 1] == ' ')) --len;
@@ -237,15 +238,13 @@ bool factoryResetCommand(const char* line, size_t len) {
   const bool stations = gStations != nullptr && gStations->factoryReset();
   const bool account = gAuth != nullptr && gAuth->factoryReset(millis(), false);
   const voxone::storage::WipeResult w = voxone::storage::wipeDataPartition();
-  const char* data = !w.found ? "no_partition" : !w.erased ? "erase_failed" : !w.blank ? "not_blank"
-                     : !w.formatted ? "format_failed" : "erased";
+  const char* data = !w.found ? "no_partition" : !w.erased ? "erase_failed" : !w.blank ? "not_blank" : "erased";
   char out[200];
   std::snprintf(out, sizeof(out),
-                "RESET result=%s account=%s config=%s stations=%s data=%s erase_ms=%lu verify_ms=%lu format_ms=%lu "
-                "restarting=1",
+                "RESET result=%s account=%s config=%s stations=%s data=%s erase_ms=%lu verify_ms=%lu restarting=1",
                 w.ok() ? "ok" : "error", account ? "removed" : "failed", config ? "removed" : "failed",
                 stations ? "removed" : "failed", data, static_cast<unsigned long>(w.eraseMs),
-                static_cast<unsigned long>(w.verifyMs), static_cast<unsigned long>(w.formatMs));
+                static_cast<unsigned long>(w.verifyMs));
   printLine(out);
   Serial.flush();
   delay(200);
@@ -590,11 +589,17 @@ void loop() {
     voxone::reportStatus(gFrame);
     if (gHttp != nullptr) {
       const voxone::net::ServerStats& st = gHttp->stats();
-      Serial.printf("HTTPSTAT accepted=%lu served=%lu rejected=%lu timeouts=%lu malformed=%lu stack_free=%lu\n",
+      const voxone::net::LwipCounts lw = voxone::net::lwipCounts();
+      Serial.printf("HTTPSTAT accepted=%lu served=%lu rejected=%lu timeouts=%lu malformed=%lu stack_free=%lu "
+                    "accept_err=%lu accept_errno=%d select_err=%lu sockets=%u/%u tcp=%u est=%u fin=%u cw=%u syn=%u "
+                    "tw=%u pcb_max=%u\n",
                     static_cast<unsigned long>(st.accepted), static_cast<unsigned long>(st.served),
                     static_cast<unsigned long>(st.rejected), static_cast<unsigned long>(st.timeouts),
                     static_cast<unsigned long>(st.malformed),
-                    static_cast<unsigned long>(uxTaskGetStackHighWaterMark(gHttpTask)));
+                    static_cast<unsigned long>(uxTaskGetStackHighWaterMark(gHttpTask)),
+                    static_cast<unsigned long>(st.acceptErrors), st.lastAcceptErrno,
+                    static_cast<unsigned long>(st.selectErrors), lw.sockets, lw.maxSockets, lw.active,
+                    lw.established, lw.finWait, lw.closeWait, lw.synRcvd, lw.timeWait, lw.maxPcbs);
     }
     if (voxone::audio::started()) {
       const voxone::audio::Snapshot a = voxone::audio::snapshot();

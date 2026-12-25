@@ -176,11 +176,12 @@ przyczyny), `429 rate_limited` + `Retry-After`, `409 already_configured`,
   obrazie). Pod blokadą API (żadne żądanie HTTP nie widzi stanu pośredniego, aż do restartu):
   sesje, limiter i kod setup są czyszczone, magazyny konta/konfiguracji/stacji usuwają pliki i
   stan w pamięci, potem **cała partycja `voxone` jest kasowana** (`esp_partition_erase_range`
-  na 0x3D0000 B, także zwolnione bloki), odczytywana kontrolnie jako same 0xFF, formatowana i
-  montowana od nowa; potem restart (`RESET result=ok account=removed config=removed
-  stations=removed data=erased erase_ms=… verify_ms=… format_ms=… restarting=1`). Kasowanie
-  działa także przy partycji niemożliwej do zamontowania (`mount_failed`). Błąd: `result=error`
-  z `data=<erase_failed|not_blank|format_failed|no_partition>`. Dotyka wyłącznie partycji
+  na 0x3D0000 B w krokach 64 KiB, także zwolnione bloki) i odczytywana kontrolnie jako same 0xFF;
+  potem restart (`RESET result=ok account=removed config=removed stations=removed data=erased
+  erase_ms=… verify_ms=… restarting=1`), a start tworzy na wymazanej partycji nowy LittleFS
+  (`storage=formatted`). Watchdog nie jest wyłączany. Kasowanie działa także przy partycji
+  niemożliwej do zamontowania (`mount_failed`). Błąd: `result=error` z
+  `data=<erase_failed|not_blank|no_partition>`. Dotyka wyłącznie partycji
   `voxone` (data/littlefs); NVS (w tym GEN1 i `phy`), otadata, app0/app1 i bootloader nie są
   adresowane. Uszkodzony plik konta (`account_corrupt`) blokuje logowanie i setup do resetu.
   Brak furtki serwisowej w HTTP.
@@ -213,7 +214,12 @@ przyczyny), `429 rate_limited` + `Retry-After`, `409 already_configured`,
 - Logi `AUTH event=…` zawierają tylko zdarzenia (`login_ok session=N`, `login_fail failures=N`,
   `login_rate_limited`, `csrf_reject`, `logout`, `password_changed`, `setup_ok`,
   `factory_reset`), nigdy haseł, kodów ani tokenów; `CONFIG write key=audio_out value=…
-  result=… restart_required=…` (wartość spoza katalogu jako `?`). `HTTPSTAT` co 10 s.
+  result=… restart_required=…` (wartość spoza katalogu jako `?`). `HTTPSTAT` co 10 s; od M3b-3 z diagnostyką lwIP
+  (tylko odczyt): `accept_err`/`accept_errno`/`select_err` serwera, `sockets=<otwarte>/<max>`,
+  PCB TCP `tcp` (lista aktywnych), `est`, `fin` (FIN_WAIT/CLOSING/LAST_ACK), `cw`, `syn`, `tw`
+  (TIME_WAIT) i `pcb_max`. Serwer zamyka połączenie pierwszy, więc każde żądanie zostawia na
+  urządzeniu TIME_WAIT na 2×MSL (120 s); przy częstym odpytywaniu pula 16 PCB jest pełna i lwIP
+  odzyskuje najstarszy TIME_WAIT dla nowego połączenia.
 
 ## Radio: stacje i odtwarzanie (M3b-2)
 

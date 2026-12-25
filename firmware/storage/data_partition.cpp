@@ -74,12 +74,16 @@ WipeResult wipeDataPartition() {
   if (p == nullptr) return r;
   r.found = true;
   LittleFS.end();
-  // Erasing ~4 MB takes seconds; the idle tasks still run (the flash driver yields), the WDT
-  // is paused as in LittleFS.format().
-  const bool wdt0 = disableCore0WDT();
-  const bool wdt1 = disableCore1WDT();
+  // 64 KiB per call with a yield in between: other tasks and the idle-task watchdog keep
+  // running (the flash driver also yields during an erase); the WDT itself is not touched.
+  constexpr size_t kStep = 0x10000;
   uint32_t t = millis();
-  r.erased = esp_partition_erase_range(p, 0, p->size) == ESP_OK;
+  r.erased = true;
+  for (size_t off = 0; r.erased && off < p->size; off += kStep) {
+    const size_t len = p->size - off < kStep ? p->size - off : kStep;
+    r.erased = esp_partition_erase_range(p, off, len) == ESP_OK;
+    vTaskDelay(1);
+  }
   r.eraseMs = millis() - t;
   if (r.erased) {
     t = millis();
@@ -96,15 +100,9 @@ WipeResult wipeDataPartition() {
           break;
         }
       }
+      if (off % kStep == 0) vTaskDelay(1);
     }
     r.verifyMs = millis() - t;
-  }
-  if (wdt0) enableCore0WDT();
-  if (wdt1) enableCore1WDT();
-  if (r.blank) {
-    t = millis();
-    r.formatted = LittleFS.format() && LittleFS.begin(false, kMountPoint, 5, kDataLabel);
-    r.formatMs = millis() - t;
   }
   return r;
 }
