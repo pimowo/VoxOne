@@ -46,11 +46,13 @@ ten kod nie istnieje. Wersjonowanie i checkpointy: [gen2/VERSIONING.md](gen2/VER
 - [ ] <a id="g2-ux"></a> **G2-UX** Wdrożyć normę UX GEN2 z `docs/gen2/` (UX_CONTRACT, UI_CORE,
   DISPLAY_LAYOUTS, WWW_PANEL; decyzje UXD-001…061). Pytań produktowych do OWNERA brak (stan
   po VOX-UX-04). Otwarte tylko wartości techniczne z UX_CONTRACT §15.2: debounce z pomiaru,
-  fade, czasy komunikatów, kody błędów API, schemat transportu do HA i wykrycie TTS,
-  paczka CA i źródło czasu dla TLS wyszukiwarki. Dokumenty nie zamykają zadania: wdrożenie, testy i HIL. Znana niezgodność
-  kodu: `POST /api/v2/playback` `next`/`previous` zawija i od razu odtwarza; zmienić na ruch wyboru bez
-  autostartu i bez zawijania oraz `unsupported_for_source` dla BT i HA (UX-LST-006). Dalej:
-  wspólna nastawa „Maksymalna głośność” / „Poziom LINE” i LINE w API (UX-LVL-001…009, w LINE bez MUTE),
+  fade, czasy komunikatów, kody błędów API poza zakresem M4a, schemat transportu do HA i wykrycie TTS,
+  paczka CA i źródło czasu dla TLS wyszukiwarki. Dokumenty nie zamykają zadania: wdrożenie, testy i HIL.
+  Zrobione w 2.0.1 (M4a, host + HIL L0): model ustawień `user.cfg`, wspólna nastawa „Maksymalna
+  głośność” / „Poziom LINE”, MUTE, LINE i sesja wyboru stacji w API (`docs/GEN2_API.md`). Z M4a
+  zostaje: odsłuch OWNERA na L0 (poziom, brak trzasku przy MUTE i wejściu/wyjściu z LINE);
+  `unsupported_for_source` sprawdzone tylko na hoście (na urządzeniu jest jedynie radio) —
+  potwierdzić na L0 razem z VoxOneBT i HA; zapis `last` przy standby razem z SOFT_STANDBY. Dalej:
   UI Core, wejścia, wyświetlacze, standby, WebSocket i mDNS, przejęcie przez HA z powrotem
   (UX_CONTRACT §7a), katalog stacji na bezpiecznym backendzie, panel WWW — każde z HIL
   i odbiorem OWNERA. VoxOneHA (osobne repo) dostosować według
