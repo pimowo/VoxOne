@@ -62,21 +62,51 @@ def wait_applied(d: L0, ticket: int, want_state: str, station=None, timeout=25.0
     return last, -1.0
 
 
-def sound_evidence(d: L0, seconds=6.0) -> dict:
-    """Samples GET /api/v2/audio: frames must advance, VU must move at least once."""
-    samples = []
-    end = time.monotonic() + seconds
-    while time.monotonic() < end:
-        samples.append(audio(d))
-        time.sleep(0.5)
-    frames = [s["pcmFrames"] for s in samples]
-    vu = [max(s["vu"]["left"], s["vu"]["right"]) for s in samples]
-    last = samples[-1]
+# Longest tolerated interval between two observed PCM advances right after a start (M3b-3).
+# L0, 16 controlled starts on a0a6be4: 313-444 ms normally, 916 ms once (607 ms of byte-identical
+# JSON: audioCtl blocked in a library call, the snapshot was not published). The M3b-2 rule
+# (strictly increasing every 0.5 s) failed on that normal start jitter. 1500 ms keeps a margin
+# over the measured worst case and stays below the engine's fastest reaction (network_stall, 2 s).
+START_GAP_LIMIT_MS = 1500
+
+
+def progress_stats(win: list[dict]) -> dict:
+    """Sub-criteria over a raw series (see evaluate_start); win must not be empty."""
+    # Longest interval between two observed PCM advances (upper bound, resolution = sampling
+    # period); a gap still open at the end of the window counts up to the last sample.
+    gap, last_change, stale, stale_ms = 0.0, win[0]["t"], 0, 0.0
+    for a, b in zip(win, win[1:]):
+        gap = max(gap, b["t"] - last_change)
+        if b["frames"] != a["frames"]:
+            last_change = b["t"]
+        elif b["digest"] == a["digest"]:
+            stale += 1
+            stale_ms = max(stale_ms, b["t"] - last_change)
+    picked = [win[0]]
+    for x in win[1:]:
+        if x["t"] - picked[-1]["t"] >= 0.5:
+            picked.append(x)
+    return {"frames_total": win[-1]["frames"] - win[0]["frames"], "max_no_progress_ms": round(gap * 1000),
+            "stale_identical_pairs": stale, "stale_max_ms": round(stale_ms * 1000),
+            "vu_max": max(max(x["vu"]) for x in win), "bitrate_last": win[-1]["bitrate"],
+            "errors": sorted({x["error"] for x in win} - {"none"}),
+            "legacy_strict_0_5s": all(b["frames"] > a["frames"] for a, b in zip(picked, picked[1:]))}
+
+
+def sound_evidence(d: L0, seconds=6.0, max_gap_ms: float = START_GAP_LIMIT_MS) -> dict:
+    """Raw 0.1 s series of GET /api/v2/audio after playing: every sub-criterion is returned;
+    frames_ok = frames advance and no interval without PCM progress above max_gap_ms."""
+    win = sample_series(d, seconds, 0.1)
+    if not win:
+        return {"samples": 0, "all_playing": False, "frames_ok": False}
+    st = progress_stats(win)
+    last = win[-1]
+    all_playing = all(x["state"] == "playing" for x in win)
     return {"state": last["state"], "codec": last["codec"], "bitrate": last["bitrate"],
-            "sampleRate": last["sampleRate"], "channels": last["channels"],
-            "frames_advanced": all(b > a for a, b in zip(frames, frames[1:])), "frames_delta": frames[-1] - frames[0],
-            "vu_max": max(vu), "vu_nonzero_samples": sum(1 for v in vu if v > 0), "samples": len(samples),
-            "all_playing": all(s["state"] == "playing" for s in samples)}
+            "sampleRate": last["sampleRate"], "channels": last["channels"], "samples": len(win),
+            "all_playing": all_playing, **st, "frames_delta": st["frames_total"],
+            "frames_ok": st["frames_total"] > 0 and st["max_no_progress_ms"] <= max_gap_ms,
+            "vu_nonzero_samples": sum(1 for x in win if max(x["vu"]) > 0)}
 
 
 def sample_series(d: L0, seconds: float, period: float = 0.1) -> list[dict]:
@@ -90,7 +120,8 @@ def sample_series(d: L0, seconds: float, period: float = 0.1) -> list[dict]:
             out.append({"t": t, "state": doc["state"], "error": doc["error"], "applied": doc["requests"]["applied"],
                         "station": doc["radio"]["stationId"], "frames": doc["pcmFrames"],
                         "vu": [doc["vu"]["left"], doc["vu"]["right"]], "bitrate": doc["bitrate"],
-                        "session": doc["session"], "digest": json.dumps(doc, sort_keys=True)})
+                        "session": doc["session"], "codec": doc["codec"], "sampleRate": doc["sampleRate"],
+                        "channels": doc["channels"], "digest": json.dumps(doc, sort_keys=True)})
         time.sleep(period)
     return out
 
@@ -124,27 +155,8 @@ def evaluate_start(samples: list[dict], ticket: int, station: int, window_s: flo
     r["t_applied"] = next(x["t"] for x in samples if x["applied"] >= ticket)
     r["all_playing"] = all(x["state"] == "playing" and x["station"] == station for x in win)
     r["frames_total"] = win[-1]["frames"] - win[0]["frames"]
-    # Longest interval between two observed PCM advances (upper bound, resolution = sampling
-    # period); a gap still open at the end of the window counts up to the last sample.
-    gap, last_change, stale, stale_ms = 0.0, win[0]["t"], 0, 0.0
-    for a, b in zip(win, win[1:]):
-        gap = max(gap, b["t"] - last_change)
-        if b["frames"] != a["frames"]:
-            last_change = b["t"]
-        elif b["digest"] == a["digest"]:
-            stale += 1
-            stale_ms = max(stale_ms, b["t"] - last_change)
-    r["max_no_progress_ms"] = round(gap * 1000)
-    r["stale_identical_pairs"] = stale
-    r["stale_max_ms"] = round(stale_ms * 1000)
-    r["vu_max"] = max(max(x["vu"]) for x in win)
-    r["bitrate_last"] = win[-1]["bitrate"]
-    r["errors"] = sorted({x["error"] for x in win} - {"none"})
-    picked = [win[0]]
-    for x in win[1:]:
-        if x["t"] - picked[-1]["t"] >= 0.5:
-            picked.append(x)
-    r["legacy_strict_0_5s"] = r["all_playing"] and all(b["frames"] > a["frames"] for a, b in zip(picked, picked[1:]))
+    r.update(progress_stats(win))
+    r["legacy_strict_0_5s"] = r["all_playing"] and r["legacy_strict_0_5s"]
     if max_gap_ms is not None:
         r["pass_gap"] = r["all_playing"] and r["frames_total"] > 0 and r["max_no_progress_ms"] <= max_gap_ms
     return r
@@ -193,7 +205,7 @@ def play_each(base: str, auth: tuple[str, str], ids: list[int], labels: list[str
         accepted = st == 202 and doc["result"] == "accepted" and isinstance(doc["ticket"], int)
         snap, secs = wait_applied(a.d, doc["ticket"], "playing", sid_) if accepted else (None, -1.0)
         ev = sound_evidence(a.d) if secs >= 0 else {}
-        ok = accepted and secs >= 0 and ev.get("all_playing") and ev.get("frames_advanced") and \
+        ok = accepted and secs >= 0 and ev.get("all_playing") and ev.get("frames_ok") and \
             ev.get("bitrate", 0) > 0 and ev.get("vu_max", 0) > 0
         check(r, f"play_{label}", ok, status=st, http_answer_s=round(dt, 3), seconds_to_playing=round(secs, 2),
               last_state=snap and snap["state"], error=snap and snap["error"], **ev)

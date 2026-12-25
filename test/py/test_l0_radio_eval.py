@@ -83,6 +83,28 @@ class EvaluateStartTest(unittest.TestCase):
         self.assertFalse(r["legacy_strict_0_5s"])
         self.assertFalse(r["pass_gap"])
 
+    def test_start_gap_limit_against_the_l0_measurements(self):
+        # Shape of the L0 case (a0a6be4, repetition 5): playing, then ~0.6 s of identical JSON,
+        # longest interval ~0.9 s -> passes the 1500 ms limit; a 1.6 s pause does not.
+        self.assertEqual(flow.START_GAP_LIMIT_MS, 1500)
+        for pause, ok in ((0.6, True), (1.4, True), (1.6, False)):
+            steps = round(pause / 0.1)
+            pts = [(0.0, 1152, "playing", 5, 100)]
+            pts += [(0.1 * i, 1152, "playing", 5, 100) for i in range(1, steps + 1)]
+            pts += [(0.1 * (steps + i), 1152 * (i + 1), "playing", 5, 100 + i) for i in range(1, 40)]
+            r = flow.evaluate_start(series(pts), 5, 6, max_gap_ms=flow.START_GAP_LIMIT_MS)
+            self.assertEqual(r["pass_gap"], ok, (pause, r["max_no_progress_ms"]))
+            self.assertFalse(r["legacy_strict_0_5s"])
+            self.assertGreater(r["stale_identical_pairs"], 0)
+
+    def test_progress_stats_names_each_part(self):
+        win = series([(0.1 * i, 1152 * i, "playing", 5, 0) for i in range(10)])
+        st = flow.progress_stats(win)
+        self.assertEqual(st["frames_total"], 1152 * 9)
+        self.assertEqual(st["vu_max"], 0)  # VU is reported, never used as a progress signal
+        self.assertTrue(st["legacy_strict_0_5s"])
+        self.assertEqual(st["errors"], [])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
