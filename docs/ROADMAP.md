@@ -69,9 +69,9 @@ kanoniczną listą pozostaje [`TODO.md`](TODO.md).
 - Snapcast z serwerem OMV jako warstwa dokładnej synchronizacji wielu
   urządzeń VoxOne.
 
-## GEN2 — po Stable 1.0
+## GEN2 — po zakresie Stable
 
-Decyzja OWNER (VOX-GEN2-08): poniższe pozycje nie wchodzą do Stable 1.0. Zostały usunięte z
+Decyzja OWNER (VOX-GEN2-08): poniższe pozycje nie wchodzą do zakresu Stable. Zostały usunięte z
 katalogu GEN2 (`firmware/config/catalog.cpp`), więc nie pojawiają się w API, WWW ani menu;
 zapisane w konfiguracji dają `unknown_id` i wartość domyślną. Powrót wymaga osobnej decyzji,
 mechanizmu firmware i testu HIL.

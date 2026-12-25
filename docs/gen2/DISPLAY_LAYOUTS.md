@@ -1,6 +1,7 @@
 # GEN2 — układy ekranów
 
-Klasy ekranów, szablon trzystrefowy, przewijanie, orientacja, VU i motywy dla Stable 1.0.
+Klasy ekranów, szablon trzystrefowy, przewijanie, orientacja, VU i motywy w zakresie Stable
+(UXD-061).
 Norma zachowania: [UX_CONTRACT.md](UX_CONTRACT.md). Architektura: [UI_CORE.md](UI_CORE.md).
 Decyzje: [UX_DECISIONS.md](UX_DECISIONS.md).
 
@@ -12,7 +13,7 @@ wyjścia dla zasady „ewolucja, nie rewolucja” (UXD-006).
 
 ## 1. Klasy ekranów
 
-| Klasa | Kontrolery (Stable 1.0) | Rozdzielczość logiczna | Głębia | Uwagi |
+| Klasa | Kontrolery (zakres Stable) | Rozdzielczość logiczna | Głębia | Uwagi |
 |---|---|---|---|---|
 | `COLOR480x320` | ST7796S | 480×320 | kolor RGB565 | domyślna orientacja obrócona o 180° względem GEN1 (§4); motywy (§5) |
 | `GRAY256x64` | SSD1322 | 256×64 | skala szarości (4 bpp) | — |
@@ -83,7 +84,8 @@ Wymagania:
 - Slider głośności i VU zostają. Brak heapbaru i paska bufora (UX-DSP-003).
 - Motywy `COLOR480x320`: „Domyślny” (zachowuje charakter GEN1) oraz opcjonalny „Spectrum”
   z prawdziwym FFT, warunkowo (UX-DSP-002). Liczba pasm, skala i kolory: DO ZAPROJEKTOWANIA.
-- Wskazanie MUTE i LINE na PLAYER: DO ZAPROJEKTOWANIA.
+- Wskazanie MUTE (tylko wyjście lokalne) i LINE na PLAYER: DO ZAPROJEKTOWANIA. W LINE nie
+  ma stanu MUTE (UX-LVL-009).
 - Ikony źródeł (Radio, BT, HA, DLNA, SD): DO ZAPROJEKTOWANIA.
 
 ## 6. Ekrany systemowe
@@ -93,7 +95,7 @@ Wymagania:
 | Start | logo, stan uruchamiania | szczegóły DO ZAPROJEKTOWANIA |
 | Aktualizacja | cel, postęp `%`, aktywność | polskie etykiety (UX-GEN-003) |
 | SETUP / Recovery | kod SETUP albo hasło sesyjne AP Recovery i adres | każda klasa z ekranem: `COLOR480x320`, `GRAY256x64`, `MONO128x64` (UX-SEC-001); przy `NONE` tylko konsola USB; układ kodu dla 128×64 DO ZAPROJEKTOWANIA (czytelność) |
-| Komunikat krótki | `LINE — stały poziom`, `Brak listy`, krótki raport błędu HA (UX-HA-006) | czas wyświetlania i położenie DO ZAPROJEKTOWANIA |
+| Komunikat krótki | `LINE — stały poziom`, `Brak listy`, krótki raport błędu HA (UX-HA-006), odmowa pauzy HA (UX-HA-013) | czas wyświetlania i położenie DO ZAPROJEKTOWANIA |
 | SOFT_STANDBY | panel wyczyszczony i fizycznie wygaszony | wybudzenie rysuje PLAYER od nowa (UXD-009) |
 
 Brak wygaszaczy, screensaverów i auto-przyciemniania (UX-GEN-004).

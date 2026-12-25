@@ -169,7 +169,7 @@ panel: [WWW_PANEL.md](WWW_PANEL.md).
 - [F] GEN2 `next`/`previous` zawijają listę i uruchamiają odtwarzanie
   (`docs/GEN2_API.md`, sekcja „Radio”). Jest to sprzeczne z decyzją UXD-019.
 
-### 2.4. Wymagania Stable 1.0
+### 2.4. Wymagania zakresu Stable
 
 Decyzje po audycie (2026-12-25): HA jest źródłem Stable z możliwością przejęcia odtwarzania
 i automatycznym powrotem (UXD-029, UXD-030, [UX_CONTRACT.md](UX_CONTRACT.md) §7a). NEXT/PREV
@@ -186,10 +186,14 @@ dla HA i BT zwraca `unsupported_for_source` (UXD-034). Poniższa lista uwzględn
 3. Discovery mDNS `_voxone._tcp` z TXT zawierającym co najmniej stabilny identyfikator (MAC)
    i wersję protokołu. Bez sekretów.
 4. Snapshot: aktywne źródło, lista dostępnych źródeł, stan transportu, stacja (id i nazwa),
-   metadane, głośność 0–100 % i MUTE, LINE, RSSI, uptime, wersja firmware, MAC.
+   metadane, głośność 0–100 % i MUTE (tylko wyjście lokalne), LINE, RSSI, uptime, wersja
+   firmware, MAC.
 5. Komendy: wybór źródła (w tym `ha`), PLAY/PAUSE/STOP, wybór stacji z zatwierdzeniem
    (semantyka UXD-019; dla BT i HA `unsupported_for_source`), głośność z twardym limitem
    (UXD-025), MUTE, odtworzenie adresu mediów HA z przejęciem (UXD-030), restart (UXD-029).
+   W LINE głośność i MUTE zwracają `unsupported_in_output_mode` (UXD-056). PLAY bez
+   materiału (`media_player.play`) to zdalne PLAY, nie przejęcie; bez stacji lub utworu
+   `no_media` (UXD-059).
 6. Odtwarzanie adresu od HA: walidacja URL jak dla stacji, metadane, zapamiętanie stanu
    sprzed przejęcia, fade, powrót po końcu, błędzie lub odrzuceniu, anulowanie powrotu przez
    ręczne działanie; raport stanu przejęcia i powrotu (UX-HA-009). Walidacja i autoryzacja
@@ -214,8 +218,12 @@ dla HA i BT zwraca `unsupported_for_source` (UXD-034). Poniższa lista uwzględn
    `unsupported_for_source` dla BT i HA.
 6. Usunąć `.pyc` z repozytorium i zaktualizować README.
 7. Przyjmować od VoxOne polecenia transportu (PLAY/PAUSE) dla materiału HA i potwierdzać je;
-   dla materiału bez pauzy zgłaszać odmowę (UX-HA-013).
-8. Przed Stable: test z prawdziwym Home Assistant na urządzeniu (UX-HA-010).
+   dla materiału bez pauzy zgłaszać odmowę (UX-HA-013, UXD-058).
+8. Obsłużyć odmowy `unsupported_in_output_mode` (głośność i MUTE w LINE) i `no_media` (PLAY
+   bez materiału) bez udawanego stanu; w LINE nie pokazywać aktywnej głośności ani MUTE
+   (UXD-056, UXD-059). `media_player.play` wysyłać jako zdalne PLAY, a `play_media` jako
+   przejęcie (UX-HA-014).
+9. Przed Stable: test z prawdziwym Home Assistant na urządzeniu (UX-HA-010).
 
 ---
 
@@ -288,11 +296,16 @@ Rozstrzygnięte 2026-12-25 (UXD-035): wyszukiwarka tylko w WWW, odsłuch lub odt
 wyniku, nowy bezpieczny backend bez dziedziczenia `setInsecure()`, import/eksport opcjonalny,
 jeśli prosty. Dalej (UXD-052, UXD-053): weryfikacja łańcucha do zaufanego CA albo blokada
 funkcji, lustra z przełączaniem, do 20 wyników bez paginacji, bez trwałego cache; odsłuch
-nie zapisuje stacji. Otwarte: `ovol` i zamiana „Artysta - Tytuł” (§4).
+nie zapisuje stacji. `ovol` odrzucony, zamiana „Artysta - Tytuł” jako opcja (UXD-060, §4).
 
 ---
 
 ## 4. W-04: `ovol` i zamiana „Artysta - Tytuł” w GEN1
+
+Rozstrzygnięte 2026-12-25 (UXD-060): propozycje z §4.1 i §4.2 przyjęte — `ovol` odrzucony w
+zakresie Stable (bez kontrolki, bez migracji wartości), zamiana „Artysta - Tytuł” jako
+opcjonalna flaga stacji, domyślnie wyłączona, w zachowaniu z §4.2. Pomysł tłumienia w dB po
+Stable nie jest przyjęty; wymagałby osobnej decyzji.
 
 ### 4.1. `ovol` — korekta głośności stacji
 
@@ -339,4 +352,4 @@ nie zapisuje stacji. Otwarte: `ovol` i zamiana „Artysta - Tytuł” (§4).
 - [W] Cel: stacje wysyłające „Tytuł - Artysta”. Funkcja jest tania, odizolowana i bez ryzyka
   dla audio.
 - **Propozycja:** zachować jako opcjonalną flagę stacji w „Moich stacjach” (domyślnie wyłączona),
-  tylko dla metadanych radia. Wymaga decyzji OWNERA ([WWW_PANEL.md](WWW_PANEL.md) §7, W-04).
+  tylko dla metadanych radia (przyjęte: UXD-060, [WWW_PANEL.md](WWW_PANEL.md) WWW-033).

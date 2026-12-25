@@ -13,8 +13,12 @@ Decyzja OWNER (VOX-REL-01, 2026-12-25). Obowiązuje od wersji `2.0.0`.
   jako `2.0.z`.
 - **Stable** nie jest częścią numeru. Wydanie staje się Stable dopiero po przejściu bramek z
   [docs/HIL_LAB.md](../HIL_LAB.md) i [docs/VOXONE_SPEC.md](../VOXONE_SPEC.md) oraz akceptacji
-  OWNER; odnotowuje się to we wpisie CHANGELOG tej wersji. Nazwa „Stable 1.0” w normie i w
-  `docs/gen2/` oznacza zakres funkcjonalny, nie numer wersji.
+  OWNER; odnotowuje się to we wpisie CHANGELOG tej wersji.
+- **Nazwa zakresu** (UXD-061): dokumenty normatywne GEN2 mówią „zakres Stable” albo „VoxOne
+  GEN2 Stable”, bez numeru. Nazw „Stable 1.0” i „Stable 2.0.0” się nie używa. Tag `2.0.0`
+  jest rozwojowym kamieniem milowym, nie wydaniem Stable, i nie jest przesuwany. Numer
+  wydania Stable będzie znany dopiero przy wydaniu: kolejne `2.0.N` po przejściu bramek.
+  Dawne zapisy w CHANGELOG, HISTORY, dokumentach GEN1 i komentarzach kodu zostają bez zmian.
 
 ## Jedno źródło wersji
 

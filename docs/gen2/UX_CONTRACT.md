@@ -1,4 +1,4 @@
-# GEN2 — kontrakt UX (Stable 1.0)
+# GEN2 — kontrakt UX (zakres Stable)
 
 Jedyna norma zachowania VoxOne GEN2 widocznego dla użytkownika. Wynika z decyzji OWNERA
 w [UX_DECISIONS.md](UX_DECISIONS.md). Architekturę opisuje [UI_CORE.md](UI_CORE.md), układy
@@ -21,7 +21,8 @@ domysłu.
 - **Gesty wejścia:** OBRÓT‑L, OBRÓT‑P, KLIK, DWUKLIK, DŁUGO (enkoder EC11 albo Buttons3,
   UX-INP-002) oraz POWER‑KLIK, POWER‑DWUKLIK i POWER‑DŁUGO (osobny przycisk POWER).
 - **Tryb enkodera:** Głośność (domyślny) albo Nawigacja (UX-INP-001).
-- **Wyjście:** lokalne (regulowana głośność) albo LINE (stały poziom, UX-LVL-005).
+- **Wyjście:** lokalne (regulowana głośność i MUTE) albo LINE (stały poziom, bez regulacji i bez
+  MUTE, UX-LVL-005, UX-LVL-009).
 - **Pending:** wybór podświetlony na liście albo w ŹRÓDŁACH, jeszcze niezatwierdzony.
 - **Szkic:** wartość nastawy w MENU w trakcie edycji, jeszcze niezatwierdzona.
 - **Czas powrotu:** wspólny timeout ekranów innych niż PLAYER (UX-TMO-001).
@@ -53,9 +54,9 @@ domysłu.
 |---|---|---|---|---|---|---|---|
 | OBRÓT‑L/P | otwiera GŁOŚNOŚĆ i zmienia poziom | otwiera listę bieżącego źródła z podświetleniem poprzedniej/następnej pozycji; BT/HA: komunikat `Brak listy` | jak tryb Nawigacja | zmienia zapamiętaną głośność (krok adaptacyjny) | przesuwa podświetlenie, bez zawijania | przesuwa podświetlenie, bez zawijania | przesuwa podświetlenie albo w edycji zmienia szkic |
 | KLIK | PLAY/PAUSE bieżącego źródła | PLAY/PAUSE bieżącego źródła | PLAY/PAUSE bieżącego źródła | MUTE / UNMUTE | zatwierdza i wraca do PLAYER | zatwierdza i wraca do PLAYER | wejście do podmenu, przełączenie albo zatwierdzenie edycji; zostaje w MENU |
-| DWUKLIK | otwiera ŹRÓDŁA | otwiera ŹRÓDŁA | otwiera ŹRÓDŁA | ignorowany | ignorowany | ignorowany | poziom wyżej; w korzeniu PLAYER |
-| DŁUGO | lista lub biblioteka bieżącego źródła; BT/HA: komunikat `Brak listy` | otwiera GŁOŚNOŚĆ | komunikat `LINE — stały poziom`, bez zmiany ekranu | zamyka do PLAYER, zachowuje wartość i MUTE | anuluje wybór, wraca do PLAYER | anuluje wybór, wraca do PLAYER | poziom wyżej; w edycji anuluje szkic; w korzeniu PLAYER |
-| POWER‑KLIK | MUTE / UNMUTE | MUTE / UNMUTE | bez lokalnego MUTE (UX-LVL-008); reakcja: O-22 | wraca do PLAYER bez zmiany dźwięku | wraca do PLAYER bez zatwierdzania | wraca do PLAYER bez zmiany źródła | wraca do PLAYER, odrzuca szkic |
+| DWUKLIK | otwiera ŹRÓDŁA | otwiera ŹRÓDŁA | otwiera ŹRÓDŁA | ignorowany | ignorowany | ignorowany | poziom wyżej; w edycji odrzuca szkic i zostaje na pozycji; w korzeniu PLAYER |
+| DŁUGO | lista lub biblioteka bieżącego źródła; BT/HA: komunikat `Brak listy` | otwiera GŁOŚNOŚĆ | komunikat `LINE — stały poziom`, bez zmiany ekranu | zamyka do PLAYER, zachowuje wartość i MUTE | anuluje wybór, wraca do PLAYER | anuluje wybór, wraca do PLAYER | poziom wyżej; w edycji odrzuca szkic i zostaje na pozycji; w korzeniu PLAYER |
+| POWER‑KLIK | MUTE / UNMUTE | MUTE / UNMUTE | brak akcji (w LINE nie ma MUTE, UX-LVL-009) | wraca do PLAYER bez zmiany dźwięku | wraca do PLAYER bez zatwierdzania | wraca do PLAYER bez zmiany źródła | wraca do PLAYER, odrzuca szkic |
 | POWER‑DWUKLIK | otwiera MENU | otwiera MENU | otwiera MENU | brak akcji | brak akcji | brak akcji | brak akcji |
 | POWER‑DŁUGO (~3 s) | SOFT_STANDBY | SOFT_STANDBY | SOFT_STANDBY | SOFT_STANDBY | SOFT_STANDBY | SOFT_STANDBY | SOFT_STANDBY |
 | Czas powrotu | — | — | — | zamyka do PLAYER, zachowuje wartość i MUTE | anuluje wybór, wraca do PLAYER | anuluje wybór, wraca do PLAYER | odrzuca szkic, zamyka do PLAYER |
@@ -84,14 +85,15 @@ obowiązuje: działa tylko POWER według UX-INP-007.
   (dla BT i HA: UX-PLY-008); tryb Nawigacja otwiera GŁOŚNOŚĆ; LINE pokazuje krótki komunikat `LINE — stały poziom`
   i zostaje na PLAYER.
   *Test:* trzy przypadki; w LINE ekran GŁOŚNOŚĆ się nie pojawia.
-- **UX-PLY-006** POWER‑KLIK na PLAYER przełącza MUTE/UNMUTE przy wyjściu lokalnym. W LINE nie
-  ma lokalnego MUTE (UX-LVL-008); co wtedy robi POWER‑KLIK: O-22.
-  *Test:* wyjście lokalne + POWER‑KLIK wycisza; ponowny klik przywraca poprzedni poziom.
+- **UX-PLY-006** POWER‑KLIK na PLAYER przełącza MUTE/UNMUTE przy wyjściu lokalnym. W LINE
+  POWER‑KLIK na PLAYER nie ma akcji (UX-LVL-009).
+  *Test:* wyjście lokalne + POWER‑KLIK wycisza; ponowny klik przywraca poprzedni poziom; LINE +
+  POWER‑KLIK: brak zmiany dźwięku i ekranu.
 - **UX-PLY-007** POWER‑DWUKLIK na PLAYER otwiera MENU na poziomie korzenia.
 - **UX-PLY-008** VoxOneBT i HA nie mają listy. Na PLAYER obrót w trybie Nawigacja i w LINE
   oraz DŁUGO w trybie Głośność pokazują tylko krótki komunikat `Brak listy`, bez zmiany
   ekranu i dźwięku. DŁUGO w trybie Nawigacja nadal otwiera GŁOŚNOŚĆ, a w LINE pokazuje
-  `LINE — stały poziom`. KLIK, DWUKLIK i POWER działają normalnie.
+  `LINE — stały poziom`. KLIK, DWUKLIK i POWER działają normalnie (w LINE POWER‑KLIK bez akcji).
   *Test:* źródło BT, tryb Nawigacja, obrót: `Brak listy`, PLAYER bez zmian; tryb Głośność,
   DŁUGO: `Brak listy`; tryb Nawigacja, DŁUGO: GŁOŚNOŚĆ.
 - **UX-PLY-009** Znaczenie PLAY/PAUSE (KLIK, WWW, API, HA) zależy od źródła (UXD-038):
@@ -99,8 +101,8 @@ obowiązuje: działa tylko POWER według UX-INP-007.
     bez bufora i bez wznawiania od miejsca zatrzymania;
   - SD i DLNA: prawdziwa pauza; PLAY wznawia od zachowanej pozycji;
   - HA: polecenie transportu trafia do HA, a stan zmienia się dopiero po potwierdzeniu
-    z HA (UX-HA-013); dla TTS i materiału bez pauzy pauza jest jawnie odrzucana, bez
-    udawania pauzy, a dostępną akcją jest STOP.
+    z HA (UX-HA-013); dla TTS i materiału bez pauzy HA odrzuca pauzę, VoxOne pokazuje krótki
+    komunikat odmowy i niczego nie udaje; KLIK nie wykonuje ukrytego STOP (UXD-058).
 
   *Test:* radio PLAY, KLIK, KLIK: nowe połączenie (nowa sesja HTTP), dźwięk od bieżącego
   momentu audycji; plik SD 1:20, KLIK, KLIK: odtwarzanie od 1:20; HA TTS, PAUSE: odpowiedź
@@ -193,8 +195,8 @@ obowiązuje: działa tylko POWER według UX-INP-007.
   z kontrolowanym fade, a aktywna jest zawsze tylko jedna sesja.
   *Test:* Radio gra, HA wysyła materiał: radio wycisza się płynnie, gra materiał HA, nigdy
   oba naraz.
-- **UX-HA-011** Polecenie HA przechodzi walidację (adres, metadane) i autoryzację przed
-  przejęciem (UXD-049). Odrzucenie przed startem zwraca błąd i nie zmienia bieżącego źródła,
+- **UX-HA-011** Polecenie HA z nowym materiałem (`play_media`/`ha_play`) przechodzi walidację
+  (adres, metadane) i autoryzację przed przejęciem (UXD-049). Odrzucenie przed startem zwraca błąd i nie zmienia bieżącego źródła,
   stanu ani dźwięku. Dopiero przyjęte polecenie rozpoczyna przejęcie.
   *Test:* Radio gra, HA wysyła niepoprawny URL albo polecenie bez sesji: błąd, radio gra dalej
   bez przerwy.
@@ -224,8 +226,8 @@ obowiązuje: działa tylko POWER według UX-INP-007.
   źródła według UX-HA-004.
 - **UX-HA-007** Zaplanowany powrót anulują wyłącznie: STOP użytkownika, wybór innego źródła
   i standby. Po STOP lub standby źródłem pozostaje HA, a po ręcznym wyborze — wybrane źródło.
-  Głośność i MUTE nie anulują powrotu, a PLAY/PAUSE steruje materiałem HA (UX-HA-013) i też
-  go nie anuluje (UXD-050).
+  Głośność i MUTE nie anulują powrotu (w LINE są odrzucane, UX-LVL-009), a PLAY/PAUSE steruje
+  materiałem HA (UX-HA-013) i też go nie anuluje (UXD-050).
   *Test:* przejęcie, STOP na VoxOne, koniec materiału: brak powrotu, HA w STOP; przejęcie,
   zmiana głośności i MUTE, koniec materiału: powrót do źródła sprzed przejęcia.
 - **UX-HA-008** Połączenie telefonu z VoxOneBT nigdy nie przełącza źródła (UX-SRC-006).
@@ -234,17 +236,29 @@ obowiązuje: działa tylko POWER według UX-INP-007.
   powrotu i wynik powrotu, tak aby VoxOneHA mógł go pokazać.
 - **UX-HA-010** Fizyczny test z prawdziwym Home Assistant jest obowiązkowy przed Stable.
   Testy na hoście go nie zastępują.
-- **UX-HA-012** W SOFT_STANDBY jawne uwierzytelnione `play_media`/`ha_play` może wybudzić
-  urządzenie i przejąć odtwarzanie (UXD-042). Po końcu materiału, błędzie albo odrzuceniu po
-  przyjęciu urządzenie wraca do SOFT_STANDBY. HA nie uruchamia przy tym radia ani innego
-  źródła. `media_player.play` bez materiału w standby: O-25.
+- **UX-HA-012** W SOFT_STANDBY jawne uwierzytelnione `play_media`/`ha_play` z nowym materiałem
+  może wybudzić urządzenie i przejąć odtwarzanie (UXD-042). Po końcu materiału, błędzie albo
+  odrzuceniu po przyjęciu urządzenie wraca do SOFT_STANDBY. HA nie uruchamia przy tym radia
+  ani innego źródła. `media_player.play` bez materiału to inny przypadek: UX-HA-014.
   *Test:* standby, HA wysyła materiał: panel się włącza, gra materiał HA; po końcu panel
   wygaszony, cisza.
 - **UX-HA-013** Gdy aktywne jest źródło HA, PLAY/PAUSE z VoxOne (KLIK, WWW, API) jest
   wysyłane do HA jako polecenie transportu, a VoxOne pokazuje stan dopiero po potwierdzeniu
-  z HA. Materiał bez pauzy (TTS, strumień bez pauzy): odmowa bez udawania pauzy, dostępny
-  STOP (UXD-038). Czy lokalny KLIK wykonuje wtedy STOP sam: O-24. Schemat poleceń
-  transportu: §15.2.
+  z HA. Materiał bez pauzy (TTS, strumień bez pauzy): lokalny KLIK wysyła tylko próbę PAUSE,
+  a po odmowie HA pokazuje krótki komunikat odmowy; nie wykonuje ukrytego STOP i nie zmienia
+  znaczenia gestu zależnie od materiału (UXD-058). Jawny STOP jest w WWW, API i HA; przy
+  wyjściu lokalnym ciszę daje MUTE przez POWER‑KLIK. Schemat poleceń transportu: §15.2.
+  *Test:* HA odtwarza TTS, KLIK: komunikat odmowy, TTS gra dalej, stan bez zmian; STOP z WWW:
+  cisza.
+- **UX-HA-014** HA `media_player.play` bez nowego materiału jest jawnym zdalnym PLAY bieżącego
+  albo ostatnio wybranego odtwarzania VoxOne (UXD-059), a nie przejęciem: nie zapamiętuje
+  stanu powrotu i nie wraca automatycznie do standby. W SOFT_STANDBY wybudza urządzenie
+  (UX-PWR-004) i wznawia radio albo utwór, po czym urządzenie pozostaje aktywne. Gdy nie ma
+  stacji ani utworu do wznowienia (np. po zimnym starcie), zwraca jawny błąd `no_media`
+  i urządzenie zostaje w standby. Przypadki z nowym materiałem (`play_media`/`ha_play`) to
+  przejęcie według UX-HA-002…007, UX-HA-011 i UX-HA-012.
+  *Test:* stacja 3, standby, `media_player.play`: PLAYER, gra stacja 3 i gra dalej po minucie;
+  zimny start, standby, `media_player.play`: błąd `no_media`, panel wygaszony.
 
 ## 8. MENU
 
@@ -254,11 +268,15 @@ obowiązuje: działa tylko POWER według UX-INP-007.
   wchodzi do podmenu, przełącza wartość dwustanową albo zatwierdza edycję i zostaje w MENU.
   Zatwierdzenie KLIK natychmiast zapisuje wspólną wartość (UX-MNU-006).
 - **UX-MNU-003** DŁUGO: poziom wyżej; w edycji anuluje szkic; w korzeniu wraca do PLAYER.
-  DWUKLIK: poziom wyżej; w korzeniu PLAYER. DWUKLIK w trakcie edycji szkicu: O-23.
+  DWUKLIK: poziom wyżej; w korzeniu PLAYER. W edycji szkicu DWUKLIK, tak jak DŁUGO, odrzuca
+  szkic i zostaje na tej samej pozycji, bez cofania o poziom (UXD-057). KLIK w edycji
+  zatwierdza wartość i zostaje na pozycji.
+  *Test:* edycja jasności, DWUKLIK: jasność poprzednia, podświetlona nadal „Jasność”; ponowny
+  DWUKLIK (poza edycją): poziom wyżej.
 - **UX-MNU-004** Czas powrotu odrzuca niezapisany szkic i zamyka MENU do PLAYER. POWER‑KLIK
   natychmiast wraca do PLAYER, odrzucając szkic.
   *Test:* edycja jasności bez zatwierdzenia, potem timeout: jasność poprzednia.
-- **UX-MNU-005** Zakres menu lokalnego Stable 1.0:
+- **UX-MNU-005** Zakres menu lokalnego (zakres Stable):
   - **AUDIO:** tryb wyjścia (lokalne/LINE), jedna nastawa „Maksymalna głośność” / „Poziom
     LINE” (etykieta zależna od trybu, UX-LVL-007), głośność po starcie, tryb enkodera;
   - **WYŚWIETLACZ:** motyw TFT, jasność, kontrast i inwersja (jeśli wspierane), prędkość
@@ -271,8 +289,8 @@ obowiązuje: działa tylko POWER według UX-INP-007.
   *Test:* w menu brak innych pozycji; pozycje niewspierane przez daną klasę ekranu są ukryte;
   INFORMACJE nie zawierają MAC ani numerów seryjnych.
 - **UX-MNU-006** Edycja nastawy to szkic (UXD-044). KLIK zatwierdza i natychmiast zapisuje
-  wspólną wartość (ta sama, którą widzi WWW, UXD-036). DŁUGO, POWER‑KLIK i czas powrotu
-  odrzucają szkic i przywracają poprzedni stan, także podgląd na sprzęcie (np. jasność
+  wspólną wartość (ta sama, którą widzi WWW, UXD-036). DŁUGO, DWUKLIK, POWER‑KLIK i czas
+  powrotu odrzucają szkic i przywracają poprzedni stan, także podgląd na sprzęcie (np. jasność
   zmieniana na żywo w trakcie edycji). Nastawa wymagająca restartu mówi o tym jawnie przed
   zatwierdzeniem. WWW, API i WebSocket nie widzą niezapisanego szkicu.
   *Test:* edycja jasności z podglądem, potem DŁUGO: jasność i wartość w WWW poprzednie;
@@ -284,7 +302,8 @@ obowiązuje: działa tylko POWER według UX-INP-007.
   zatrzymuje audio, czyści i fizycznie wygasza panel.
   *Test:* po standby brak dźwięku i brak podświetlenia (TFT) albo pikseli (OLED).
 - **UX-PWR-002** Wybudzenie przyciskiem POWER rysuje PLAYER od nowa z zapamiętanym źródłem
-  i stacją, bez autoodtwarzania; dźwięk czeka na PLAY. MUTE jest wyłączone (UX-LVL-008).
+  i stacją, bez autoodtwarzania; dźwięk czeka na PLAY. MUTE jest wyłączone (UX-LVL-008); w LINE
+  wybudzenie nie wycisza (UX-LVL-009).
   Inne źródła wybudzenia: UX-PWR-004.
   *Test:* standby podczas PLAY, potem wybudzenie: PLAYER z tą samą stacją, cisza do KLIK.
 - **UX-PWR-003** To samo naciśnięcie, które wprowadziło urządzenie w standby, nie może go
@@ -294,8 +313,9 @@ obowiązuje: działa tylko POWER według UX-INP-007.
   jawne polecenie odtworzenia z WWW, API albo HA (PLAY, odtworzenie stacji, `play_media`/
   `ha_play`). Nie wybudzają: obrót i KEY enkodera, Buttons3, otwarcie WWW, logowanie,
   zapytania GET, odpytywanie stanu, zmiana ustawień ani samej głośności. Odtwarzanie
-  uruchomione z WWW/API po wybudzeniu pozostaje aktywne. Wybudzenie przez HA kończy się
-  powrotem do standby po materiale (UX-HA-012).
+  uruchomione z WWW/API po wybudzeniu pozostaje aktywne. HA: `media_player.play` bez materiału
+  wybudza i zostawia urządzenie aktywne albo zwraca `no_media` (UX-HA-014); `play_media`/
+  `ha_play` z nowym materiałem kończy się powrotem do standby po materiale (UX-HA-012).
   *Test:* w standby: obrót, KEY, GET `/api/v2/system`, login, zmiana jasności z WWW — panel
   wygaszony, cisza; PLAY stacji z WWW — PLAYER, gra stacja i gra dalej.
 - **UX-PWR-005** Zimny start, restart i powrót zasilania (UXD-039): PLAYER, źródło Radio, brak
@@ -345,12 +365,12 @@ Szablon ma trzy strefy: nagłówek, środek i dół (geometria: [DISPLAY_LAYOUTS
 - **UX-LVL-004** Limit obowiązuje każde źródło poleceń: lokalne, WWW, API i WebSocket.
   Obniżenie limitu natychmiast obniża rzeczywistą głośność.
   *Test:* limit z 75 % na 50 % podczas odtwarzania: wyjście spada od razu.
-- **UX-LVL-005** LINE: lokalna regulacja wyłączona, a stały poziom wyjścia jest równy
-  wspólnej nastawie z UX-LVL-007. Enkoder automatycznie pracuje w trybie Nawigacja.
-  Lokalna głośność jest pamiętana do powrotu.
+- **UX-LVL-005** LINE: lokalna regulacja i MUTE są wyłączone (UX-LVL-009), a stały poziom
+  wyjścia jest równy wspólnej nastawie z UX-LVL-007. Enkoder automatycznie pracuje w trybie
+  Nawigacja. Lokalna głośność jest pamiętana do powrotu.
   *Test:* LINE, potem obrót: lista, bez zmiany poziomu; powrót do wyjścia lokalnego
   przywraca poprzednią głośność.
-- **UX-LVL-006** Przełączenie lokalne ↔ LINE odbywa się z kontrolowanym wyciszeniem, bez
+- **UX-LVL-006** Przełączenie lokalne ↔ LINE odbywa się z kontrolowanym przejściowym wyciszeniem, bez
   trzasku i nigdy ponad bezpieczny limit.
   *Test:* pomiar wyjścia podczas przełączania: brak skoku powyżej docelowego poziomu.
 - **UX-LVL-007** „Maksymalna głośność” i „Poziom LINE” to jedna wspólna nastawa
@@ -359,11 +379,25 @@ Szablon ma trzy strefy: nagłówek, środek i dół (geometria: [DISPLAY_LAYOUTS
   LINE”. Nie ma dwóch niezależnych wartości.
   *Test:* ustaw „Maksymalna głośność” 60 %, przełącz na LINE: „Poziom LINE” pokazuje 60 %
   i wyjście ma ten poziom; zmiana w LINE zmienia też sufit po powrocie.
-- **UX-LVL-008** MUTE jest tymczasowe (UXD-041): start, wybudzenie i restart zawsze bez MUTE.
-  MUTE nigdy nie nadpisuje zapamiętanej głośności. W LINE nie ma lokalnego MUTE; reakcja
-  POWER‑KLIK w LINE oraz MUTE z WWW/API/HA w LINE: O-22.
+- **UX-LVL-008** MUTE istnieje tylko przy wyjściu lokalnym i jest tymczasowe (UXD-041): start,
+  wybudzenie i restart zawsze bez MUTE. MUTE nigdy nie nadpisuje zapamiętanej głośności.
   *Test:* MUTE, standby, wybudzenie: bez MUTE, głośność jak przed MUTE; MUTE, restart: bez
   MUTE.
+- **UX-LVL-009** W LINE MUTE jest całkowicie wyłączony (UXD-056): jest tylko stały poziom
+  wyjścia, bez lokalnej regulacji głośności i bez MUTE.
+  - Lokalnie: POWER‑KLIK na PLAYER bez akcji, POWER‑DŁUGO = SOFT_STANDBY, POWER‑KLIK
+    w standby wybudza bez wyciszenia; przy `display=NONE` działa tylko standby i wybudzenie
+    przez POWER (UX-INP-007).
+  - WWW, API, WebSocket i HA: polecenia głośności i MUTE zwracają jawny błąd
+    `unsupported_in_output_mode` i niczego nie zmieniają; kontrolki są wyłączone albo ukryte;
+    VoxOneHA pokazuje odmowę bez udawanego stanu.
+  - Wejście w LINE zawsze kończy MUTE: kontrolowane przejściowe wyciszenie (UX-LVL-006),
+    potem stały poziom, bez pozostawania w wyciszeniu. Powrót do wyjścia lokalnego przywraca
+    zapamiętaną głośność lokalną bez MUTE.
+
+  *Test:* lokalnie MUTE, przełączenie na LINE: stały poziom LINE słyszalny, brak MUTE; w LINE
+  `mute` i `volume` z API: `unsupported_in_output_mode`, poziom bez zmian; powrót do wyjścia
+  lokalnego: poprzednia głośność, bez MUTE; LINE, POWER‑KLIK: brak zmiany.
 
 ## 12. Czas powrotu
 
@@ -422,8 +456,8 @@ Szablon ma trzy strefy: nagłówek, środek i dół (geometria: [DISPLAY_LAYOUTS
   *Test:* przytrzymanie KEY 2 s na PLAYER: jedno zdarzenie DŁUGO po 500 ms, brak KLIK po
   zwolnieniu.
 - **UX-INP-007** `display=NONE` (UXD-040): gesty enkodera i KEY (także Buttons3) są wyłączone.
-  Działa tylko fizyczny POWER: KLIK = MUTE/UNMUTE albo wybudzenie ze standby, DŁUGO =
-  SOFT_STANDBY. POWER‑DWUKLIK i MENU są niedostępne, więc POWER‑KLIK działa bez okna dwukliku.
+  Działa tylko fizyczny POWER: KLIK = MUTE/UNMUTE (tylko przy wyjściu lokalnym; w LINE bez
+  akcji, UX-LVL-009) albo wybudzenie ze standby, DŁUGO = SOFT_STANDBY. POWER‑DWUKLIK i MENU są niedostępne, więc POWER‑KLIK działa bez okna dwukliku.
   Sterowanie przez WWW, HA i API.
   *Test:* `display=NONE`: obrót i KEY bez efektu; POWER‑KLIK wycisza natychmiast; POWER‑DŁUGO
   daje standby; POWER‑DWUKLIK nie otwiera MENU.
@@ -432,18 +466,18 @@ Szablon ma trzy strefy: nagłówek, środek i dół (geometria: [DISPLAY_LAYOUTS
 
 ### 15.1. Do decyzji OWNERA
 
-| ID | Kwestia |
-|---|---|
-| O-22 | LINE bez lokalnego MUTE (UXD-041): co robi POWER‑KLIK na PLAYER w LINE (ignorowany czy komunikat `LINE — stały poziom`), także przy `display=NONE` (UXD-040 przewiduje tam POWER‑KLIK = MUTE); czy MUTE z WWW, API i HA działa w LINE. |
-| O-23 | DWUKLIK w trakcie edycji szkicu MENU: odrzuca szkic i przechodzi poziom wyżej (jak DŁUGO) czy jest ignorowany (UXD-044 wymienia tylko DŁUGO, POWER i czas powrotu). |
-| O-24 | Materiał HA bez pauzy (TTS): czy lokalny KLIK sam wykonuje STOP, czy tylko pokazuje odmowę (UXD-038: „odmowa bez udawania pauzy, STOP zamiast tego”). |
-| O-25 | HA `media_player.play` bez materiału w SOFT_STANDBY: wybudza i uruchamia zapamiętane źródło (UXD-037, „PLAY”) czy jest odrzucane (UXD-042: HA nie uruchamia samo radia). |
+Brak otwartych kwestii produktowych (stan po VOX-UX-04, 2026-12-25). Nowa kwestia trafia tu
+z kolejnym numerem O-26.
 
 ### 15.2. Wartości techniczne do ustalenia
 
-Bez decyzji OWNERA, ale bez wartości:
+Decyzje implementacyjne, które nie blokują tej normy (ustala je architekt i wykonawca, z
+pomiarem tam, gdzie zaznaczono):
 - czas i krzywa fade przy przejęciu przez HA i przy powrocie (UX-HA-002);
-- czas wyświetlania komunikatów krótkich (`Brak listy`, `LINE — stały poziom`, błąd HA);
+- czas wyświetlania komunikatów krótkich (`Brak listy`, `LINE — stały poziom`, błąd HA,
+  odmowa pauzy HA);
+- ostateczne nazwy i kształt kodów błędów API (`unsupported_for_source`,
+  `unsupported_in_output_mode`, `no_media`) w schemacie API v2;
 - debounce EC11 i przycisków Buttons3/KEY — z pomiaru na sprzęcie (UX-INP-004);
 - schemat poleceń transportu VoxOne → HA i potwierdzeń (UX-HA-013), sposób rozpoznania
   materiału bez pauzy (TTS) oraz pozostałe schematy protokołu WebSocket/REST dla HA;
@@ -468,7 +502,7 @@ Bez decyzji OWNERA, ale bez wartości:
 | O-06 | UXD-039, UX-PWR-005 (zimny start). |
 | O-08 | UXD-044, UX-MNU-006 (szkic, zapis przy KLIK). |
 | O-13 | UXD-040, UX-INP-007 (`display=NONE`). |
-| O-14 | UXD-041, UX-LVL-008 (MUTE tymczasowe, brak lokalnego MUTE w LINE). |
+| O-14 | UXD-041, UX-LVL-008 (MUTE tymczasowe przy wyjściu lokalnym). |
 | O-15 | UXD-045, UX-MNU-005 (INFORMACJE). |
 | O-16 | UXD-046, UX-SCR-001 (wariant `GŁOŚNOŚĆ • LINE` wycofany). |
 | O-17 | UXD-042, UX-HA-012 (HA w SOFT_STANDBY). |
@@ -476,6 +510,10 @@ Bez decyzji OWNERA, ale bez wartości:
 | O-19 | UXD-048, UX-LST-007 (`..` tylko w podfolderach). |
 | O-20 | UXD-049, UX-HA-011 (walidacja przed przejęciem). |
 | O-21 | UXD-050, UX-HA-007 (co anuluje powrót). |
+| O-22 | UXD-056, UX-LVL-009, UX-PLY-006, UX-INP-007 (w LINE MUTE całkowicie wyłączony). |
+| O-23 | UXD-057, UX-MNU-003 (DWUKLIK w edycji odrzuca szkic i zostaje na pozycji). |
+| O-24 | UXD-058, UX-HA-013, UX-PLY-009 (KLIK przy TTS: tylko próba PAUSE i komunikat odmowy). |
+| O-25 | UXD-059, UX-HA-014 (`media_player.play` bez materiału = zdalne PLAY, `no_media`). |
 
 ## 16. Rozbieżności z obecnym kodem GEN2
 
@@ -483,7 +521,7 @@ Stan na `gen2` 87cbb59 (SHA sprzed sanitizacji historii, zob. `docs/HISTORY.md`)
 implementacją UX (do wdrożenia w G2-UX):
 - `POST /api/v2/playback` `next`/`previous` zawijają listę i uruchamiają odtwarzanie
   (`docs/GEN2_API.md`, „Radio”), wbrew UX-LST-006; brak `unsupported_for_source`;
-- głośność API nie ma limitu, trybu LINE ani wspólnej nastawy (UX-LVL-001…007); po starcie
+- głośność API nie ma limitu, trybu LINE ani wspólnej nastawy (UX-LVL-001…009); po starcie
   25 % jest zgodne z UX-LVL-002;
 - odtwarzanie przyjmuje tylko zapisane stacje: brak odsłuchu wyniku katalogu (UXD-035)
   i odtwarzania adresu od HA (UX-HA-002);

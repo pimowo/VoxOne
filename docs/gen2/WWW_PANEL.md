@@ -1,6 +1,7 @@
 # GEN2 — panel WWW
 
-Panel WWW Stable 1.0. Decyzje: UXD-027, UXD-028, UXD-035, UXD-036 oraz UXD-051…055 w
+Panel WWW w zakresie Stable (UXD-061). Decyzje: UXD-027, UXD-028, UXD-035, UXD-036, UXD-051…056
+oraz UXD-058…060 w
 [UX_DECISIONS.md](UX_DECISIONS.md). Norma zachowania: [UX_CONTRACT.md](UX_CONTRACT.md).
 Fakty GEN1 (lista stacji, katalog, HA): [SUPPLEMENT_AUDIT.md](SUPPLEMENT_AUDIT.md).
 API: [`../GEN2_API.md`](../GEN2_API.md).
@@ -30,7 +31,8 @@ Wymagania WWW-xxx są normatywne. Kwestie otwarte są w §7.
 ## 2. Stały nagłówek
 
 - **WWW-010** Na każdej sekcji widoczne są: stan połączenia z urządzeniem, aktywne źródło
-  i co gra, stan odtwarzania, głośność i MUTE oraz przycisk wylogowania.
+  i co gra, stan odtwarzania, głośność i MUTE (w LINE zamiast nich stały poziom `LINE`)
+  oraz przycisk wylogowania.
 
 ## 3. Sekcje
 
@@ -40,12 +42,17 @@ Wymagania WWW-xxx są normatywne. Kwestie otwarte są w §7.
   stan połączenia, buforowania lub błędu.
 - **WWW-021** Sterowanie: PREV, PLAY/PAUSE, NEXT, STOP, głośność, MUTE. PLAY/PAUSE ma znaczenie
   zależne od źródła (UX-PLY-009): dla radia LIVE to STOP i nowe połączenie, dla SD i DLNA
-  pauza z pozycją, dla HA polecenie transportu z odmową dla materiału bez pauzy.
+  pauza z pozycją, dla HA polecenie transportu; dla materiału HA bez pauzy panel pokazuje
+  odmowę i stan bez zmian, a do zatrzymania służy jawny STOP (UXD-058).
 - **WWW-022** NEXT i PREV tylko przesuwają wybór o jedną pozycję, bez startu i bez zawijania.
   Panel czeka na zatwierdzenie wyboru przez użytkownika (UX-LST-006). Dla BT i HA panel
   pokazuje odpowiedź `unsupported_for_source` jako niedostępność, bez udawania powodzenia.
 - **WWW-023** Głośność: skala 0–100 % względna wobec „Maksymalnej głośności” (UX-LVL-001,
-  UX-LVL-004). W LINE regulacja jest nieaktywna.
+  UX-LVL-004). W LINE kontrolki głośności i MUTE są wyłączone albo ukryte, a odpowiedź
+  `unsupported_in_output_mode` panel pokazuje jako niedostępność, bez udawanego stanu
+  (UX-LVL-009).
+  *Test:* LINE: brak aktywnych kontrolek głośności i MUTE; ręczne wywołanie API: błąd
+  `unsupported_in_output_mode`, poziom bez zmian.
 
 ### 3.2. Stacje
 
@@ -53,7 +60,16 @@ Wymagania WWW-xxx są normatywne. Kwestie otwarte są w §7.
   tylko przy stacji faktycznie odtwarzanej.
 - **WWW-031** „Wyszukaj stacje”: wyniki z możliwością odsłuchania lub odtworzenia i dodania
   do „Moich stacji” (UXD-035). Szczegóły w §4.
-- **WWW-032** Import i eksport listy: opcjonalnie, jeśli prosty w realizacji.
+- **WWW-032** Import i eksport listy: opcjonalnie, jeśli prosty w realizacji. Import listy GEN1
+  pomija pole `ovol` (UXD-060).
+- **WWW-033** Zamiana „Artysta - Tytuł”: opcjonalna flaga stacji w „Moich stacjach”, domyślnie
+  wyłączona (UXD-060). Działa jak w GEN1 ([SUPPLEMENT_AUDIT.md](SUPPLEMENT_AUDIT.md) §4.2):
+  metadane radia dzieli pierwsze wystąpienie ` - `; z flagą lewa część jest tytułem, a prawa
+  artystą; bez separatora tekst się nie zmienia. Wpływa tylko na wyświetlane metadane (PLAYER,
+  WWW, API), nie na dźwięk.
+  *Test:* `StreamTitle` „Tytuł - Artysta” z flagą: artysta „Artysta”, tytuł „Tytuł”; bez
+  separatora: tekst bez zmian.
+- **WWW-034** Brak korekty głośności stacji (`ovol`): panel nie ma takiej kontrolki (UXD-060).
 
 ### 3.3. Biblioteka
 
@@ -64,7 +80,7 @@ Wymagania WWW-xxx są normatywne. Kwestie otwarte są w §7.
 
 - **WWW-050** Głośność, MUTE, jedna nastawa „Maksymalna głośność” / „Poziom LINE” (etykieta
   zależna od trybu, UX-LVL-007), tryb wyjścia (lokalne/LINE), głośność po starcie, tryb
-  enkodera. Bez DSP i EQ.
+  enkodera. W LINE głośność i MUTE są nieaktywne (WWW-023). Bez DSP i EQ.
 
 ### 3.5. Wyświetlacz
 
@@ -157,14 +173,13 @@ certyfikatu (`setInsecure()`). Przycisk „Dodaj”, bez odsłuchu. Brak dowodu 
 
 ## 7. Kwestie otwarte
 
-| ID | Kwestia |
-|---|---|
-| W-04 | Korekta głośności stacji (`ovol`) i zamiana „Artysta - Tytuł” z GEN1. Fakty i propozycja (odrzucić `ovol` w Stable; zamianę zachować jako opcję stacji): [SUPPLEMENT_AUDIT.md](SUPPLEMENT_AUDIT.md) §4. Czeka na decyzję OWNERA. |
+Brak otwartych kwestii produktowych (stan po VOX-UX-04). Wartości techniczne, w tym
+implementacja TLS wyszukiwarki: [UX_CONTRACT.md](UX_CONTRACT.md) §15.2.
 
 Rozstrzygnięte 2026-12-25: W-01 (treść decyzji WWW, UXD-028); W-02 (UXD-051, WWW-081…083);
-W-03 (UXD-053, WWW-102, WWW-106; implementacja TLS jako wartości techniczne); W-04 w części
-import/eksport (opcjonalnie, WWW-032); W-05 (UXD-054, WWW-122); W-06 (UXD-055, WWW-006);
-W-07 (UXD-052, WWW-105).
+W-03 (UXD-053, WWW-102, WWW-106); W-04 (import/eksport opcjonalnie, WWW-032; `ovol`
+odrzucony, zamiana „Artysta - Tytuł” jako opcja, UXD-060, WWW-033, WWW-034); W-05 (UXD-054,
+WWW-122); W-06 (UXD-055, WWW-006); W-07 (UXD-052, WWW-105).
 
 ## 8. Stan obecny GEN2
 

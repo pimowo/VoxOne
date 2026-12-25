@@ -69,7 +69,7 @@ Zapis jest atomowy:
 Pozostałość `.tmp` jest usuwana przy starcie. Pierwszy zapis po odrzuceniu pliku zachowuje go
 jako `hardware.cfg.rejected`.
 
-Wartości zapisane, ale niedozwolone (nieznane — w tym pozycje usunięte z katalogu Stable 1.0 —
+Wartości zapisane, ale niedozwolone (nieznane — w tym pozycje usunięte z katalogu zakresu Stable —
 planowane, niedostępne) nie są używane.
 Działa wtedy wartość domyślna, a wpis trafia do `issues`. Zmiana wyboru przez usługę
 wewnętrzną (`SettingsStore::select/setOption`) dotyczy następnego startu, a
@@ -99,9 +99,9 @@ Domyślna wartość slotu to pierwsza z listy:
 2. dostępna pozycja „brak” danej kategorii;
 3. pusto.
 
-Katalog obejmuje wyłącznie zakres Stable 1.0 (17 pozycji). Pozycje odłożone po Stable
+Katalog obejmuje wyłącznie zakres Stable (17 pozycji). Pozycje odłożone po Stable
 (DSPmini, MAX98357A stereo, GC9A01A, ST7920, W5500, IR, INA, RGB, XSMT/AMP_ENABLE, Hard Power)
-nie są w katalogu, WWW ani menu — opisuje je [ROADMAP.md](ROADMAP.md#gen2--po-stable-10).
+nie są w katalogu, WWW ani menu — opisuje je [ROADMAP.md](ROADMAP.md#gen2--po-zakresie-stable).
 `planned` nigdy nie jest możliwością (np. `max98357a_mono`).
 
 Kody odmowy zmiany: `unknown_id`, `wrong_category`, `planned`, `unavailable`,

@@ -5,7 +5,7 @@ Wersja: [VERSION](VERSION) (zasady: [docs/gen2/VERSIONING.md](docs/gen2/VERSIONI
 
 Nowe, czyste firmware VoxOne dla ESP32-S3. Stan **M3b-1**: szkielet platformy, start, panel
 ST7796S z wzorem testowym orientacji, partycja danych LittleFS, wersjonowana konfiguracja
-sprzętu (format v2), katalog możliwości w zakresie Stable 1.0, API v2 i strona „Sprzęt” (tylko
+sprzętu (format v2), katalog możliwości w zakresie Stable, API v2 i strona „Sprzęt” (tylko
 odczyt) oraz usługa radia internetowego (ESP32-audioI2S 4.0.1 + P0–P10, PCM5102A domyślnie)
 z klasami błędów, backoffem, czekaniem na sieć i watchdogiem postępu, sterowana na stanowisku
 z konsoli USB — opis w [docs/GEN2_API.md](docs/GEN2_API.md). Brak wejść, menu, BT, DLNA i

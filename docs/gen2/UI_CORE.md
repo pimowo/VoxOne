@@ -53,8 +53,9 @@ snapshot usług (audio, źródło, stacje, sieć) ───┘        │
   wybór, by był wspólny dla API i lokalnego ekranu (usługa CORE albo UI Core) oraz jak
   zachowuje się przy otwartej liście: **DO USTALENIA** z architektem.
 - Szkic MENU (UX-MNU-006): kopia nastawy w trakcie edycji, trzymana tylko w UI Core. KLIK
-  zapisuje wartość przez usługę ustawień (od tej chwili widzą ją WWW i API). DŁUGO, POWER‑KLIK
-  i czas powrotu odrzucają szkic; jeśli edycja zmieniała sprzęt na żywo (podgląd, np. jasność
+  zapisuje wartość przez usługę ustawień (od tej chwili widzą ją WWW i API) i zostaje na
+  pozycji. DŁUGO i DWUKLIK odrzucają szkic i zostają na pozycji (UXD-057), a POWER‑KLIK
+  i czas powrotu odrzucają szkic i zamykają MENU; jeśli edycja zmieniała sprzęt na żywo (podgląd, np. jasność
   przez backend), UI Core przywraca wartość zapisaną. Snapshot publikowany do API i WS
   zawiera tylko wartości zapisane.
 - Lista PLIKI dokłada wirtualny wpis `..` jako pierwszą pozycję katalogu niebędącego
@@ -70,7 +71,14 @@ snapshot usług (audio, źródło, stacje, sieć) ───┘        │
   Usługa źródeł waliduje i autoryzuje polecenie HA przed przejęciem (UX-HA-011), zapamiętuje
   także stan SOFT_STANDBY, jeśli przejęcie wybudziło urządzenie, i po końcu wraca do standby
   (UX-HA-012). PLAY/PAUSE przy źródle HA usługa przekazuje do HA jako transport i publikuje
-  stan dopiero po potwierdzeniu (UX-HA-013; schemat: UX_CONTRACT §15.2).
+  stan dopiero po potwierdzeniu (UX-HA-013; schemat: UX_CONTRACT §15.2). Przy materiale bez
+  pauzy UI Core pokazuje komunikat odmowy, bez zmiany gestu na STOP (UXD-058). HA
+  `media_player.play` bez materiału usługa traktuje jak zwykłe zdalne PLAY, bez stanu
+  powrotu, albo zwraca `no_media` (UX-HA-014).
+- LINE (UX-LVL-009): usługa audio odrzuca polecenia głośności i MUTE kodem
+  `unsupported_in_output_mode`, a przy wejściu w LINE kasuje MUTE. UI Core w LINE nie wysyła
+  MUTE: POWER‑KLIK na PLAYER nie ma akcji, a przy `display=NONE` działa tylko standby
+  i wybudzenie.
 - Ustawienia wspólne z WWW (UXD-036): UI Core nie trzyma własnej kopii trwałej. Czyta je
   z jednej usługi ustawień i zapisuje przez nią, a zmiana z WWW dociera do UI przez
   snapshot. Konflikt ze szkicem MENU przy zmianie tej samej nastawy z WWW: **DO USTALENIA**.
@@ -82,6 +90,9 @@ snapshot usług (audio, źródło, stacje, sieć) ───┘        │
 - **Szablon trzystrefowy:** `header` (tekst, statyczny), `center` (tekst aktywnej pozycji,
   może się przewijać), `footer` (`x/y`, znacznik `GRA`, `IP: …`), wskaźniki (ikony).
   Zawartość według UX-SCR-001…004.
+- **Metadane radia:** artysta i tytuł z `StreamTitle` dzielone na pierwszym ` - `, z opcjonalną
+  zamianą stron według flagi stacji (UXD-060; WWW-033). Podział liczy usługa radia, a UI Core,
+  WWW i API dostają już gotowe pola.
 - **PLAYER:** źródło, nazwa stacji albo pozycji, artysta i tytuł, stan transportu, głośność,
   MUTE, LINE, parametry audio, poziomy VU L/P, stan sieci, ikona BT. Brak danych to puste
   pole, nigdy dane poprzedniej pozycji.
