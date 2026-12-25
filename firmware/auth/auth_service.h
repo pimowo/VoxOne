@@ -87,6 +87,9 @@ class AuthService {
   // Request authorization. stateChanging requests also need the session CSRF token.
   AuthStatus authorize(const std::string& sessionId, const std::string& csrf, bool stateChanging, uint32_t nowMs);
   SessionView view(const std::string& sessionId, uint32_t nowMs);
+  // M4b: serial (> 0) of a still valid session, 0 otherwise. Never refreshes the idle timer: an
+  // open WebSocket only observes, it does not keep a session alive.
+  uint32_t sessionSerial(const std::string& sessionId, uint32_t nowMs);
 
   // The caller authorizes first (session + CSRF).
   AuthStatus logout(const std::string& sessionId, uint32_t nowMs);

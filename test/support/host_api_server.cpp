@@ -14,6 +14,11 @@
 // M4a: user settings in <data_dir>/voxone/user.cfg, level_control on the Controller level
 // register; --source simulates the active source (selection: unsupported_for_source); the
 // backend's applied level and its connect count are written to stderr on change ("SIM ...").
+// M4b: the WebSocket state channel (/api/v2/ws, net/ws_server + api/ws_feed) on the same port;
+//   [--ws-max N] [--ws-ping-ms N] [--ws-idle-ms N] [--ws-stall-ms N] [--ws-out-max N]
+//   [--ws-low-water N] [--ws-close-ms N] [--ws-meter-ms N] [--ws-system-ms N] [--ws-static-ms N]
+// The simulated VU follows the PCM frames while "playing" (meter section changes). WS events go
+// to stderr ("WS event=..."), the counters at exit ("WS stats ...").
 #include <chrono>
 #include <csignal>
 #include <cstdio>
@@ -38,7 +43,9 @@
 #include "auth/auth_service.h"
 #include "board/board.h"
 #include "config/settings_store.h"
+#include "api/ws_feed.h"
 #include "net/http_server.h"
+#include "net/ws_server.h"
 #include "support/pbkdf2_ref.h"
 #include "support/posix_fs.h"
 
@@ -47,6 +54,12 @@
 #endif
 
 namespace {
+
+uint32_t nowUs() {
+  using namespace std::chrono;
+  static const steady_clock::time_point t0 = steady_clock::now();
+  return static_cast<uint32_t>(duration_cast<microseconds>(steady_clock::now() - t0).count());
+}
 
 uint32_t nowMs() {
   using namespace std::chrono;
@@ -105,6 +118,11 @@ struct SimBackend final : voxone::audio::AudioBackend {
       st.channels = 2;
       st.bitsPerSample = 16;
       std::snprintf(st.codec, sizeof(st.codec), "%s", "MP3");
+      st.vuLeft = static_cast<uint8_t>(40 + (st.pcmFrames / 1152) % 150);
+      st.vuRight = static_cast<uint8_t>(30 + (st.pcmFrames / 1152) % 140);
+    } else {
+      st.vuLeft = 0;
+      st.vuRight = 0;
     }
     out = st;
   }
@@ -178,6 +196,15 @@ int main(int argc, char** argv) {
     }
   });
 
+  voxone::net::WsLimits wsLimits;
+  wsLimits.maxClients = argValue(argc, argv, "--ws-max", static_cast<uint32_t>(wsLimits.maxClients));
+  wsLimits.pingMs = argValue(argc, argv, "--ws-ping-ms", wsLimits.pingMs);
+  wsLimits.idleMs = argValue(argc, argv, "--ws-idle-ms", wsLimits.idleMs);
+  wsLimits.stallMs = argValue(argc, argv, "--ws-stall-ms", wsLimits.stallMs);
+  wsLimits.outMax = argValue(argc, argv, "--ws-out-max", static_cast<uint32_t>(wsLimits.outMax));
+  wsLimits.outLowWater = argValue(argc, argv, "--ws-low-water", static_cast<uint32_t>(wsLimits.outLowWater));
+  wsLimits.closeMs = argValue(argc, argv, "--ws-close-ms", wsLimits.closeMs);
+  voxone::net::WsServer ws(wsLimits, nowMs);
   const voxone::api::ServiceStates services{"absent", "ready", "absent", "absent"};
   const voxone::api::Sources src{ctx,
                                  settings,
@@ -201,7 +228,14 @@ int main(int argc, char** argv) {
                                  &stations,
                                  &player,
                                  &levels,
-                                 [source] { return source; }};
+                                 [source] { return source; },
+                                 &ws};
+  voxone::api::FeedConfig feedCfg;
+  feedCfg.meterMs = argValue(argc, argv, "--ws-meter-ms", feedCfg.meterMs);
+  feedCfg.systemMs = argValue(argc, argv, "--ws-system-ms", feedCfg.systemMs);
+  feedCfg.staticCheckMs = argValue(argc, argv, "--ws-static-ms", feedCfg.staticCheckMs);
+  voxone::api::StateFeed feed(src, ws, feedCfg, nullptr, nowUs);  // one thread: no lock needed
+  ws.attach(&feed);
 
   voxone::api::Router router(src);
   voxone::net::ServerLimits limits;
@@ -214,6 +248,7 @@ int main(int argc, char** argv) {
   limits.maxSockets = argValue(argc, argv, "--max-sockets", static_cast<uint32_t>(limits.maxSockets));
   limits.maxRequestsPerConnection = argValue(argc, argv, "--max-requests", limits.maxRequestsPerConnection);
   voxone::net::HttpServer server(router, nowMs, limits);
+  server.attachWebSocket(&ws);
   if (!server.begin(0, true)) {
     std::perror("listen");
     return 1;
@@ -243,5 +278,14 @@ int main(int argc, char** argv) {
                "evicted=%u idle_closed=%u peer_closed=%u conns_max=%u\n",
                st.accepted, st.served, st.rejected, st.timeouts, st.malformed, st.reused, st.queued, st.busy,
                st.evicted, st.idleClosed, st.peerClosed, st.openMax);
+  const voxone::net::WsStats& w = ws.stats();
+  const voxone::api::FeedStats& f = feed.stats();
+  std::fprintf(stderr,
+               "WS stats opened=%u closed=%u refused_full=%u in=%u out=%u bytes_out=%u pings=%u proto_err=%u "
+               "slow=%u idle=%u open_max=%u backlog_max=%u snapshots=%u updates=%u pongs=%u session_closed=%u "
+               "policy_closed=%u refreshes=%u refresh_us_max=%u upgrades=%u\n",
+               w.opened, w.closed, w.refusedFull, w.messagesIn, w.messagesOut, w.bytesOut, w.pings, w.protocolErrors,
+               w.slowClosed, w.idleClosed, w.openMax, w.backlogMax, f.snapshots, f.updates, f.pongs, f.sessionClosed,
+               f.policyClosed, f.refreshes, f.refreshUsMax, st.upgrades);
   return 0;
 }

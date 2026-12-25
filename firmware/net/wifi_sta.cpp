@@ -113,4 +113,11 @@ std::string wifiIp() {
   return buf;
 }
 
+int wifiRssi() {
+  if (wifiState() != WifiState::Connected) return 0;
+  wifi_ap_record_t ap{};
+  if (esp_wifi_sta_get_ap_info(&ap) != ESP_OK) return 0;
+  return ap.rssi;
+}
+
 }  // namespace voxone::net

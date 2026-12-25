@@ -4,6 +4,8 @@
 
 #include "api/json_reader.h"
 #include "api/json_writer.h"
+#include "net/ws_frame.h"
+#include "net/ws_server.h"
 
 namespace voxone::api {
 
@@ -68,10 +70,13 @@ Response fail(int status, const char* code, const char* message, const char* rea
   return json(status, w.str());
 }
 
+}  // namespace
+
 // Output level (M4a). volume = user scale 0..100, output = level requested by the mapping
-// (the snapshot's top-level "volume" is the level the audio service applied).
-void levelObject(JsonWriter& w, const audio::LevelView& l, bool transition) {
-  w.key("level").beginObject()
+// (the snapshot's top-level "volume" is the level the audio service applied; the WebSocket
+// level section carries it as "applied").
+void writeLevel(JsonWriter& w, const audio::LevelView& l, bool transition, const uint8_t* applied) {
+  w.beginObject()
       .field("outputMode", config::outputModeId(l.settings.outputMode))
       .field("volume", static_cast<uint32_t>(l.volume))
       .field("muted", l.muted)
@@ -81,13 +86,14 @@ void levelObject(JsonWriter& w, const audio::LevelView& l, bool transition) {
       .field("muteAvailable", l.muteAvailable)
       .field("encoderMode", config::encoderModeId(l.settings.encoderMode))
       .field("encoderModeEffective", config::encoderModeId(l.encoderEffective))
-      .field("transition", transition)
-      .endObject();
+      .field("transition", transition);
+  if (applied != nullptr) w.field("applied", static_cast<uint32_t>(*applied));
+  w.endObject();
 }
 
 // Station selection (M4a): ids and names only, never URLs.
-void selectionObject(JsonWriter& w, const radio::SelectionView& v, const char* name) {
-  w.key("selection").beginObject().field("open", v.open).field("source", core::sourceId(v.source));
+void writeSelection(JsonWriter& w, const radio::SelectionView& v, const char* name) {
+  w.beginObject().field("open", v.open).field("source", core::sourceId(v.source));
   w.key("stationId");
   if (v.open) {
     w.value(v.stationId);
@@ -103,6 +109,18 @@ void selectionObject(JsonWriter& w, const radio::SelectionView& v, const char* n
   }
   w.field("count", v.count).field("timeoutS", v.timeoutMs / 1000).field("leftMs", v.leftMs);
   w.field("opened", v.opened).field("lastClose", core::closeReasonId(v.lastClose)).endObject();
+}
+
+namespace {
+
+void levelObject(JsonWriter& w, const audio::LevelView& l, bool transition) {
+  w.key("level");
+  writeLevel(w, l, transition, nullptr);
+}
+
+void selectionObject(JsonWriter& w, const radio::SelectionView& v, const char* name) {
+  w.key("selection");
+  writeSelection(w, v, name);
 }
 
 }  // namespace
@@ -215,7 +233,13 @@ std::string systemJson(const Sources& src) {
   w.key("heap").beginObject().field("free", i.heapFree).field("min", i.heapMin).endObject();
   w.key("storage").beginObject().field("state", i.storageState).field("totalBytes", i.storageTotal);
   w.field("usedBytes", i.storageUsed).endObject();
-  w.key("network").beginObject().field("state", i.networkState).field("ip", i.ip).endObject();
+  w.key("network").beginObject().field("state", i.networkState).field("ip", i.ip).key("rssi");
+  if (i.rssi != 0) {
+    w.value(static_cast<int64_t>(i.rssi));
+  } else {
+    w.null();
+  }
+  w.endObject();
   w.endObject();
   return w.str();
 }
@@ -425,6 +449,7 @@ constexpr Route kRoutes[] = {
     {"/api/v2/stations/", "PATCH, DELETE", Access::Admin, Body::Json, kStationBodyMax, true},
     {"/api/v2/playback", "POST", Access::Admin, Body::Json, kPlaybackBodyMax},
     {"/api/v2/settings", "GET, PATCH", Access::Admin, Body::Json, kSettingsBodyMax, false, true},
+    {"/api/v2/ws", "GET", Access::Admin, Body::None, 0},  // M4b: WebSocket handshake (GET + Upgrade)
 };
 constexpr Route kAssetRoute = {"", "GET", Access::Public, Body::None, 0};
 
@@ -452,6 +477,7 @@ uint32_t parseStationId(const std::string& s) {
 }
 
 constexpr const char* kStationPrefix = "/api/v2/stations/";
+constexpr const char* kWsRoute = "/api/v2/ws";
 
 bool radioRoute(const std::string& path) {
   return path == "/api/v2/stations" || path == "/api/v2/playback" || path.rfind(kStationPrefix, 0) == 0;
@@ -465,6 +491,7 @@ const Route* findRoute(const Sources& src, const std::string& path) {
       if (path == "/api/v2/audio" && !src.audio) return nullptr;
       if (radioRoute(path) && src.stations == nullptr) return nullptr;
       if (path == "/api/v2/settings" && src.levels == nullptr) return nullptr;
+      if (path == kWsRoute && src.ws == nullptr) return nullptr;
       return &r;
     }
   }
@@ -526,6 +553,56 @@ std::string header(const net::HttpRequest& q, const char* name) {
 }
 
 uint32_t now(const Sources& src) { return src.nowMs ? src.nowMs() : 0; }
+
+// Comma-separated header list contains token (case-insensitive, RFC 7230 lists).
+bool hasToken(const net::HttpRequest& q, const char* name, const char* token) {
+  const std::string want = lowerCopy(token);
+  for (const auto& h : q.headers) {
+    if (h.first != name) continue;
+    const std::string v = lowerCopy(h.second);
+    size_t start = 0;
+    while (start <= v.size()) {
+      size_t end = v.find(',', start);
+      if (end == std::string::npos) end = v.size();
+      size_t b = start;
+      size_t e = end;
+      while (b < e && (v[b] == ' ' || v[b] == '\t')) ++b;
+      while (e > b && (v[e - 1] == ' ' || v[e - 1] == '\t')) --e;
+      if (v.compare(b, e - b, want) == 0) return true;
+      start = end + 1;
+    }
+  }
+  return false;
+}
+
+// M4b: the WebSocket handshake after Origin and session were accepted (RFC 6455 section 4.2.1).
+bool wsHandshakeOk(const Sources& src, const net::HttpRequest& q, Response& err) {
+  if (q.http10) {
+    err = fail(400, "ws_handshake", "WebSocket wymaga HTTP/1.1", "http_version");
+    return false;
+  }
+  if (!hasToken(q, "upgrade", "websocket") || !hasToken(q, "connection", "upgrade")) {
+    err = fail(426, "upgrade_required", "Ten zasób jest kanałem WebSocket (Upgrade: websocket)");
+    err.headers.emplace_back("Upgrade", "websocket");
+    err.headers.emplace_back("Sec-WebSocket-Version", "13");
+    return false;
+  }
+  if (header(q, "sec-websocket-version") != "13") {
+    err = fail(426, "ws_version", "Obsługiwana wersja WebSocket: 13", "version");
+    err.headers.emplace_back("Sec-WebSocket-Version", "13");
+    return false;
+  }
+  if (!net::ws::validClientKey(header(q, "sec-websocket-key"))) {
+    err = fail(400, "ws_handshake", "Nieprawidłowy Sec-WebSocket-Key", "key");
+    return false;
+  }
+  if (src.ws->full()) {
+    err = fail(503, "ws_limit", "Osiągnięto limit połączeń WebSocket: spróbuj ponownie później");
+    err.headers.emplace_back("Retry-After", "5");
+    return false;
+  }
+  return true;
+}
 
 std::string sessionCookie(const std::string& id, uint32_t maxAgeS) {
   // No "Secure": the device serves plain HTTP on the LAN (documented in GEN2_API.md).
@@ -1026,6 +1103,7 @@ bool Router::accept(const net::HttpRequest& q, Response& err, size_t& maxBody) {
       return false;
     }
   }
+  if (q.path == kWsRoute && !wsHandshakeOk(src_, q, err)) return false;
   const bool bodyMethod = q.method == "POST" || q.method == "PUT" || q.method == "PATCH";
   if (!bodyMethod && q.contentLength > 0) {
     err = fail(413, "payload_too_large", "Ta metoda nie przyjmuje ciała żądania");
@@ -1090,6 +1168,24 @@ Response Router::handle(net::HttpRequest& q) {
     return json(200, audioJson(snap, st != nullptr ? st->name.c_str() : nullptr, &extra));
   }
   if (path == "/api/v2/settings" && q.method == "GET") return json(200, settingsJson(src_));
+  if (path == kWsRoute) {
+    // accept() checked Origin, the session and the handshake headers. The session id travels
+    // with the connection (re-checked by the state feed, never logged).
+    if (src_.ws == nullptr || src_.ws->full()) {
+      Response e = fail(503, "ws_limit", "Osiągnięto limit połączeń WebSocket: spróbuj ponownie później");
+      e.headers.emplace_back("Retry-After", "5");
+      return e;
+    }
+    Response r;
+    r.status = 101;
+    r.upgrade = true;
+    r.headers = {{"Upgrade", "websocket"},
+                 {"Connection", "Upgrade"},
+                 {"Sec-WebSocket-Accept", net::ws::acceptKey(header(q, "sec-websocket-key"))}};
+    if (hasToken(q, "sec-websocket-protocol", "voxone.v2")) r.headers.emplace_back("Sec-WebSocket-Protocol", "voxone.v2");
+    r.upgradeContext = cookie(q, kSessionCookie);
+    return r;
+  }
   if (path == "/api/v2/stations" && q.method == "GET") return json(200, stationsJson(src_));
   if (path == "/api/v2/auth/session") {
     auth::SessionView v;

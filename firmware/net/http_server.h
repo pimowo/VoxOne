@@ -35,6 +35,7 @@
 #include <vector>
 
 #include "net/http_message.h"
+#include "net/ws_server.h"
 
 namespace voxone::net {
 
@@ -81,6 +82,7 @@ struct ServerStats {
   uint32_t servingNow = 0;   // connections in a slot after the last poll
   uint32_t queuedNow = 0;
   uint32_t openMax = 0;
+  uint32_t upgrades = 0;  // connections handed to the WebSocket table (M4b)
 };
 
 class HttpServer {
@@ -93,6 +95,9 @@ class HttpServer {
   // port 0 = any free port (host tests); loopbackOnly binds 127.0.0.1.
   bool begin(uint16_t port, bool loopbackOnly);
   uint16_t port() const { return port_; }
+  // M4b: WebSocket table served in the same poll (same select, same task). Upgraded connections
+  // leave the HTTP table: they hold no HTTP slot and do not count against maxSockets.
+  void attachWebSocket(WsServer* ws) { ws_ = ws; }
   // Waits up to waitMs for socket activity, then advances every connection.
   void poll(uint32_t waitMs);
   size_t connections() const;
@@ -129,6 +134,7 @@ class HttpServer {
   void readRequest(Conn& c, uint32_t now);
   void onHead(Conn& c, uint32_t now);
   void finishRequest(Conn& c, uint32_t now);
+  void upgrade(Conn& c, HttpResponse& r, uint32_t now);
   void respond(Conn& c, const HttpResponse& r, uint32_t now, bool keepAlive);
   void afterResponse(Conn& c, uint32_t now);
   void startClose(Conn& c, uint32_t now);
@@ -144,6 +150,7 @@ class HttpServer {
   uint32_t seq_ = 0;
   std::vector<Conn> conns_;
   ServerStats stats_;
+  WsServer* ws_ = nullptr;
 };
 
 // Connection decision for a fully read request: HTTP/1.1 keeps unless "Connection: close";

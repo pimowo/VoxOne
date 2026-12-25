@@ -22,5 +22,6 @@ WifiState wifiState();
 // is already in progress.
 bool dropWifi(uint32_t ms);
 std::string wifiIp();  // empty when not connected
+int wifiRssi();        // dBm of the associated AP, 0 when not connected
 
 }  // namespace voxone::net

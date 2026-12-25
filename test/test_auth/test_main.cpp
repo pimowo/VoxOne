@@ -293,6 +293,13 @@ void test_session_expiry() {
   const Session c = t.create(0xFFFFFF00u);
   TEST_ASSERT_NOT_NULL(t.find(c.id, 0x00000100u));
   TEST_ASSERT_NULL(t.find(c.id, 0x00000100u + 1000u));
+  // A caller with a slightly older clock reading (M4b: feed vs. HTTP) neither expires nor purges.
+  const Session d = t.create(20000);
+  TEST_ASSERT_NOT_NULL(t.find(d.id, 20500));
+  TEST_ASSERT_NOT_NULL(t.find(d.id, 20490, false));
+  TEST_ASSERT_NOT_NULL(t.find(d.id, 20600));
+  TEST_ASSERT_NOT_NULL(t.find(d.id, 21599, false));
+  TEST_ASSERT_NULL(t.find(d.id, 21600));  // idle since 20600
 }
 
 void test_session_capacity_evicts_least_recent() {

@@ -6,6 +6,35 @@ kodu jest w pliku [VERSION](VERSION); każdy wpis ma tag git o tej samej nazwie.
 
 ## [Unreleased]
 
+## [2.0.2] - 2026-12-26
+
+Wersja rozwojowa (VOX-GEN2-14, M4b): uwierzytelniony kanał WebSocket ze zdarzeniami stanu dla
+przyszłego WWW i VoxOneHA. Nadal etap rozwojowy, nie wydanie Stable; mDNS, integracja HA,
+docelowy frontend WWW i UI ekranów są w [docs/TODO.md](docs/TODO.md) (G2-UX).
+
+### Added
+
+- `GET /api/v2/ws` — WebSocket (RFC 6455, protokół `voxone.v2` w wersji 1) na porcie HTTP,
+  **tylko do odczytu**: `hello`, pełny `snapshot` z `seq`/`rev`, potem `update` jednej sekcji
+  z pełną treścią po każdej zmianie (`audio`, `meter`, `level`, `selection`, `settings`,
+  `config`, `stations`, `system`); klient może wysłać tylko `ping`/`resync`/`hello`, wszystko
+  inne zamyka połączenie (1008). Komendy zostają w REST z CSRF.
+- Wyłącznie istniejąca sesja administratora (cookie), Origin jak dla HTTP; bez sesji `401` bez
+  strumienia. Koniec sesji (logout, zmiana hasła, reset, wygaśnięcie, wyparcie) zamyka strumienie
+  kodem 4001; strumień nie przedłuża sesji.
+- Osobna tablica WebSocket (4 strumienie, `503 ws_limit` ponad limit), poza slotami i budżetem
+  gniazd HTTP; parser ramek przyrostowy z twardymi limitami (512 B na wiadomość, bez alokacji z
+  długości klienta), kolejka wyjścia ≤ 16 KiB z koalescencją zamiast kolejki zdarzeń (4003 dla
+  klienta, który nie czyta), ping 20 s / idle 60 s (4002), zamknięcie bez half-close i RST.
+- `network.rssi` w `GET /api/v2/system`. Konsola: `WS event=open|close`, linia `WSSTAT` (liczniki,
+  bajty, koszt CPU feedu w oknie 10 s).
+
+### Fixed
+
+- Tablica sesji: znacznik czasu nowszy niż `now` wywołującego (odczyt zegara sprzed dotknięcia
+  sesji przez inne żądanie) liczy się jako 0 ms zamiast ~49 dni — wcześniej taki odczyt usuwał
+  ważną sesję.
+
 ## [2.0.1] - 2026-12-25
 
 Wersja rozwojowa (VOX-GEN2-13, M4a): model ustawień użytkownika, poziomu i sesji wyboru stacji
@@ -95,5 +124,7 @@ HIL na stanowisku L0; brakujące warstwy (UI Core, wejścia, menu, BT, DLNA, HA)
   stanowiska (adresy MAC, adresy LAN, numery seryjne USB); dokumentacja używa wartości syntetycznych
   (D062, [docs/HISTORY.md](docs/HISTORY.md#rel02-sanitizacja)).
 
-[Unreleased]: https://github.com/pimowo/VoxOne/compare/2.0.0...main
+[Unreleased]: https://github.com/pimowo/VoxOne/compare/2.0.2...main
+[2.0.2]: https://github.com/pimowo/VoxOne/compare/2.0.1...2.0.2
+[2.0.1]: https://github.com/pimowo/VoxOne/compare/2.0.0...2.0.1
 [2.0.0]: https://github.com/pimowo/VoxOne/releases/tag/2.0.0

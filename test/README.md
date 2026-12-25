@@ -69,5 +69,20 @@ prawdziwych gniazdach hosta:
 Klienci obciążenia są w `hil/http_load.py` (wspólni dla testu hosta i HIL), a
 `hil/http_browser_poll.mjs` to Chromium odpytujący stronę urządzenia w HIL.
 
+M4b (VOX-GEN2-14, WebSocket stanu `GET /api/v2/ws`): `test_ws` — kodek RFC 6455 (wektory RFC,
+dowolny podział strumienia, maskowanie, fragmentacja, limity bez alokacji z długości klienta,
+złe opkody/RSV/UTF-8/close, losowe śmieci), tablica połączeń na parach gniazd (bajty po
+handshake'u, ping/pong, close, limit, idle, wolny odbiorca 4003, zniknięcie klienta), model
+zdarzeń feedu na sztucznym zegarze (hello/snapshot, `seq`/`rev`, brak zdarzeń bez zmian,
+koalescencja dla wolnego klienta, rytm `meter`/`system`, sesje 4001 także przy zegarze żądania
+nowszym niż zegar pętli, tylko odczyt 1008, nic nie jest budowane bez klientów) i decyzje
+routera przy handshake'u. `http/test_ws_http.py` — całość na gniazdach hosta: 401/403/426/400/503,
+zdarzenia po każdej zmianie zgodne z REST, resync i restart, logout/zmiana hasła/bezczynność
+sesji, 4 strumienie bez zajmowania slotów HTTP przy pollerach 10 Hz, wolny czytelnik, złe ramki,
+skan sekretów i URL w strumieniu i logu. Klient `hil/ws_client.py` (wspólny dla hosta i HIL,
+także `client_ws` w konwencji `http_load.run_clients`). Na L0 procedurę wykonuje
+`test/hil/l0_ws_flow.py` (handshake, zdarzenia z opóźnieniem REST→update, złe ramki, obciążenie
+4 strumieniami obok pollerów HTTP i radia, sesje, stabilność).
+
 Testy GEN1 (125) i bramka G1–G7 pozostają na tagu `gen1-r11c-hw07`. Manifest przyjmie je
 później jako kolejne wpisy z własnym `area`.

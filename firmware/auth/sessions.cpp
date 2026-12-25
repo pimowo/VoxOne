@@ -6,7 +6,13 @@ namespace voxone::auth {
 
 namespace {
 
-uint32_t since(uint32_t now, uint32_t then) { return now - then; }
+// Elapsed time; a timestamp later than `now` (a clock read before another caller touched the
+// session, e.g. the WebSocket feed vs. an HTTP request, VOX-GEN2-14) counts as 0, not as ~49 days.
+// Sessions live at most 8 h, far below the 2^31 ms where the two cases could be confused.
+uint32_t since(uint32_t now, uint32_t then) {
+  const uint32_t d = now - then;
+  return d > 0x80000000u ? 0 : d;
+}
 
 }  // namespace
 

@@ -9,6 +9,9 @@ clients not blocking others, and auth/CSRF on reused connections (the session fo
 cookie, never the connection; no cookie in the server log). Load: 10 Hz pollers (keep-alive and close) next to slow
 clients.
 
+M4b (VOX-GEN2-14): the same mix with 4 WebSocket streams open next to it (they never take an
+HTTP slot; HTTP stats show no 503).
+
 Needs VOXONE_HOST_SERVER (set by scripts/gen2_tests.py).
 """
 
@@ -20,12 +23,14 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "hil"))
 import http_load as hl  # noqa: E402
+import ws_client as wc  # noqa: E402
 
 SERVER = os.environ.get("VOXONE_HOST_SERVER")
 
@@ -281,6 +286,54 @@ class ConnectionTest(unittest.TestCase):
             sm = hl.summary(rec, name)
             self.assertTrue(all(r.startswith("HTTP/1.1 408") for r in sm["replies"]), sm)
             self.assertTrue(all(1400 <= h <= 2600 for h in sm["held_ms"]), sm)
+
+    def test_websockets_next_to_the_g2_12_mix(self):
+        s = self.start("--request-timeout-ms", "1500", "--iterations", "1000")
+        password = "pw-" + secrets.token_urlsafe(18)
+        c = self.conn(s)
+        r = c.call("POST", "/api/v2/auth/setup", json.dumps({"setupCode": s.code(), "password": password}).encode())
+        sid = re.match(r"vx_session=([0-9a-f]+);", r.header("set-cookie")).group(1)
+        c.close()
+        # The long-lived streams are open before the mix starts (as on the device: WWW/HA connect
+        # once). Opening them in the same instant as the 5 HTTP clients would only test the
+        # listen backlog (4): a 9th simultaneous SYN is retried by the client's TCP after 1 s.
+        streams = threading.Thread(target=lambda: wsrec.append(hl.run_clients(
+            [(wc.client_ws, {"name": f"ws{i}", "addr": s.addr, "cookie": sid, "duration": 5.0}) for i in range(4)], 6.0)))
+        wsrec = []
+        streams.start()
+        time.sleep(0.5)
+        rec = hl.run_clients([
+            (hl.client_slow, {"name": "slow1", "addr": s.addr, "duration": 3.0, "drip_s": 0.3}),
+            (hl.client_slow, {"name": "slow2", "addr": s.addr, "duration": 3.0, "drip_s": 0.3}),
+            (hl.client_keepalive, {"name": "ka", "addr": s.addr, "path": "/api/v2/audio", "rate_hz": 10.0,
+                                   "duration": 4.0}),
+            (hl.client_close, {"name": "close", "addr": s.addr, "path": "/api/v2/system", "rate_hz": 10.0,
+                               "duration": 4.0}),
+            (hl.client_close, {"name": "http10", "addr": s.addr, "path": "/api/v2/system", "rate_hz": 5.0,
+                               "duration": 4.0, "version": "1.0"}),
+        ], 6.0)
+        # Exactly the G2-12 mix of test_slow_clients_do_not_starve_pollers, same expectations.
+        ka, close, h10 = (hl.summary(rec, n) for n in ("ka", "close", "http10"))
+        self.assertEqual((ka["failed"], close["failed"], h10["failed"]), (0, 0, 0), (ka, close, h10))
+        self.assertGreaterEqual(ka["ok"], 35)
+        self.assertGreaterEqual(close["ok"], 35)
+        self.assertEqual(ka["connections"], 1)
+        self.assertLess(ka["max_gap_between_ok_s"], 0.5)
+        for name in ("slow1", "slow2"):
+            sm = hl.summary(rec, name)
+            self.assertTrue(all(r.startswith("HTTP/1.1 408") for r in sm["replies"]), sm)
+        streams.join(timeout=20)
+        for i in range(4):
+            w = wsrec[0].of(f"ws{i}")[0]
+            self.assertEqual((w["error"], w["close_code"], w["seq_errors"]), ("", None, []), w["error"])
+            self.assertGreaterEqual(w["messages"], 2)
+        log = s.stop()
+        http = dict(re.findall(r"(\w+)=(\d+)", [x for x in log.splitlines() if x.startswith("HTTP stats")][-1]))
+        self.assertEqual(http["busy"], "0")
+        ws = dict(re.findall(r"(\w+)=(\d+)", [x for x in log.splitlines() if x.startswith("WS stats")][-1]))
+        self.assertEqual((ws["opened"], ws["closed"], ws["open_max"]), ("4", "4", "4"))
+        for secret in (password, sid):
+            self.assertNotIn(secret, log)
 
     # --- auth on reused connections -----------------------------------------------------------
 

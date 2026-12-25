@@ -114,6 +114,7 @@ struct SelectionView {
   uint32_t leftMs = 0;     // until the timeout (0 = closed or no timeout)
   uint32_t opened = 0;     // selections opened since boot
   core::CloseReason lastClose = core::CloseReason::None;
+  uint32_t lastEventMs = 0;  // last open/move/select (timeout restart); not part of the JSON
 };
 
 struct SelectOutcome {

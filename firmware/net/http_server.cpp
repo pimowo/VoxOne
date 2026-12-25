@@ -213,8 +213,35 @@ void HttpServer::finishRequest(Conn& c, uint32_t now) {
   if (c.requests > 0) ++stats_.reused;
   const bool keep = requestKeepsAlive(c.req) && c.requests + 1 < limits_.maxRequestsPerConnection;
   if (!keep && requestKeepsAlive(c.req)) ++stats_.idleClosed;  // limit of requests reached
-  const HttpResponse r = handler_.handle(c.req);
+  HttpResponse r = handler_.handle(c.req);
+  if (r.upgrade) {
+    upgrade(c, r, clock_());
+    return;
+  }
   respond(c, r, clock_(), keep);
+}
+
+// The router accepted a WebSocket handshake (it checked the WebSocket limit before): the 101
+// head and the socket go to the WebSocket table; this HTTP connection ends without a close.
+void HttpServer::upgrade(Conn& c, HttpResponse& r, uint32_t now) {
+  if (ws_ == nullptr || r.status != 101 || c.req.http10) {
+    wipe(r.upgradeContext);
+    HttpResponse busy = handler_.error(503);
+    busy.headers.emplace_back("Retry-After", "5");
+    respond(c, busy, now, false);
+    return;
+  }
+  std::string head = "HTTP/1.1 101 Switching Protocols\r\n";
+  for (const auto& h : r.headers) head += h.first + ": " + h.second + "\r\n";
+  head += "\r\n";
+  std::string early = std::move(c.in);  // frames the client sent right after its head
+  c.in.clear();
+  const int fd = c.fd;
+  c.fd = -1;  // ownership moves; the entry is erased at the end of poll()
+  resetRequest(c);
+  ++stats_.upgrades;
+  ws_->adopt(fd, c.peer, std::move(head), std::move(early), std::move(r.upgradeContext), now);
+  wipe(r.upgradeContext);
 }
 
 void HttpServer::onHead(Conn& c, uint32_t now) {
@@ -441,6 +468,7 @@ void HttpServer::poll(uint32_t waitMs) {
     FD_SET(listenFd_, &rd);
     maxFd = listenFd_;
   }
+  if (ws_ != nullptr) ws_->fill(rd, wr, maxFd);
   for (const Conn& c : conns_) {
     if (c.phase == Phase::Queued) continue;  // not read until it has a slot
     if (c.phase == Phase::Write) {
@@ -464,6 +492,7 @@ void HttpServer::poll(uint32_t waitMs) {
     service(c, r, w, now);
   }
   schedule(now);
+  if (ws_ != nullptr) ws_->service(ready >= 0 ? &rd : nullptr, ready >= 0 ? &wr : nullptr, now);
   for (size_t i = 0; i < conns_.size();) {
     if (conns_[i].fd < 0) {
       conns_.erase(conns_.begin() + static_cast<long>(i));

@@ -37,6 +37,11 @@ struct HttpResponse {
   const uint8_t* data = nullptr;  // static content (asset)
   size_t size = 0;
   std::vector<std::pair<std::string, std::string>> headers;
+  // M4b: status 101 + upgrade hands the connection to the server's WebSocket table (headers
+  // become the 101 head, no Content-Length); upgradeContext travels with it (session id: secret,
+  // wiped by the server).
+  bool upgrade = false;
+  std::string upgradeContext;
 };
 
 const char* reasonPhrase(int status);

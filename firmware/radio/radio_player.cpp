@@ -166,6 +166,7 @@ SelectionView RadioPlayer::viewLocked(uint32_t nowMs, uint32_t timeoutMs) const 
   v.leftMs = session_.leftMs(nowMs, timeoutMs);
   v.opened = session_.opened();
   v.lastClose = session_.lastClose();
+  v.lastEventMs = session_.lastEventMs();
   return v;
 }
 

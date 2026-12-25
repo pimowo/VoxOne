@@ -13,6 +13,9 @@
 // startup volume) on the audio service; the station selection (next/previous move a highlight,
 // only confirm plays) with the "Czas powrotu" timeout ticked from loop().
 //
+// M4b (VOX-GEN2-14): read-only WebSocket state channel GET /api/v2/ws on the HTTP port, in the
+// http task (net/ws_server + api/ws_feed); own table of kWsMaxClients, never an HTTP slot.
+//
 // PIO_UNIT_TESTING: on-target test images (test/device/*) provide their own setup()/loop().
 #ifndef PIO_UNIT_TESTING
 
@@ -30,6 +33,7 @@
 #include <string>
 
 #include "api/api_v2.h"
+#include "api/ws_feed.h"
 #include "api/web_assets.h"
 #include "app/mechanisms.h"
 #include "audio/audio_service.h"
@@ -47,6 +51,7 @@
 #include "drivers/st7796s.h"
 #include "net/bench_provisioning.h"
 #include "net/http_server.h"
+#include "net/ws_server.h"
 #include "net/wifi_sta.h"
 #include "platform/system_report.h"
 #include "radio/radio_player.h"
@@ -79,6 +84,11 @@ constexpr uint32_t kHttpStack = 12288;
 constexpr uint32_t kNoticeCheckMs = 1000;
 constexpr const char* kResetCommand = "VXRESET1 factory";
 constexpr uint32_t kHousekeepingMs = 100;  // level (last-volume debounce) and selection timeout
+// WebSocket streams (M4b). lwIP budget (CONFIG_LWIP_MAX_SOCKETS 16, fixed by the precompiled
+// Arduino-ESP32 libs): listener 1 + HTTP at most 8 (4 served, 2 waiting, 2 closing) + WebSocket 4
+// (closing ones included) + audio stream 1-2 + DNS 1 = 16 in the worst case. More streams need a
+// bigger lwIP socket pool first.
+constexpr size_t kWsMaxClients = 4;
 
 const voxone::BoardDescriptor& gBoard = voxone::board();
 const voxone::config::BuildContext gCtx{voxone::config::catalog(), voxone::builtMechanisms(),
@@ -99,6 +109,8 @@ voxone::auth::AuthService* gAuth = nullptr;
 SemaphoreHandle_t gApiMutex = nullptr;  // request handling vs. factory reset and the TFT notice
 TaskHandle_t gHttpTask = nullptr;
 voxone::net::HttpServer* gHttp = nullptr;
+voxone::net::WsServer* gWs = nullptr;           // owned by the http task (stats read from loop())
+voxone::api::StateFeed* gFeed = nullptr;
 bool gPanelUp = false;
 bool gHttpUp = false;
 std::string gNotice;  // setup code line currently on the TFT
@@ -171,6 +183,20 @@ class LockedRouter final : public voxone::net::HttpHandler {
   voxone::api::Router router_;
 };
 
+// The state feed reads the sources under the same mutex as the request handler; it is never held
+// while the WebSocket table calls back (no nested lock).
+class FeedApiLock final : public voxone::api::FeedLock {
+ public:
+  void lock() override { xSemaphoreTake(gApiMutex, portMAX_DELAY); }
+  void unlock() override { xSemaphoreGive(gApiMutex); }
+};
+
+voxone::net::WsLimits wsLimits() {
+  voxone::net::WsLimits l;
+  l.maxClients = kWsMaxClients;
+  return l;  // message 512 B, backlog 16 KiB (send below 2 KiB), ping 20 s, idle 60 s, stall 10 s
+}
+
 void httpTask(void*) {
   static LockedRouter handler(*gApi);
   // G2-HTTP: 4 served + 2 waiting (+2 closing) sockets of CONFIG_LWIP_MAX_SOCKETS (16): the
@@ -185,6 +211,12 @@ void httpTask(void*) {
     vTaskDelete(nullptr);
     return;
   }
+  static FeedApiLock feedLock;
+  static voxone::api::StateFeed feed(*gApi, *gWs, voxone::api::FeedConfig{}, &feedLock,
+                                     [] { return static_cast<uint32_t>(micros()); });
+  gWs->attach(&feed);
+  server.attachWebSocket(gWs);
+  gFeed = &feed;
   gHttp = &server;
   for (;;) server.poll(50);
 }
@@ -212,6 +244,29 @@ void printHttpStat() {
                 static_cast<unsigned long>(st.openMax), lw.sockets, lw.maxSockets, lw.active, lw.established,
                 lw.finWait, lw.finWait1, lw.finWait2, lw.lastAck, lw.closeWait, lw.synRcvd, lw.timeWait,
                 lw.maxPcbs);
+  if (gWs != nullptr && gFeed != nullptr) {
+    const voxone::net::WsStats& w = gWs->stats();
+    const voxone::api::FeedStats& f = gFeed->stats();
+    // WSSTAT (M4b): WebSocket table + state feed. cpu_us/window_ms: time in the feed during the
+    // last full window (one CPU core), out_bytes: frames queued since boot.
+    Serial.printf("WSSTAT open=%lu open_max=%lu max=%u upgrades=%lu opened=%lu closed=%lu refused_full=%lu in=%lu "
+                  "out=%lu out_bytes=%lu pings=%lu proto_err=%lu slow=%lu idle=%lu backlog_max=%lu snapshots=%lu "
+                  "updates=%lu pongs=%lu session_closed=%lu policy_closed=%lu snapshot_bytes_max=%lu "
+                  "refresh_us_max=%lu tick_us_max=%lu cpu_us=%lu ticks=%lu window_ms=%lu\n",
+                  static_cast<unsigned long>(w.openNow), static_cast<unsigned long>(w.openMax),
+                  static_cast<unsigned>(kWsMaxClients), static_cast<unsigned long>(st.upgrades),
+                  static_cast<unsigned long>(w.opened), static_cast<unsigned long>(w.closed),
+                  static_cast<unsigned long>(w.refusedFull), static_cast<unsigned long>(w.messagesIn),
+                  static_cast<unsigned long>(w.messagesOut), static_cast<unsigned long>(w.bytesOut),
+                  static_cast<unsigned long>(w.pings), static_cast<unsigned long>(w.protocolErrors),
+                  static_cast<unsigned long>(w.slowClosed), static_cast<unsigned long>(w.idleClosed),
+                  static_cast<unsigned long>(w.backlogMax), static_cast<unsigned long>(f.snapshots),
+                  static_cast<unsigned long>(f.updates), static_cast<unsigned long>(f.pongs),
+                  static_cast<unsigned long>(f.sessionClosed), static_cast<unsigned long>(f.policyClosed),
+                  static_cast<unsigned long>(f.snapshotBytesMax), static_cast<unsigned long>(f.refreshUsMax),
+                  static_cast<unsigned long>(f.tickUsMax), static_cast<unsigned long>(f.windowUs),
+                  static_cast<unsigned long>(f.windowTicks), static_cast<unsigned long>(f.windowMs));
+  }
 }
 
 void authEvent(const char* event, const std::string& detail) {
@@ -490,6 +545,7 @@ voxone::api::SystemInfo systemInfo() {
   i.storageUsed = gMount.ok() ? static_cast<uint32_t>(LittleFS.usedBytes()) : 0;
   i.networkState = voxone::net::wifiStateId(voxone::net::wifiState());
   i.ip = voxone::net::wifiIp();
+  i.rssi = voxone::net::wifiRssi();
   return i;
 }
 
@@ -635,6 +691,8 @@ void setup() {
                 voxone::radio::storeLoadId(stations.loadStatus()),
                 voxone::radio::stationDecodeId(stations.decodeError()), static_cast<unsigned>(stations.list().size()),
                 static_cast<unsigned>(voxone::radio::kMaxStations), audioUp ? "ready" : "off");
+  static voxone::net::WsServer ws(wsLimits(), [] { return static_cast<uint32_t>(millis()); });
+  gWs = &ws;
   static voxone::api::Sources api{gCtx,
                                   settings,
                                   gBoard.name,
@@ -649,7 +707,8 @@ void setup() {
                                   &stations,
                                   &player,
                                   &levels,
-                                  [] { return voxone::core::Source::Radio; }};
+                                  [] { return voxone::core::Source::Radio; },
+                                  gAuth != nullptr ? &ws : nullptr};  // the stream needs a session
   gApi = &api;
 #if VOXONE_BENCH_PROVISIONING
   Serial.println("NET wifi=off reason=awaiting-console-provisioning");

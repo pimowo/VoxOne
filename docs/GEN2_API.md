@@ -134,6 +134,7 @@ innych kluczy przez sieć.
 | `PATCH /api/v2/stations/{id}` | sesja + CSRF | dowolny podzbiór `{"name","url","position"}` → `200` `changed`/`unchanged` |
 | `DELETE /api/v2/stations/{id}` | sesja + CSRF | `200`; `409 station_in_use`, gdy stacja gra lub czeka w kolejce |
 | `POST /api/v2/playback` | sesja + CSRF | `{"action":"play"[,"stationId":N]}`, `stop`, `next`, `previous`, `browse`, `{"action":"select","stationId":N}`, `confirm`, `cancel`, `{"action":"volume","volume":0-100}`, `{"action":"mute","muted":true|false}` (sekcja „Radio”, M4a) |
+| `GET /api/v2/ws` | sesja (Origin) | WebSocket `voxone.v2`: `hello`, `snapshot`, `update` (tylko odczyt, sekcja „WebSocket”, M4b) |
 | `GET /`, `/app.mjs`, `/view.mjs`, `/auth.mjs`, `/app.css` | publiczny | strona „Sprzęt” z panelem administratora (pliki z `web/`) |
 
 Błąd ma postać `{"error":{"code":…,"message":…[,"reason":…]}}`. Kolejność decyzji (z samego
@@ -463,6 +464,164 @@ last_volume=… output_mode=… encoder=… return_timeout_s=… volume=… outp
 last_save_failures=… settings_writes=…`, a `AUDIOSTAT` ma dodatkowo `level=` (zastosowany)
 i `level_target=`. `VXAUDIO1 volume <0-100>` działa w skali użytkownika; w LINE odpowiada
 `AUDIO result=error code=unsupported_in_output_mode`.
+
+## WebSocket: kanał stanu (M4b)
+
+`firmware/net/ws_frame` (kodek RFC 6455), `firmware/net/ws_server` (tablica połączeń),
+`firmware/api/ws_feed` (zdarzenia stanu), trasa w `api_v2`; testy `test/test_ws`,
+`test/http/test_ws_http.py`, klient `test/hil/ws_client.py`. Kanał dla przyszłego WWW i
+VoxOneHA (UXD-027/029/054: lokalne REST + WebSocket `local_push`, bez MQTT, ta sama sesja co
+WWW, bez tokenów). **Tylko odczyt:** każda zmiana stanu dalej idzie przez REST z CSRF; komend
+WebSocket nie ma.
+
+### Połączenie
+
+`GET /api/v2/ws` na porcie HTTP (80), `HTTP/1.1` z `Upgrade`. Żądanie:
+
+```
+GET /api/v2/ws HTTP/1.1
+Host: <adres>
+Upgrade: websocket
+Connection: Upgrade
+Sec-WebSocket-Key: <16 B w base64>
+Sec-WebSocket-Version: 13
+Sec-WebSocket-Protocol: voxone.v2        (opcjonalnie)
+Origin: http://<adres>                   (przeglądarka; klient bez Origin jest dopuszczony)
+Cookie: vx_session=<id>
+```
+
+Odpowiedź `101 Switching Protocols` z `Upgrade: websocket`, `Connection: Upgrade`,
+`Sec-WebSocket-Accept` i — tylko gdy klient go zaproponował — `Sec-WebSocket-Protocol: voxone.v2`.
+Bez rozszerzeń (bez kompresji). Decyzje, w tej kolejności, zanim powstanie strumień:
+
+| Warunek | Odpowiedź |
+|---|---|
+| metoda inna niż `GET` | `405` z `Allow: GET` |
+| `Origin` różny od `http://<Host>` albo `Sec-Fetch-Site` inny niż `same-origin`/`none` | `403 origin_mismatch` |
+| brak konta | `503 setup_required` (jak każda trasa administratora) |
+| brak/wygasła sesja (jedynie cookie `vx_session`; hasło ani token w URL nie są przyjmowane) | `401 unauthenticated` |
+| `HTTP/1.0` | `400 ws_handshake` (`reason: http_version`) |
+| brak `Upgrade: websocket` lub `Connection: upgrade` | `426 upgrade_required` z `Upgrade: websocket`, `Sec-WebSocket-Version: 13` |
+| `Sec-WebSocket-Version` ≠ 13 | `426 ws_version` z `Sec-WebSocket-Version: 13` |
+| `Sec-WebSocket-Key` nie jest base64 z 16 B | `400 ws_handshake` (`reason: key`) |
+| żądanie z ciałem | `413 payload_too_large` |
+| tablica WebSocket pełna | `503 ws_limit` z `Retry-After: 5` |
+
+Odrzucenie jest zwykłą odpowiedzią HTTP z zamknięciem połączenia (bez danych stanu). Obraz bez
+usługi administratora (KDF nie przeszedł self-testu) nie ma tej trasy (`404`).
+
+**Rozdział od HTTP.** Po `101` gniazdo przechodzi z tablicy HTTP do osobnej tablicy WebSocket
+(to samo zadanie `http`, jedna pętla `select()`): nie zajmuje żadnego z 4 slotów HTTP ani
+budżetu 8 gniazd HTTP. Limit WebSocket: **4 strumienie** (`kWsMaxClients`, `firmware/app/main.cpp`;
+`WsLimits::maxClients`), liczone razem z zamykanymi. Budżet gniazd lwIP (16, stała
+prekompilowanego Arduino-ESP32): nasłuch 1 + HTTP ≤ 8 + WebSocket ≤ 4 + strumień audio 1–2 + DNS
+1 = najwyżej 16. Więcej strumieni wymaga najpierw większej puli gniazd lwIP.
+
+### Sesja
+
+- Strumień należy do sesji z handshake'u. Feed sprawdza ją co 100 ms (bez odświeżania) i zamyka
+  strumień kodem **4001 `session_ended`**, gdy sesji już nie ma: logout tej sesji, zmiana hasła
+  (wszystkie sesje), factory reset, wyparcie przez 5. logowanie, bezczynność 15 min, czas
+  absolutny 8 h. Restart urządzenia kończy połączenia i sesje (RAM).
+- **Otwarty strumień nie przedłuża sesji** (ani jego ramki, ani pongi). Licznik bezczynności
+  odświeżają tylko żądania REST tej sesji. Klient, który tylko słucha, musi więc co < 15 min
+  wykonać żądanie REST z tym samym cookie (np. `GET /api/v2/auth/session`) albo po 4001
+  zalogować się ponownie.
+- Id sesji nie pojawia się w strumieniu ani w logach (log: `session=<numer porządkowy>`).
+
+### Wiadomości
+
+Ramki tekstowe, JSON UTF-8. Protokół `voxone.v2`, wersja **1** (`protocol`). Każda wiadomość
+serwera ma `type` i `seq`: numer kolejny w tym połączeniu, od 1, bez przerw — luka oznacza błąd
+klienta (należy wysłać `resync` albo połączyć się ponownie). Każda sekcja stanu ma `rev`:
+licznik zmian sekcji od startu urządzenia, wspólny dla wszystkich klientów, tylko rośnie
+(po restarcie liczy od nowa).
+
+1. `hello` (`seq` 1):
+
+```json
+{"type":"hello","seq":1,"protocol":1,"api":"voxone.v2",
+ "sections":["audio","meter","level","selection","settings","config","stations","system"],
+ "limits":{"maxMessage":512,"pingS":20,"idleS":60},"readOnly":true}
+```
+
+2. `snapshot` (`seq` 2): pełny stan wszystkich sekcji i ich `rev`:
+
+```json
+{"type":"snapshot","seq":2,
+ "revs":{"audio":3,"meter":5,"level":2,"selection":1,"settings":1,"config":1,"stations":2,"system":4},
+ "state":{"audio":{…},"meter":{…},"level":{…},"selection":{…},"settings":{…},"config":{…},
+          "stations":{…},"system":{…}}}
+```
+
+3. `update`: jedna sekcja z **całą** nową treścią (nie różnica):
+
+```json
+{"type":"update","seq":17,"section":"level","rev":9,
+ "data":{"outputMode":"local","volume":40,"muted":false,"maxVolume":75,"output":30,
+         "volumeAdjustable":true,"muteAvailable":true,"encoderMode":"volume",
+         "encoderModeEffective":"volume","transition":false,"applied":30}}
+```
+
+4. `pong`: odpowiedź na `{"type":"ping"}` klienta: `{"type":"pong","seq":18}`.
+
+Klient może wysłać tylko: `{"type":"ping"}`, `{"type":"resync"}` (nowy `snapshot`, najwyżej raz
+na 1 s; `seq` biegnie dalej) i `{"type":"hello"}` (ignorowane). Każda inna wiadomość (polecenie,
+nieznany typ, dodatkowe pola, nie-JSON) zamyka połączenie kodem **1008 `read_only`**. Ramki
+ping/pong protokołu WebSocket działają niezależnie od tych wiadomości.
+
+Model klienta: po połączeniu zastąp cały stan `snapshot`em; potem podmieniaj sekcję z każdego
+`update`. Po rozłączeniu zawsze połącz się od nowa i zacznij od nowego `snapshot`u (nie
+wznawia się od numeru). `rev` pozwala odrzucić stare dane, `seq` wykryć zgubioną wiadomość.
+
+### Sekcje
+
+| Sekcja | Treść | Kiedy `update` |
+|---|---|---|
+| `audio` | `state`, `error`, `cause`, `errorClass`, `httpStatus`, `retries`, `maxRetries`, `session`, `attempts`, `recoveries`, `netStalls`, `source`, `hls`, `codec`, `sampleRate`, `channels`, `bitsPerSample`, `streamStation`, `title` (metadane ICY), `activeSource`, `stationId`, `stationName` (zapisana nazwa), `lastStationId`, `requests{accepted,applied}`, `retryInMs` | każda zmiana stanu usługi audio, stacji, metadanych, liczników; sam upływ `retryInMs` nie jest zmianą (wartość aktualna w chwili zmiany) |
+| `meter` | `bitrate`, `vu{left,right}` (0–255) | zmiana, najwyżej raz na 1 s |
+| `level` | jak `level` w `GET /api/v2/audio` + `applied` (= `volume` z `GET /api/v2/audio`: poziom ustawiony w usłudze audio) | każda zmiana (głośność, MUTE, limit, LINE, przejście trybu, zastosowanie poziomu) |
+| `selection` | jak `selection` w `GET /api/v2/audio` | otwarcie, ruch, zatwierdzenie, anulowanie, czas powrotu, zmiana listy; sam upływ `leftMs` nie jest zmianą |
+| `settings` | dokument `GET /api/v2/settings` | każdy zapis ustawień (także automatyczny `lastVolume`) |
+| `config` | dokument `GET /api/v2/config` (z `restartRequired`) | każdy zapis `hardware.cfg` |
+| `stations` | `count`, `max`, `load`, `changes` (liczba zapisów listy od startu), `list` (`"/api/v2/stations"`) | dodanie, zmiana, usunięcie, przestawienie stacji; nazwy i URL tylko przez `GET /api/v2/stations` (sesja) |
+| `system` | `firmware`, `build`, `board`, `uptimeS`, `heap{free,min}`, `network{state,rssi}` (dBm, `null` = brak) | co 10 s (czas pracy, sterta, RSSI); zmiana stanu sieci najpóźniej w tym cyklu |
+
+Sekcja niedostępna w obrazie (np. brak usługi audio) ma wartość `null`. W strumieniu nigdy nie
+ma: URL stacji, adresu IP, MAC, id sesji, tokenu CSRF, hasła, cookie ani logów.
+
+Źródłem są te same obiekty co REST (AudioService/Controller, `level_control`, RadioPlayer,
+magazyny) — sekcje są odczytywane co 100 ms tylko wtedy, gdy jest co najmniej jeden klient,
+i wysyłane wyłącznie po zmianie (bez odpytywania HTTP). `settings`/`config`/`stations` czytane
+są przy zmianie licznika zapisów, kontrolnie co 5 s.
+
+### Limity, czasy, zamknięcie
+
+- Wiadomość klienta ≤ 512 B (także złożona z fragmentów) — większa: **1009**; nagłówek ramki
+  zapowiadający więcej jest odrzucany od razu, bez alokacji. Ramki klienta muszą być maskowane,
+  bez bitów RSV, z minimalnym kodowaniem długości; ramki sterujące ≤ 125 B bez fragmentacji;
+  ramki binarne **1003**; zły UTF-8 **1007**; inne naruszenia **1002**.
+- Wyjście na połączenie ≤ 16 KiB w kolejce. **Bez kolejki zdarzeń:** nowe `update` idą tylko,
+  gdy w kolejce jest ≤ 2 KiB; do tego czasu kolejne zmiany sekcji zastępują się (klient dostaje
+  najnowszą treść). Kolejka, która nie maleje przez 10 s, albo przekroczenie 16 KiB: **4003
+  `slow_consumer`**.
+- Serwer wysyła ping co 20 s; brak jakiejkolwiek ramki klienta (także pong) przez 60 s: **4002
+  `idle_timeout`**. Handshake (wysłanie `101`) najwyżej 10 s.
+- Zamknięcie: ramka close z kodem, potem serwer czyta i odrzuca dane do ramki close klienta albo
+  jego FIN (najwyżej 2 s) i zamyka gniazdo — bez `shutdown()`, bez `SO_LINGER`/RST; nieprzeczytane
+  dane są wcześniej odczytywane, więc lwIP wysyła FIN, nie RST (lekcja VOX-GEN2-12). Ramka close
+  klienta jest odsyłana z tym samym kodem (brak kodu → 1000).
+- Kody: 1000 (normalne), 1002, 1003, 1007, 1008 `read_only`, 1009, 4001 `session_ended`, 4002
+  `idle_timeout`, 4003 `slow_consumer`.
+
+### Konsola
+
+`WS event=open id=N session=<numer> clients=K` i `WS event=close id=N code=C reason=R updates=U
+clients=K`, nigdy cookie. Co 10 s (z `HTTPSTAT`, w obrazie bench także `VXNET1 httpstat`):
+`WSSTAT open= open_max= max= upgrades= opened= closed= refused_full= in= out= out_bytes= pings=
+proto_err= slow= idle= backlog_max= snapshots= updates= pongs= session_closed= policy_closed=
+snapshot_bytes_max= refresh_us_max= tick_us_max= cpu_us= ticks= window_ms=` (`cpu_us`: czas
+feedu w ostatnim pełnym oknie `window_ms`, jeden rdzeń).
 
 ## Wi-Fi na stanowisku (tylko `voxone-bench`)
 

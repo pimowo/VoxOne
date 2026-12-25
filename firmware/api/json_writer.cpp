@@ -107,4 +107,10 @@ JsonWriter& JsonWriter::null() {
   return *this;
 }
 
+JsonWriter& JsonWriter::raw(const std::string& json) {
+  separator();
+  out_ += json;
+  return *this;
+}
+
 }  // namespace voxone::api

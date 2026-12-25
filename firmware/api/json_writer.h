@@ -21,6 +21,8 @@ class JsonWriter {
   JsonWriter& value(int64_t n);
   JsonWriter& value(uint32_t n) { return value(static_cast<int64_t>(n)); }
   JsonWriter& null();
+  // A complete JSON value produced by this writer elsewhere (trusted, never peer input).
+  JsonWriter& raw(const std::string& json);
 
   // Convenience: key + value.
   template <typename T>

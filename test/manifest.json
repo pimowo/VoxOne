@@ -19,6 +19,7 @@
     {"path": "test/test_radio/test_main.cpp", "kind": "unity", "gate": "host", "area": "radio"},
     {"path": "test/test_levels/test_main.cpp", "kind": "unity", "gate": "host", "area": "audio"},
     {"path": "test/test_selection/test_main.cpp", "kind": "unity", "gate": "host", "area": "radio"},
+    {"path": "test/test_ws/test_main.cpp", "kind": "unity", "gate": "host", "area": "net"},
     {"path": "test/py/test_audio_patchset.py", "kind": "python", "gate": "host", "area": "third_party"},
     {"path": "test/py/test_gen2_tests.py", "kind": "python", "gate": "host", "area": "gate"},
     {"path": "test/py/test_version.py", "kind": "python", "gate": "host", "area": "release"},
@@ -31,6 +32,7 @@
     {"path": "test/http/test_radio_http.py", "kind": "http", "gate": "host", "area": "radio"},
     {"path": "test/http/test_levels_http.py", "kind": "http", "gate": "host", "area": "audio"},
     {"path": "test/http/test_http_connections.py", "kind": "http", "gate": "host", "area": "net"},
+    {"path": "test/http/test_ws_http.py", "kind": "http", "gate": "host", "area": "net"},
     {"path": "test/js/view.test.mjs", "kind": "node", "gate": "host", "area": "web"},
     {"path": "test/js/auth.test.mjs", "kind": "node", "gate": "host", "area": "auth"},
     {"path": "test/web/test_page_chromium.py", "kind": "chromium", "gate": "host", "area": "web"},
@@ -45,6 +47,8 @@
      "skip": "HIL procedure (L0 on Wi-Fi, M3b-2 stations + playback): imported by the HIL orchestrator, which holds the session and CSRF in memory; not part of the host run"},
     {"path": "test/hil/l0_levels_flow.py", "kind": "device", "gate": "hil", "area": "audio",
      "skip": "HIL procedure (L0 on Wi-Fi, M4a settings, levels, LINE, selection): imported by the HIL orchestrator, which holds the session and CSRF in memory; not part of the host run"},
+    {"path": "test/hil/l0_ws_flow.py", "kind": "device", "gate": "hil", "area": "net",
+     "skip": "HIL procedure (L0 on Wi-Fi, M4b WebSocket state channel): imported by the HIL orchestrator, which holds the password, sessions and CSRF in memory; not part of the host run"},
     {"path": "test/hil/http_browser_poll.mjs", "kind": "device", "gate": "hil", "area": "net",
      "skip": "HIL client (G2-HTTP): Chromium polling the L0 page over Wi-Fi, run by the G2-HTTP HIL orchestrator; not part of the host run"}
   ],
@@ -55,6 +59,7 @@
     "test/support/pbkdf2_ref.h",
     "test/support/posix_fs.h",
     "test/support/host_api_server.cpp",
-    "test/hil/http_load.py"
+    "test/hil/http_load.py",
+    "test/hil/ws_client.py"
   ]
 }

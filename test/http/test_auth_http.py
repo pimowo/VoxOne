@@ -435,7 +435,7 @@ class AuthHttpTest(unittest.TestCase):
         s.request("GET", "/api/v2/nope")
         s.raw(b"BAD\r\n\r\n")
         s.close()
-        lines = [l for l in s.log().splitlines() if l and not l.startswith(("AUTH event=account", "AUTH event=setup_code_issued", "HTTP stats"))]
+        lines = [l for l in s.log().splitlines() if l and not l.startswith(("AUTH event=account", "AUTH event=setup_code_issued", "HTTP stats", "WS stats"))]
         self.assertEqual(lines, [])
 
 

@@ -204,6 +204,12 @@ SessionView AuthService::view(const std::string& sessionId, uint32_t now) {
   return v;
 }
 
+uint32_t AuthService::sessionSerial(const std::string& sessionId, uint32_t now) {
+  if (account_.state() != AccountState::Ready || sessionId.empty()) return 0;
+  const Session* s = sessions_.find(sessionId, now, false);
+  return s != nullptr ? s->serial : 0;
+}
+
 AuthStatus AuthService::logout(const std::string& sessionId, uint32_t now) {
   const Session* s = sessions_.find(sessionId, now, false);
   if (s == nullptr) return AuthStatus::Unauthenticated;

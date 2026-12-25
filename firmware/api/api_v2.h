@@ -47,6 +47,7 @@ struct SystemInfo {
   uint32_t storageUsed = 0;
   std::string networkState;
   std::string ip;
+  int rssi = 0;  // dBm, 0 = unknown / not connected (M4b)
 };
 
 // State of the service behind each slot this boot: "ready", "failed" or "absent".
@@ -82,6 +83,9 @@ struct Sources {
   // Active source (empty = radio, the only source of this image). Selection actions for a
   // source without a list answer 409 unsupported_for_source.
   std::function<core::Source()> source = nullptr;
+  // M4b: WebSocket table of the HTTP server (nullptr = no /api/v2/ws). The router checks its
+  // limit before answering 101; the state itself comes from api/ws_feed (StateFeed).
+  net::WsServer* ws = nullptr;
 };
 
 using Response = net::HttpResponse;
@@ -124,6 +128,10 @@ struct AudioExtras {
 std::string audioJson(const audio::Snapshot& s, const char* stationName = nullptr, const AudioExtras* extra = nullptr);
 // GET /api/v2/settings (no secrets).
 std::string settingsJson(const Sources& src);
+// Shared by GET /api/v2/audio and the WebSocket state (one writer per object, M4b).
+class JsonWriter;
+void writeLevel(JsonWriter& w, const audio::LevelView& l, bool transition, const uint8_t* applied);
+void writeSelection(JsonWriter& w, const radio::SelectionView& v, const char* name);
 // Administrator only (contains the URLs).
 std::string stationsJson(const Sources& src);
 
