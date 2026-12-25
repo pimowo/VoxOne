@@ -2,6 +2,8 @@
 // router (api/api_v2) and auth service (auth/) with the generated web assets, on 127.0.0.1.
 // Usage: host_api_server <data_dir> [--iterations N] [--idle-ms N] [--max-age-ms N]
 //                                   [--sessions N] [--setup-valid-ms N] [--request-timeout-ms N]
+//                                   [--http-idle-ms N] [--queue-ms N] [--reclaim-idle-ms N] [--max-conns N] [--max-queued N]
+//                                   [--max-sockets N] [--max-requests N]   (HTTP server limits)
 // Prints "LISTENING <port> load=<status> account=<state>" on stdout. The host stand-in for the
 // device display: the one-time setup code is written to <data_dir>/display_setup_code (outside
 // the emulated LittleFS tree) and never printed. Auth events go to stderr (no secrets).
@@ -162,6 +164,13 @@ int main(int argc, char** argv) {
   voxone::api::Router router(src);
   voxone::net::ServerLimits limits;
   limits.requestTimeoutMs = argValue(argc, argv, "--request-timeout-ms", limits.requestTimeoutMs);
+  limits.idleTimeoutMs = argValue(argc, argv, "--http-idle-ms", limits.idleTimeoutMs);
+  limits.queueTimeoutMs = argValue(argc, argv, "--queue-ms", limits.queueTimeoutMs);
+  limits.reclaimIdleMs = argValue(argc, argv, "--reclaim-idle-ms", limits.reclaimIdleMs);
+  limits.maxConnections = argValue(argc, argv, "--max-conns", static_cast<uint32_t>(limits.maxConnections));
+  limits.maxQueued = argValue(argc, argv, "--max-queued", static_cast<uint32_t>(limits.maxQueued));
+  limits.maxSockets = argValue(argc, argv, "--max-sockets", static_cast<uint32_t>(limits.maxSockets));
+  limits.maxRequestsPerConnection = argValue(argc, argv, "--max-requests", limits.maxRequestsPerConnection);
   voxone::net::HttpServer server(router, nowMs, limits);
   if (!server.begin(0, true)) {
     std::perror("listen");
@@ -176,7 +185,10 @@ int main(int argc, char** argv) {
   audioStop = true;
   audioOwner.join();
   const voxone::net::ServerStats& st = server.stats();
-  std::fprintf(stderr, "HTTP stats accepted=%u served=%u rejected=%u timeouts=%u malformed=%u\n", st.accepted,
-               st.served, st.rejected, st.timeouts, st.malformed);
+  std::fprintf(stderr,
+               "HTTP stats accepted=%u served=%u rejected=%u timeouts=%u malformed=%u reused=%u queued=%u busy=%u "
+               "evicted=%u idle_closed=%u peer_closed=%u conns_max=%u\n",
+               st.accepted, st.served, st.rejected, st.timeouts, st.malformed, st.reused, st.queued, st.busy,
+               st.evicted, st.idleClosed, st.peerClosed, st.openMax);
   return 0;
 }

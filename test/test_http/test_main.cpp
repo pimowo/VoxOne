@@ -1,6 +1,6 @@
-// Host test (M2c): HTTP head parser limits, strict JSON reader, and the router's decision order
-// on the head alone (404 -> 405 -> origin -> session/CSRF -> 415 -> 413) with a real AuthService
-// on a memory file system and a fake clock.
+// Host test (M2c): HTTP head parser limits, the keep-alive decision (G2-HTTP), strict JSON
+// reader, and the router's decision order on the head alone (404 -> 405 -> origin ->
+// session/CSRF -> 415 -> 413) with a real AuthService on a memory file system and a fake clock.
 #include <unity.h>
 
 #include <string>
@@ -12,6 +12,7 @@
 #include "board/board.h"
 #include "config/settings_store.h"
 #include "net/http_parser.h"
+#include "net/http_server.h"
 #include "support/memory_fs.h"
 #include "support/pbkdf2_ref.h"
 
@@ -75,6 +76,23 @@ void test_parser_rejects() {
   for (int i = 0; i < 30; ++i) many += "X-" + std::to_string(i) + ": 1\r\n";
   TEST_ASSERT_EQUAL(431, parse(many + "\r\n"));
   TEST_ASSERT_EQUAL(431, parse("GET / HTTP/1.1\r\nHost: a\r\nX: " + std::string(2100, 'a') + "\r\n\r\n"));
+}
+
+// G2-HTTP: the connection decision after a fully read request.
+void test_keep_alive_decision() {
+  const auto keeps = [](const std::string& head) {
+    net::HttpRequest q;
+    TEST_ASSERT_EQUAL(0, parse(head, q));
+    return net::requestKeepsAlive(q);
+  };
+  TEST_ASSERT_TRUE(keeps("GET / HTTP/1.1\r\nHost: a\r\n\r\n"));
+  TEST_ASSERT_TRUE(keeps("GET / HTTP/1.1\r\nHost: a\r\nConnection: keep-alive\r\n\r\n"));
+  TEST_ASSERT_FALSE(keeps("GET / HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n"));
+  TEST_ASSERT_FALSE(keeps("GET / HTTP/1.1\r\nHost: a\r\nConnection: Keep-Alive , CLOSE\r\n\r\n"));
+  TEST_ASSERT_FALSE(keeps("GET / HTTP/1.1\r\nHost: a\r\nConnection: te\r\nConnection: close\r\n\r\n"));
+  TEST_ASSERT_TRUE(keeps("GET / HTTP/1.1\r\nHost: a\r\nConnection: closed, xclose\r\n\r\n"));
+  TEST_ASSERT_FALSE(keeps("GET / HTTP/1.0\r\n\r\n"));
+  TEST_ASSERT_FALSE(keeps("GET / HTTP/1.0\r\nConnection: keep-alive\r\n\r\n"));  // 1.0: always closes
 }
 
 void test_json_reader() {
@@ -273,6 +291,7 @@ int main() {
   UNITY_BEGIN();
   RUN_TEST(test_parser_accepts_the_subset);
   RUN_TEST(test_parser_rejects);
+  RUN_TEST(test_keep_alive_decision);
   RUN_TEST(test_json_reader);
   RUN_TEST(test_router_decides_on_the_head);
   RUN_TEST(test_router_config_write);

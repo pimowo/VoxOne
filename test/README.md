@@ -50,5 +50,17 @@ M3b-3: `py/test_l0_radio_eval.py` sprawdza ocenę startu stacji używaną przez 
 bez postępu, „zamrożona” migawka, pierwotna reguła M3b-2 co 0,5 s) — nieudany krok HIL zawsze
 mówi, które podkryterium zawiodło.
 
+G2-HTTP (VOX-GEN2-12): `http/test_http_connections.py` sprawdza cykl życia połączeń serwera na
+prawdziwych gniazdach hosta:
+- keep-alive z poprawnymi `Content-Length`/`Connection`/`Keep-Alive`, `HTTP/1.0` i
+  `Connection: close`, pipelining;
+- cisza po bezczynności, limit żądań na połączenie, zamykanie po błędach i nieprzeczytanym ciele;
+- sloty, kolejka i `503` z `Retry-After`, przejęcie bezczynnego keep-alive;
+- wolni klienci obok pollerów 10 Hz;
+- sesja i CSRF na współdzielonym połączeniu (sesja idzie za cookie, nie za połączeniem).
+
+Klienci obciążenia są w `hil/http_load.py` (wspólni dla testu hosta i HIL), a
+`hil/http_browser_poll.mjs` to Chromium odpytujący stronę urządzenia w HIL.
+
 Testy GEN1 (125) i bramka G1–G7 pozostają na tagu `gen1-r11c-hw07`. Manifest przyjmie je
 później jako kolejne wpisy z własnym `area`.
