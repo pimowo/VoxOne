@@ -39,15 +39,21 @@ HIL na stanowisku L0; brakujące warstwy (UI Core, wejścia, menu, BT, DLNA, HA)
   bezczynnych połączeń, brak półzamknięcia przy zamykanych odpowiedziach.
 - Repozytorium ma jedną gałąź `main`; kod GEN1 nie jest na niej kompilowany.
 
+### Removed
+
+- Drzewo aplikacji GEN1 (`src/`, dawne WWW `data/www`, profile DIN0/S0/M0/L0) z gałęzi `main`;
+  pozostaje dostępne pod tagiem `gen1-r11c-hw07`.
+
 ### Fixed
 
 - Stos `audioCtl` 12 KiB; factory reset czyści całą partycję danych GEN2 bez panic WDT;
   wczesne ponowne łączenie strumienia po świeżej utracie Wi-Fi (`network_stall`).
 
-### Removed
+### Security
 
-- Drzewo aplikacji GEN1 (`src/`, dawne WWW `data/www`, profile DIN0/S0/M0/L0) z gałęzi `main`;
-  pozostaje dostępne pod tagiem `gen1-r11c-hw07`.
+- Historia sprzed pierwszej publikacji (od `c6e67ee`) oczyszczona z rzeczywistych identyfikatorów
+  stanowiska (adresy MAC, adresy LAN, numery seryjne USB); dokumentacja używa wartości syntetycznych
+  (D062, [docs/HISTORY.md](docs/HISTORY.md#rel02-sanitizacja)).
 
 [Unreleased]: https://github.com/pimowo/VoxOne/compare/2.0.0...main
 [2.0.0]: https://github.com/pimowo/VoxOne/releases/tag/2.0.0

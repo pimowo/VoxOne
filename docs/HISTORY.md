@@ -1136,6 +1136,9 @@ Dawna sekcja: 4. Backlog / Inne. Pierwotny tekst poniżej zachowano bez skracani
       historyczne commity z takimi danymi wymagają kontrolowanego przepisania
       historii; do tego czasu nie wypychać przygotowywanej gałęzi audytowej.
 
+Wykonanie części dotyczącej niepublicznej historii: [Sanitizacja historii przed pierwszą
+publikacją](#rel02-sanitizacja).
+
 ### D063
 
 Dawna sekcja: 4. Backlog / Inne. Pierwotny tekst poniżej zachowano bez skracania:
@@ -1439,3 +1442,70 @@ Dopisano wyłącznie test natywny `test/id3_metadata_contract_native.py`; firmwa
 Zachowano osobny niezakwalifikowany punkt R10C i snapshot bezpośrednio przed R10D. W R10B/R10C test produkcyjnego parsera wykazał błędne callbacki metadanych. R10D zmienia wyłącznie cztery linie `Audio::showID3Tag`: TT2→tytuł, TP1→wykonawca, TAL→album i TIT2→tytuł; TALB/TPE1 pozostają poprawne. Player, Behavior Contract, SPIFFS, VoxOneBT i zależności są niezmienione. RED R10C i GREEN R10D na tym samym teście PASS po poprawce. Aktualny zamrożony harness R10D pod ASan/UBSan przeszedł syntetyczne ID3v2.2/v2.3/v2.4, MP3 bez ID3 oraz oryginalne index221/222/223, w tym dużą PIC/APIC i granicę MPEG. Pierwszy pozorny FAIL APIC wynikał z warunku zakończenia harnessu; jego log zachowano, poprawiony przebieg i późniejszy zamrożony harness mają PASS. Snapshot 751 plików źródłowych był identyczny po pełnej bramce.
 
 Pełne `tools/verify.ps1` w tmux z zatwierdzonym `VOXONE_TEST_RUNTIME_ROOT=/data/voxone/verify-runtime.Du4tnU` zakończyło się **RESULT: PASS, exit 0**: 220 native, standardowe ASan/UBSan, Chromium, HIL diagnostics z pełną walidacją runtime, SPIFFS/WWW, MAIN DIN0/S0/M0/L0 4/4 i walidacja obrazów. Osobny MAIN↔VoxOneBT PROTO2 PASS, exit 0. MAIN BIN względem R10C wzrosły o +288/+272/+128/+112 B (DIN0/S0/M0/L0), `data+bss` ELF o +40/+40/+60/+60 B. Zapisano osobny pakiet czterech MAIN BIN, manifest, sumy SHA256, snapshot źródeł, porównanie zasobów, RED/GREEN, rollback R9 i macierz D090. Pakiet pozostaje **UNQUALIFIED / PARTIAL**, ponieważ brak obowiązkowych prób uszkodzonych/niepełnych ID3, EOF, pełnych granic i zawinięcia ringu, długiego pomiaru pamięci, Unicode, renderowania okładki, pełnego strumieniowania i fizycznego PCM. Nie flashowano, nie wykonano OTA, commit ani push; D090 i D088 OPEN, R10D nie jest Stable. [Raport, macierz i artefakty](../../../voxone-hil/VOXONE-R10D-ID3-UNQUALIFIED-20261211T160603Z/REPORT.md).
+
+## Sanitizacja historii przed pierwszą publikacją (D062, VOX-REL-02, 2026-12-25)
+
+<a id="rel02-sanitizacja"></a>Przed pierwszym publicznym pushem `main` przepisano wyłącznie niepubliczny
+zakres `c6e67ee..main` (42 commity, w tym zamrożenie GEN1 i tag `gen1-r11c-hw07`). Publiczny przodek
+`c6e67ee573f9` i cała wcześniejsza historia są niezmienione, więc push pozostaje fast-forward.
+
+- Zamiana mechaniczna, tylko w `docs/`, `test/` i plikach `*.md` w katalogu głównym: rzeczywiste adresy MAC
+  (także zapis z `-`, bez separatorów i końcówki w nazwach `VoxOne-…`/`VoxOneBT-…`) → `02:00:00:00:00:0N`,
+  adresy LAN stanowiska → `192.0.2.N` (RFC 5737), numery seryjne adapterów USB → `5B000000NN`/`A00000NN`.
+  Kod (`scripts/`, `firmware/`, `src/`, `web/`), `reports/`, `reference/` i `third_party/` nie były
+  zmieniane. Autorzy, daty, kolejność i pozostała treść commitów są bez zmian; w opisach commitów
+  skrócone SHA z tego zakresu zamieniono na nowe.
+- Tabela rzeczywistych wartości i pełna mapa SHA są wyłącznie w prywatnym archiwum OWNER poza repozytorium.
+- Już opublikowana historia (do `c6e67ee`) nadal zawiera dawne identyfikatory; nie była przepisywana.
+- **Raporty HIL w `reports/`, pakiety dowodowe `voxone-hil` poza repo oraz odwołania do SHA i `build=` w
+  dokumentach sprzed tej daty (np. `ffeded0`, `33469d7`, `87cbb59`, `c2d39d4`) dotyczą historii przed
+  sanitizacją.** Odpowiednik w obecnej historii podaje tabela poniżej (dotyczy commitów po `c6e67ee`;
+  starsze SHA są niezmienione). Obraz `c2d39d44fb4e-dirty` z VOX-REL-01 nie jest wydaniem.
+
+Tag `gen1-r11c-hw07`: dawniej `1f2691e7605a`, teraz commit `8c5804b12be4` (to samo zamrożone drzewo GEN1 z
+zamienionymi identyfikatorami). Tag `2.0.0` utworzono po sanitizacji, na końcowym commicie VOX-REL-02.
+
+| # | Stary SHA (przed sanitizacją) | Nowy SHA | Data | Opis commita |
+|---:|---|---|---|---|
+| 1 | `ba19edfe1710` | `ba19edfe1710` (bez zmian) | 2026-11-21 | fix(ui): restore SSD1322 player scrolling with shared runtime |
+| 2 | `b9873a952026` | `bf6c7d0948b2` | 2026-11-21 | fix(ui): align display capabilities with compiled backends |
+| 3 | `29c844a131f8` | `2e62ef926316` | 2026-11-21 | refactor(ui): unify display audio data model |
+| 4 | `c487bb264eb8` | `50a7e2da6eed` | 2026-11-22 | refactor(ui): keep player control out of renderer |
+| 5 | `a03909af9beb` | `add4168993d2` | 2026-11-22 | refactor(display): extract update progress widgets |
+| 6 | `7f49d37d4968` | `bb4e5e2037af` | 2026-11-22 | fix(display): fail closed on backend init errors |
+| 7 | `6b492a44320f` | `14970f4eac04` | 2026-11-22 | feat(display): enable SSD1322 runtime on L0 |
+| 8 | `fd16b27263cb` | `03c7429566ee` | 2026-11-22 | feat(display): add SSD1322 hi-fi player |
+| 9 | `e1aa37798f7a` | `d6454290245b` | 2026-11-22 | fix(audio): commit PCM display telemetry contract |
+| 10 | `85e5bdf874a8` | `60f194d8a3d0` | 2026-11-22 | fix(m0): commit BT and SSD1322 baseline |
+| 11 | `42b7926b5fc7` | `07bbcf53e5dd` | 2026-11-22 | fix(verify): make clean checkout validation self-contained |
+| 12 | `1f2691e7605a` | `8c5804b12be4` | 2026-12-23 | chore(gen1): freeze cleaned GEN1 tree after HW-02..HW-07 |
+| 13 | `799f37823948` | `54f40cd29cf3` | 2026-12-23 | feat(gen2): M2a skeleton - voxone-bench boot, ST7796S 180° default, audioI2S 4.0.1+P0-P9 vendored |
+| 14 | `d0c003ac86ec` | `70a958a86c65` | 2026-12-23 | feat(gen2): M2b - LittleFS data partition, hardware config v1, capability catalog, read-only API v2 + "Sprzęt" page, test gate |
+| 15 | `91090dffb737` | `e75f76a801f1` | 2026-12-24 | feat(gen2): bench-only Wi-Fi provisioning over the USB console into RAM (G2-NET-HIL) |
+| 16 | `83557f37571e` | `616d84cbd3d8` | 2026-12-24 | docs(todo): close G2-NET-HIL (L0 HTTP/WWW over RAM-provisioned Wi-Fi passed) |
+| 17 | `a334f76a501d` | `830a46162b96` | 2026-12-24 | feat(gen2): M3a - AudioService on ESP32-audioI2S 4.0.1+P0-P9, stream watchdog, bench console control, read-only /api/v2/audio |
+| 18 | `fb9f96201ed2` | `81ed53762d05` | 2026-12-24 | fix(gen2): M3a - deliver queued library events before classifying a stopped source |
+| 19 | `66ddf58eab60` | `5e708e0746d8` | 2026-12-24 | docs(todo): close G2-AUDIO-HIL (M3a on L0 passed, OWNER listening confirmed); M3b items kept |
+| 20 | `568a98021f75` | `484939150cfa` | 2026-12-24 | feat(gen2): M3b-1 - Stable 1.0 catalog, config v2, audio error policy, backoff, network wait, progress watchdog, P10 |
+| 21 | `47f35c6de121` | `83b3271f7dd7` | 2026-12-24 | test(gen2): L0 HTTP audio check looks for URL values, not the httpStatus key |
+| 22 | `bdce6bf6538e` | `ad2b50cd6899` | 2026-12-24 | docs(todo): G2-AUDIO M3b-1 passed on L0 (VOXONE-GEN2-08-M3B1); M3b-2 remainder kept |
+| 23 | `00f00217e9a0` | `ced0603b3933` | 2026-12-24 | feat(gen2): M2c - local administrator auth, sessions, CSRF, limiter, socket HTTP server, audio_out write |
+| 24 | `ffeded0d34d5` | `be932023943d` | 2026-12-24 | fix(gen2): M2c - PBKDF2 8000 iterations (measured on L0), limiter times taken after the KDF |
+| 25 | `a918c82229d9` | `53cd8aee0efc` | 2026-12-24 | docs(todo): G2-AUTH M2c passed on L0 (VOXONE-GEN2-09-M2C); OWNER TFT check and decisions kept |
+| 26 | `288a8c952c1f` | `2215e74a18e1` | 2026-12-24 | feat(gen2): M3b-2 - radio stations, playback queue and authenticated playback API |
+| 27 | `b5c530b64c92` | `eabe5f07b827` | 2026-12-24 | diag(gen2): library input buffer fill in BackendStatus and the bench status line (buf=) |
+| 28 | `c5a0f21a7cf2` | `528939ad1d48` | 2026-12-24 | fix(gen2): M3b-2 - early reconnect of a regular stream after a fresh Wi-Fi loss (network_stall) |
+| 29 | `e2c8ee202e2c` | `6aa738776c22` | 2026-12-24 | test(gen2): M3b-2 - L0 radio HIL procedure and the bench-only VXFAULT1 stations-corrupt line |
+| 30 | `a3c80d3b997a` | `a020d24c619a` | 2026-12-25 | docs(todo): G2-AUDIO M3b-2 passed on L0 (VOXONE-GEN2-10-M3B2); only the open remainder kept |
+| 31 | `6d2b8a33ad20` | `46445e5b42ee` | 2026-12-25 | fix(gen2): M3b-3 - audioCtl stack 12 KiB, tick-gap diagnostic, factory reset wipes the whole GEN2 data partition |
+| 32 | `b93bf4630298` | `91c273c6bbcb` | 2026-12-25 | test(gen2): M3b-3 - start-of-station evaluation with every sub-criterion and the raw series |
+| 33 | `a0a6be434aa9` | `191e3fb8bc16` | 2026-12-25 | fix(gen2): M3b-3 - factory reset wipe without touching the WDT (panic on L0), lwIP diagnostics in HTTPSTAT |
+| 34 | `e62c6c3d0751` | `b326b6584633` | 2026-12-25 | test(gen2): M3b-3 - start criterion from L0 measurements (gap <= 1500 ms), every sub-criterion kept |
+| 35 | `b9b54b69a171` | `293e5d32d597` | 2026-12-25 | docs(todo): M3b-3 closes the audioCtl stack and the factory-reset flash items; HLS/10 s values, G2-HTTP |
+| 36 | `90000f6842fd` | `522b145ccfbe` | 2026-12-25 | fix(gen2): G2-HTTP - keep-alive, bounded slots/queue/503, idle reclaim, low-priority HTTP PCBs, http stack 12 KiB |
+| 37 | `4e4968c4e259` | `928cbaabdea8` | 2026-12-25 | test(gen2): G2-HTTP - connection lifecycle host tests, HIL load clients and Chromium poller |
+| 38 | `33469d76133e` | `99924c1b31b9` | 2026-12-25 | fix(gen2): G2-HTTP - no half-close on closing responses, drop TCP_PRIO_MIN for HTTP PCBs |
+| 39 | `87cbb59c7790` | `29906f485322` | 2026-12-25 | docs(todo): G2-HTTP closed - reproduced, fixed and verified on L0 (99924c1) |
+| 40 | `c2d39d44fb4e` | `0c64d36a6e74` | 2026-12-25 | docs(gen2): UX norm for Stable 1.0 - decisions, contract, UI Core, layouts, WWW, supplement audit |
+| 41 | `59a440945d41` | `590bda3630f9` | 2026-12-25 | chore(release): 2.0.0 - single main branch, VERSION as the only product version, CHANGELOG |
+| 42 | `bc487d42b368` | `35f253cc08fe` | 2026-12-25 | docs(todo): REL-PUSH - first public push of main and tags blocked by D062 (OWNER 2026-12-25) |

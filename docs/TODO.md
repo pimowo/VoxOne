@@ -8,12 +8,13 @@ Jedyne kanoniczne otwarte zadania. ID są trwałe. Każdy odsyłacz prowadzi do 
 Zadania GEN1 poniżej dotyczą kodu zamrożonego na tagu `gen1-r11c-hw07`; na `main` (GEN2)
 ten kod nie istnieje. Wersjonowanie i checkpointy: [gen2/VERSIONING.md](gen2/VERSIONING.md).
 
-- [ ] <a id="rel-push"></a> **REL-PUSH** Pozostałość po VOX-REL-01 (konsolidacja do `main`, `VERSION`
-  2.0.0, CHANGELOG i VERSIONING zrobione lokalnie): pierwszy push `main` oraz tagów
-  `gen1-r11c-hw07` i `2.0.0` na publiczny `origin` (bez force), potem kontrola
-  `git ls-remote --heads --tags origin`. **Zablokowane przez [D062](#d062)** (decyzja OWNER
-  2026-12-25). Tag `2.0.0` jest lokalny i tymczasowy: po sanitizacji historii utworzyć go
-  ponownie na przepisanym commicie (tag z adnotacją).
+- [ ] <a id="rel-push"></a> **REL-PUSH** Pozostałość po VOX-REL-01/02 (konsolidacja do `main`, `VERSION`
+  2.0.0, CHANGELOG, VERSIONING i sanitizacja niepublicznego zakresu historii zrobione lokalnie, zob.
+  [HISTORY](HISTORY.md#rel02-sanitizacja)): pierwszy push `main` oraz tagów `gen1-r11c-hw07` i `2.0.0`
+  na publiczny `origin` (bez force), potem kontrola `git ls-remote --heads --tags origin`. **Czeka na
+  osobne polecenie OWNER**; OWNER decyduje też, czy pozostałość [D062](#d062) musi być zamknięta przed
+  pushem. Po pushu: decyzja o usunięciu obcej zdalnej gałęzi `ai-core-audit` (1 unikalny commit-snapshot,
+  kopia w prywatnym bundle).
 
 - [ ] <a id="g2-auth"></a> **G2-AUTH** (M2c) Pozostałość po VOX-GEN2-09 (konto administratora,
   sesje, CSRF, limiter, serwer HTTP bez Arduino `WebServer`, `PUT /api/v2/config/hardware`
@@ -402,13 +403,14 @@ ten kod nie istnieje. Wersjonowanie i checkpointy: [gen2/VERSIONING.md](gen2/VER
   zdecydować, czy już opublikowane historyczne commity z takimi danymi wymagają kontrolowanego przepisania
   historii; do tego czasu nie wypychać przygotowywanej gałęzi audytowej. [Pełny zakres, warunki i
   dowody](HISTORY.md#d062).
-  **Blokuje [REL-PUSH](#rel-push)** (OWNER 2026-12-25): 41 niepublicznych commitów `origin/main..main`
-  wnosi 6 adresów MAC urządzeń, modułu BT i peera BT oraz 3 adresy LAN, których nie ma w
-  publicznej historii (`docs/HISTORY.md`, `TODO.md`, `HIL_LAB.md`, `M0_CLEAN_INSTALL_PREPARATION.md`,
-  `M0_DIN0_CLEAN_INSTALL.md`, `test/dlna_server_preference_native.cpp`); sekretów brak. Sama poprawka
-  drzewa nie wystarcza. Do zrobienia po zgodzie OWNER na przepisanie wyłącznie niepublicznego zakresu:
-  backup referencji (bundle), zamiana na wartości syntetyczne w całym zakresie z zachowaniem
-  publicznego `origin/main`, ponowny skan, mapa starych SHA, bramka testów, potem REL-PUSH.
+  Stan po VOX-REL-02 (2026-12-25): niepubliczny zakres `c6e67ee..main` przepisany, rzeczywiste MAC, adresy
+  LAN i numery seryjne USB w `docs/` i `test/` zastąpione syntetycznymi; dokumentacja w HEAD używa tylko
+  wartości syntetycznych ([HISTORY](HISTORY.md#rel02-sanitizacja), tabela stary → nowy SHA). Publiczna
+  historia do `c6e67ee` nadal zawiera dawne dane (bez przepisywania). Pozostaje: 27 raportów HIL w
+  `reports/` z identyfikatorami i ścieżkami operatora (już publiczne, zachowane bez zmian); domyślne
+  wartości stanowiska w `scripts/m0_flash_backup.py` i `scripts/security_enforce_hil.py` (już publiczne;
+  wymagają zmiany kodu na prywatny rejestr); bezwzględne ścieżki operatora w 8 dokumentach i 2 skryptach;
+  osobna decyzja o przepisaniu już opublikowanej historii.
 
 - [ ] <a id="d063"></a> **D063** Wyjaśnić historyczny problem ścieżki Raspberry -> M0 (timeout TCP, ARP FAILED), jeśli powróci:
   zebrać równoczesne GET bez proxy i ARP/TCP obu hostów oraz log routera. Nie traktować braku odpowiedzi jednego

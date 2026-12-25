@@ -6,6 +6,8 @@ Stan inwentaryzacji: 2026-12-03. Norma zachowania: [VOXONE_SPEC.md](VOXONE_SPEC.
 
 Poniższe aliasy `/dev/voxone/*` i odpowiadające im linki `/dev/serial/by-id/*` zostały odczytane na działającym bridge 2026-12-03. Wszystkie stanowiska są dostępne przez Raspberry Pi bez ręcznego przepinania. **Zawsze otwieraj istniejący alias `/dev/voxone/*`**. Sufiks `/dev/tty*` jest tylko migawką, może zmienić się po enumeracji i nie służy do wyboru celu. Nie zmieniaj mapowania ani konfiguracji portów bez wykrycia rzeczywistego problemu. Przed programowaniem rozwiąż alias i `by-id` do tego samego urządzenia oraz porównaj VID:PID, numer seryjny USB, profil i ROM MAC z właściwym prywatnym rejestrem i preflightem. Sam link USB nie potwierdza elektrycznego okablowania UART ani wersji wgranego firmware.
 
+Identyfikatory w tabeli (MAC w nazwach `by-id`, numery seryjne USB) i adresy LAN w tym dokumencie są syntetyczne (D062, 2026-12-25). Rzeczywiste wartości porównuje się wyłącznie z prywatnym rejestrem stanowiska (`docs/DEV_USB_PORTS.local.json`, poza git); aliasy `/dev/voxone/*`, VID:PID i role są rzeczywiste.
+
 | Profil/rola | Alias na bridge | Stały identyfikator `by-id` (nazwa po `usb-`) | USB VID:PID | TTY w tej migawce |
 |---|---|---|---|---|
 | DIN0 MAIN | `din0_mcu` | `Espressif_USB_JTAG_serial_debug_unit_02:00:00:00:00:03-if00` | `303a:1001` | `ttyACM7` |
