@@ -8,6 +8,13 @@ Jedyne kanoniczne otwarte zadania. ID są trwałe. Każdy odsyłacz prowadzi do 
 Zadania GEN1 poniżej dotyczą kodu zamrożonego na tagu `gen1-r11c-hw07`; na `main` (GEN2)
 ten kod nie istnieje. Wersjonowanie i checkpointy: [gen2/VERSIONING.md](gen2/VERSIONING.md).
 
+- [ ] <a id="rel-push"></a> **REL-PUSH** Pozostałość po VOX-REL-01 (konsolidacja do `main`, `VERSION`
+  2.0.0, CHANGELOG i VERSIONING zrobione lokalnie): pierwszy push `main` oraz tagów
+  `gen1-r11c-hw07` i `2.0.0` na publiczny `origin` (bez force), potem kontrola
+  `git ls-remote --heads --tags origin`. **Zablokowane przez [D062](#d062)** (decyzja OWNER
+  2026-12-25). Tag `2.0.0` jest lokalny i tymczasowy: po sanitizacji historii utworzyć go
+  ponownie na przepisanym commicie (tag z adnotacją).
+
 - [ ] <a id="g2-auth"></a> **G2-AUTH** (M2c) Pozostałość po VOX-GEN2-09 (konto administratora,
   sesje, CSRF, limiter, serwer HTTP bez Arduino `WebServer`, `PUT /api/v2/config/hardware`
   dla `audio_out`): potwierdzić przez OWNER, że kod `SETUP XXXXX-XXXXX` jest czytelny na TFT L0
@@ -395,6 +402,13 @@ ten kod nie istnieje. Wersjonowanie i checkpointy: [gen2/VERSIONING.md](gen2/VER
   zdecydować, czy już opublikowane historyczne commity z takimi danymi wymagają kontrolowanego przepisania
   historii; do tego czasu nie wypychać przygotowywanej gałęzi audytowej. [Pełny zakres, warunki i
   dowody](HISTORY.md#d062).
+  **Blokuje [REL-PUSH](#rel-push)** (OWNER 2026-12-25): 41 niepublicznych commitów `origin/main..main`
+  wnosi 6 adresów MAC urządzeń, modułu BT i peera BT oraz 3 adresy LAN, których nie ma w
+  publicznej historii (`docs/HISTORY.md`, `TODO.md`, `HIL_LAB.md`, `M0_CLEAN_INSTALL_PREPARATION.md`,
+  `M0_DIN0_CLEAN_INSTALL.md`, `test/dlna_server_preference_native.cpp`); sekretów brak. Sama poprawka
+  drzewa nie wystarcza. Do zrobienia po zgodzie OWNER na przepisanie wyłącznie niepublicznego zakresu:
+  backup referencji (bundle), zamiana na wartości syntetyczne w całym zakresie z zachowaniem
+  publicznego `origin/main`, ponowny skan, mapa starych SHA, bramka testów, potem REL-PUSH.
 
 - [ ] <a id="d063"></a> **D063** Wyjaśnić historyczny problem ścieżki Raspberry -> M0 (timeout TCP, ARP FAILED), jeśli powróci:
   zebrać równoczesne GET bez proxy i ARP/TCP obu hostów oraz log routera. Nie traktować braku odpowiedzi jednego
