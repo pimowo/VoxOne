@@ -11,9 +11,10 @@
 // the client sends "Connection: close", closes, stays idle for idleTimeoutMs or reaches
 // maxRequestsPerConnection. HTTP/1.0 requests, "Connection: close", every response the server
 // generates itself (400/408/413/414/431/501/505/503) and every rejection after the head
-// (unread body) close the connection: half-close, then the rest of the input is discarded for a
-// short time (never stored) so the client sees the answer instead of a reset. A client that
-// closes first is simply closed (no TIME_WAIT on the server side).
+// (unread body) close the connection: after the answer the rest of the input is discarded until
+// the client closes, for at most drainMs/drainBytes (never stored), then the socket is closed, so
+// the client sees the answer instead of a reset. No half-close (see startClose()). A client that
+// closes first leaves no TIME_WAIT on the server side.
 //
 // Limits: at most maxConnections connections are served at once; up to maxQueued further
 // accepted connections wait (not read) for a slot for at most queueTimeoutMs, then get 503 with
@@ -92,8 +93,6 @@ class HttpServer {
   // port 0 = any free port (host tests); loopbackOnly binds 127.0.0.1.
   bool begin(uint16_t port, bool loopbackOnly);
   uint16_t port() const { return port_; }
-  // Called with every accepted socket before it is served (device: lwIP PCB priority).
-  void setAcceptHook(std::function<void(int fd)> hook) { acceptHook_ = std::move(hook); }
   // Waits up to waitMs for socket activity, then advances every connection.
   void poll(uint32_t waitMs);
   size_t connections() const;
@@ -140,7 +139,6 @@ class HttpServer {
   HttpHandler& handler_;
   std::function<uint32_t()> clock_;
   ServerLimits limits_;
-  std::function<void(int)> acceptHook_;
   int listenFd_ = -1;
   uint16_t port_ = 0;
   uint32_t seq_ = 0;

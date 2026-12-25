@@ -215,8 +215,8 @@ przyczyny), `429 rate_limited` + `Retry-After`, `409 already_configured`,
     połączeniu i obsługuje je po kolei. Odpowiedź zawiera `Connection: keep-alive` i
     `Keep-Alive: timeout=5, max=<pozostało>`; `Content-Length` jest zawsze podany. Pipelining
     jest dozwolony: żądania obsługiwane są po kolei, a odpowiedzi idą w tej samej kolejności.
-  - **Zamknięcie** (`Connection: close`, zamknięcie półstronne, potem do 500 ms odrzucania
-    danych wejściowych):
+  - **Zamknięcie** (`Connection: close`; po odpowiedzi serwer odrzuca dane wejściowe, aż klient
+    zamknie, najwyżej 500 ms / 64 KiB, potem zamyka gniazdo; bez zamknięcia półstronnego):
     - `HTTP/1.0` (zawsze);
     - nagłówek `Connection: close`;
     - limit 1000 żądań na połączenie;
@@ -242,13 +242,15 @@ przyczyny), `429 rate_limited` + `Retry-After`, `409 already_configured`,
   - **Sesja nie jest związana z połączeniem:** każde żądanie jest uwierzytelniane osobno po
     cookie i CSRF. Bufory żądania (ciało, nagłówki z cookie/CSRF) są zerowane po każdej
     odpowiedzi.
-  - **PCB lwIP (tylko urządzenie):** zaakceptowane połączenie HTTP dostaje priorytet
-    `TCP_PRIO_MIN`. Gdy wszystkie 16 PCB są zajęte i żaden nie jest w TIME_WAIT/LAST_ACK/CLOSING,
-    `tcp_alloc()` lwIP przerywa najdłużej nieaktywny PCB o niższym priorytecie. Pozostałości
-    połączeń HTTP (np. FIN_WAIT_2 czekające do 20 s na FIN klienta, który się spóźnia) ustępują
-    więc nowemu klientowi i strumieniowi audio. Bez tego przy częstych nowych połączeniach pula
-    się wyczerpywała i lwIP odrzucał nowe SYN (VOX-GEN2-12). TIME_WAIT po stronie zamykającego
-    pierwszego pozostaje normalnym zachowaniem TCP (bez `SO_LINGER`/RST w kodzie serwera).
+  - **PCB lwIP (tylko urządzenie):** serwer nie zmienia priorytetów PCB ani TIME_WAIT i nie
+    używa `SO_LINGER`/RST. Przy pełnej puli 16 PCB `tcp_alloc()` lwIP (ESP-IDF 5.5) sam
+    zwalnia najstarszy PCB w TIME_WAIT, LAST_ACK, CLOSING, FIN_WAIT_2 lub FIN_WAIT_1. Dlatego
+    pozostałości zamkniętych gniazd nie blokują nowych SYN. Dopóki gniazdo jest otwarte, jego PCB
+    jest tylko w ESTABLISHED lub CLOSE_WAIT (bez `shutdown(SHUT_WR)`). Powód (VOX-GEN2-12, L0):
+    gniazdo półzamknięte po FIN klienta ma PCB w TIME_WAIT. lwIP może go zwolnić dla nowego
+    połączenia bez powiadomienia gniazda. Wtedy kolejne `recv()`/`close()` trafiały w nowe
+    połączenie (zamknięte bez odpowiedzi) albo w zwolnioną pamięć (panic). Priorytet
+    `TCP_PRIO_MIN` dla PCB HTTP dokładał ofiary `tcp_kill_prio`, więc go wycofano.
   - Stos zadania `http`: 12 KiB (8 KiB dawało w M3b-3 min. 3284 B zapasu).
 - Logi `AUTH event=…` zawierają tylko zdarzenia (`login_ok session=N`, `login_fail failures=N`,
   `login_rate_limited`, `csrf_reject`, `logout`, `password_changed`, `setup_ok`,
@@ -261,10 +263,8 @@ przyczyny), `429 rate_limited` + `Retry-After`, `409 already_configured`,
     - `reused` (żądania na utrzymanym połączeniu), `queued`, `busy` (503), `evicted`,
       `idle_closed`, `peer_closed`;
     - bieżące `conns` (gniazda serwera), `serving`, `waiting`, `conns_max`;
-    - `lowprio_set`/`lowprio_miss` (oznaczenie PCB);
   - lwIP: `sockets=<otwarte>/<max>`, PCB `tcp` (lista aktywnych), `est`, `fin`
-    (`fin1`+`fin2`+`lastack`), `cw`, `syn`, `tw` (TIME_WAIT), `lowprio` (aktywne PCB HTTP) i
-    `pcb_max`.
+    (`fin1`+`fin2`+`lastack`), `cw`, `syn`, `tw` (TIME_WAIT) i `pcb_max`.
 
 ## Radio: stacje i odtwarzanie (M3b-2)
 

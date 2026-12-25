@@ -87,8 +87,6 @@ voxone::auth::AuthService* gAuth = nullptr;
 SemaphoreHandle_t gApiMutex = nullptr;  // request handling vs. factory reset and the TFT notice
 TaskHandle_t gHttpTask = nullptr;
 voxone::net::HttpServer* gHttp = nullptr;
-uint32_t gHttpLowPrio = 0;      // accepted connections whose PCB got TCP_PRIO_MIN
-uint32_t gHttpLowPrioMiss = 0;  // PCB not found (connection already gone)
 bool gPanelUp = false;
 bool gHttpUp = false;
 std::string gNotice;  // setup code line currently on the TFT
@@ -165,13 +163,6 @@ void httpTask(void*) {
   limits.maxQueued = 2;
   limits.maxSockets = 8;
   static voxone::net::HttpServer server(handler, [] { return static_cast<uint32_t>(millis()); }, limits);
-  server.setAcceptHook([](int fd) {
-    if (voxone::net::markReclaimable(fd)) {
-      ++gHttpLowPrio;
-    } else {
-      ++gHttpLowPrioMiss;
-    }
-  });
   if (!server.begin(80, false)) {
     printLine("NET http=failed reason=listen");
     vTaskDelete(nullptr);
@@ -189,9 +180,8 @@ void printHttpStat() {
   const voxone::net::LwipCounts lw = voxone::net::lwipCounts();
   Serial.printf("HTTPSTAT accepted=%lu served=%lu rejected=%lu timeouts=%lu malformed=%lu stack_free=%lu "
                 "accept_err=%lu accept_errno=%d select_err=%lu reused=%lu queued=%lu busy=%lu evicted=%lu "
-                "idle_closed=%lu peer_closed=%lu conns=%lu serving=%lu waiting=%lu conns_max=%lu lowprio_set=%lu "
-                "lowprio_miss=%lu sockets=%u/%u tcp=%u est=%u fin=%u fin1=%u fin2=%u lastack=%u cw=%u syn=%u "
-                "tw=%u lowprio=%u pcb_max=%u\n",
+                "idle_closed=%lu peer_closed=%lu conns=%lu serving=%lu waiting=%lu conns_max=%lu sockets=%u/%u tcp=%u est=%u fin=%u fin1=%u fin2=%u lastack=%u cw=%u syn=%u "
+                "tw=%u pcb_max=%u\n",
                 static_cast<unsigned long>(st.accepted), static_cast<unsigned long>(st.served),
                 static_cast<unsigned long>(st.rejected), static_cast<unsigned long>(st.timeouts),
                 static_cast<unsigned long>(st.malformed),
@@ -202,9 +192,8 @@ void printHttpStat() {
                 static_cast<unsigned long>(st.evicted), static_cast<unsigned long>(st.idleClosed),
                 static_cast<unsigned long>(st.peerClosed), static_cast<unsigned long>(st.openNow),
                 static_cast<unsigned long>(st.servingNow), static_cast<unsigned long>(st.queuedNow),
-                static_cast<unsigned long>(st.openMax), static_cast<unsigned long>(gHttpLowPrio),
-                static_cast<unsigned long>(gHttpLowPrioMiss), lw.sockets, lw.maxSockets, lw.active, lw.established,
-                lw.finWait, lw.finWait1, lw.finWait2, lw.lastAck, lw.closeWait, lw.synRcvd, lw.timeWait, lw.lowPrio,
+                static_cast<unsigned long>(st.openMax), lw.sockets, lw.maxSockets, lw.active, lw.established,
+                lw.finWait, lw.finWait1, lw.finWait2, lw.lastAck, lw.closeWait, lw.synRcvd, lw.timeWait,
                 lw.maxPcbs);
 }
 

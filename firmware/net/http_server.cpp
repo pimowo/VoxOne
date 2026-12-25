@@ -128,7 +128,6 @@ void HttpServer::acceptOne(uint32_t now) {
     return;
   }
   setNonBlocking(fd);
-  if (acceptHook_) acceptHook_(fd);
   size_t inSlots = 0;
   bool waiting = false;
   for (const Conn& o : conns_) {
@@ -161,8 +160,13 @@ void HttpServer::resetRequest(Conn& c) {
   c.maxBody = 0;
 }
 
+// No shutdown(SHUT_WR) here (VOX-GEN2-12): a half-closed socket whose PCB then gets the client's
+// FIN sits in TIME_WAIT while still attached, and lwIP's tcp_alloc() may free such a PCB for a new
+// connection (pool full) without telling the socket. Its next recv()/close() then hit the new
+// connection (closed without an answer) or freed memory (panic on L0). Without the half-close an
+// attached PCB is only ESTABLISHED or CLOSE_WAIT, which tcp_alloc() never reclaims; the FIN goes
+// out with close(), after which the PCB is no longer the socket's.
 void HttpServer::startClose(Conn& c, uint32_t now) {
-  ::shutdown(c.fd, SHUT_WR);
   resetRequest(c);
   wipe(c.in);
   c.in.shrink_to_fit();

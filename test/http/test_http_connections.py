@@ -2,11 +2,12 @@
 
 Against the host API server (real sockets on 127.0.0.1, the firmware server, router and auth):
 keep-alive with correct Content-Length/Connection/Keep-Alive headers, HTTP/1.0 and
-"Connection: close", pipelined requests, idle timeout without an answer, the per-connection
-request limit, errors and unread bodies closing the connection, slots + waiting queue + 503
-with Retry-After, reclaiming idle kept-alive connections, slow clients not blocking others, and
-auth/CSRF on reused connections (the session follows the cookie, never the connection; no
-cookie in the server log). Load: 10 Hz pollers (keep-alive and close) next to slow clients.
+"Connection: close" (closed without a half-close), pipelined requests, idle timeout without an
+answer, the per-connection request limit, errors and unread bodies closing the connection,
+slots + waiting queue + 503 with Retry-After, reclaiming idle kept-alive connections, slow
+clients not blocking others, and auth/CSRF on reused connections (the session follows the
+cookie, never the connection; no cookie in the server log). Load: 10 Hz pollers (keep-alive and close) next to slow
+clients.
 
 Needs VOXONE_HOST_SERVER (set by scripts/gen2_tests.py).
 """
@@ -137,6 +138,27 @@ class ConnectionTest(unittest.TestCase):
             self.assertEqual((r.status, r.header("connection")), (200, "close"), (headers, version))
             self.assertNotIn("keep-alive", r.headers)
             self.assertTrue(c.eof(), (headers, version))
+
+    def test_closing_response_without_half_close(self):
+        # VOX-GEN2-12: no shutdown(SHUT_WR) after a closing answer. On lwIP a half-closed socket
+        # whose PCB got the client's FIN sits in TIME_WAIT while still attached and can be freed
+        # for a new connection (L0: new connections closed without an answer, one panic). The
+        # server keeps the socket open (input discarded) until the client closes or drainMs.
+        s = self.start()
+        c = self.conn(s)
+        self.assertEqual(c.call("GET", "/api/v2/system", headers={"Connection": "close"}).header("connection"), "close")
+        t0 = time.monotonic()
+        self.assertFalse(c.eof(0.25))  # no FIN right after the answer
+        c.s.sendall(b"ignored bytes after the closing request")  # discarded, never answered
+        self.assertTrue(c.eof(3.0))
+        self.assertGreaterEqual(time.monotonic() - t0, 0.4)  # closed by drainMs (500 ms)
+        self.assertEqual(bytes(c.buf), b"")
+        d = self.conn(s)
+        self.assertEqual(d.call("GET", "/api/v2/system", headers={"Connection": "close"}).status, 200)
+        t1 = time.monotonic()
+        d.s.shutdown(socket.SHUT_WR)  # the client closes first: the server closes at once
+        self.assertTrue(d.eof(3.0))
+        self.assertLess(time.monotonic() - t1, 0.3)
 
     def test_pipelined_requests_are_answered_in_order(self):
         s = self.start()
