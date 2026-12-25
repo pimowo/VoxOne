@@ -36,6 +36,16 @@ ten kod nie istnieje.
   harnessów wycinających funkcje z tekstu źródła.
 - [ ] <a id="g2-board"></a> **G2-BOARD** Deskryptor płyty `voxone` (VoxOne / VoxOne-DIN)
   dopiero po ustaleniu pinmapy PCB; bez zgadywania pinów. `voxone-bench` usunąć przed Stable.
+- [ ] <a id="g2-ux"></a> **G2-UX** Wdrożyć normę UX GEN2 z `docs/gen2/` (UX_CONTRACT, UI_CORE,
+  DISPLAY_LAYOUTS, WWW_PANEL). Otwarte do decyzji: O-02, O-04…O-06, O-08, O-13…O-21
+  (UX_CONTRACT §15) i W-02…W-07 (WWW_PANEL §7). Znana niezgodność kodu: `POST
+  /api/v2/playback` `next`/`previous` zawija i od razu odtwarza; zmienić na ruch wyboru bez
+  autostartu i bez zawijania oraz `unsupported_for_source` dla BT i HA (UX-LST-006). Dalej:
+  wspólna nastawa „Maksymalna głośność” / „Poziom LINE” i LINE w API (UX-LVL-001…007),
+  UI Core, wejścia, wyświetlacze, standby, WebSocket i mDNS, przejęcie przez HA z powrotem
+  (UX_CONTRACT §7a), katalog stacji na bezpiecznym backendzie, panel WWW — każde z HIL
+  i odbiorem OWNERA. VoxOneHA (osobne repo) dostosować według
+  `docs/gen2/SUPPLEMENT_AUDIT.md` §2.4; przed Stable obowiązkowy test z prawdziwym HA.
 - [ ] <a id="g2-upstream"></a> **G2-UPSTREAM** Przy każdej aktualizacji ESP32-audioI2S sprawdzić
   kryteria usunięcia P0–P10 z [rejestru](../third_party/UPSTREAM-AUDIO.md); defekty P2, P4, P5,
   P7, P8 są nadal w upstream master 60148c1. Zgłoszenia upstream tylko po decyzji OWNER.

@@ -1,0 +1,142 @@
+# GEN2 — UI Core: architektura
+
+Opis, jak firmware GEN2 realizuje [UX_CONTRACT.md](UX_CONTRACT.md). Decyzje:
+[UX_DECISIONS.md](UX_DECISIONS.md) (zwłaszcza UXD-003, UXD-004). Układy:
+[DISPLAY_LAYOUTS.md](DISPLAY_LAYOUTS.md).
+
+Oznaczenia: elementy wynikające z decyzji OWNERA są normatywne; elementy oznaczone [P] to
+propozycja architektoniczna do zatwierdzenia przez architekta, a „DO USTALENIA” to parametr
+bez wartości.
+
+Stan na `gen2` 87cbb59: firmware nie ma jeszcze UI Core, sterowników wyświetlaczy, wejść
+lokalnych ani standby. Jedyny interfejs użytkownika to panel WWW `firmware/api/web_assets.h`.
+
+---
+
+## 1. Granice odpowiedzialności
+
+| Warstwa | Odpowiada za | Nie może |
+|---|---|---|
+| Adapter wejścia (EC11, Buttons3, POWER) | odczyt GPIO, debounce, kierunek z deskryptora płyty, surowe zdarzenia | interpretować gestów w kontekście ekranu |
+| Rozpoznawacz gestów | KLIK / DWUKLIK / DŁUGO, krok adaptacyjny, guard wybudzenia | znać ekranów ani usług |
+| **UI Core** | stan ekranów, przejścia (tabela §3 kontraktu), wybór (pending), szkic MENU, czas powrotu, przewijanie, animacje, filtr VU, treść tekstów, komendy do usług | rysować, znać kontroler panelu |
+| Prezentacja (per klasa ekranu) | rozmieszczenie modelu widoku w szablonie klasy, czcionki, wybór regionów do odświeżenia | podejmować decyzji o treści i stanie |
+| Backend (sterownik) | inicjalizacja, przesył pikseli, orientacja, jasność, kontrast, inwersja, offsety i adresowanie kontrolera, fizyczne wygaszenie | podejmować decyzji biznesowych |
+| Usługi CORE (audio, źródła, radio, ustawienia) | wykonanie komend, publikacja stanu (snapshot) | rysować; zmieniać ekranu |
+
+API i WebSocket rozmawiają z usługami CORE, nie z UI Core. UI Core obserwuje zmiany stanu
+usług tak samo jak WWW.
+
+## 2. Przepływ
+
+```
+GPIO → adapter → rozpoznawacz gestów → UiEvent ─┐
+                                                 ├─> UI Core ──> komendy ──> usługi CORE
+snapshot usług (audio, źródło, stacje, sieć) ───┘        │
+                                                         └─> model widoku → prezentacja(klasa) → backend
+```
+
+- Jedno zadanie (wątek) jest właścicielem stanu UI Core. Snapshoty usług przychodzą przez
+  skrzynkę lub kolejkę, a UI Core nie blokuje się na sieci ani na audio. [P]
+- Audio ma pierwszeństwo: rysowanie, FFT i VU nie mogą powodować underflow
+  (UXD-007, UXD-008).
+
+## 3. Model ekranów
+
+- Stan ekranu: `PLAYER | VOLUME | LIST(STATIONS|FILES) | SOURCES | MENU(poziom, edycja) |
+  SYSTEM(rodzaj)` oraz nakładka „komunikat krótki” (np. `LINE — stały poziom`).
+- Przejścia wyłącznie według tabeli gestów w [UX_CONTRACT.md](UX_CONTRACT.md) §3. Tabelę
+  należy zakodować jako dane: jedna tablica przejść, testowana bezpośrednio. [P]
+- Pending (podświetlenie STACJA/PLIKI/ŹRÓDŁA) jest stanem UI Core i znika przy wyjściu bez
+  zatwierdzenia.
+- NEXT/PREV z API przesuwa wybór o jedną pozycję bez startu (UX-LST-006). Gdzie trzymać ten
+  wybór, by był wspólny dla API i lokalnego ekranu (usługa CORE albo UI Core) oraz jak
+  zachowuje się przy otwartej liście: **DO USTALENIA** z architektem.
+- Szkic MENU: kopia nastawy w trakcie edycji. Zatwierdzenie lub odrzucenie według
+  UX-MNU-002…004 (moment zapisu: O-08).
+- Lista PLIKI dokłada wirtualny wpis `..` jako pierwszą pozycję katalogu niebędącego
+  korzeniem. Jest on pozycją modelu (liczoną w `x/y`), a nie elementem źródła DLNA/SD
+  (UX-LST-007). Zachowanie w korzeniu: O-19.
+- Źródła bez listy (VoxOneBT, HA): obrót lub DŁUGO, które dla innych źródeł otwierają listę,
+  dają nakładkę `Brak listy` bez zmiany stanu (UX-PLY-008). Odpowiedź API
+  `unsupported_for_source` dla NEXT/PREV należy do usługi źródeł, nie do UI Core.
+- Przejęcie przez HA (§7a kontraktu): zapamiętany stan powrotu, kolejne materiały, powrót
+  i anulowanie trzyma usługa źródeł w CORE, nie UI Core. UI Core reaguje na zmianę aktywnego
+  źródła ze snapshotu jak na każdą inną, a ręczny wybór źródła, STOP i standby wysyła jako
+  zwykłe komendy, które usługa traktuje jako anulowanie powrotu (UX-HA-007). [P]
+- Ustawienia wspólne z WWW (UXD-036): UI Core nie trzyma własnej kopii trwałej. Czyta je
+  z jednej usługi ustawień i zapisuje przez nią, a zmiana z WWW dociera do UI przez
+  snapshot. Konflikt ze szkicem MENU przy zmianie tej samej nastawy z WWW: **DO USTALENIA**.
+- Kod SETUP i hasło sesyjne trafiają z usługi auth wyłącznie do prezentacji lokalnego ekranu
+  i do natywnej konsoli USB. Nie są częścią snapshotu publikowanego do API i WS (UX-SEC-001).
+
+## 4. Model widoku
+
+- **Szablon trzystrefowy:** `header` (tekst, statyczny), `center` (tekst aktywnej pozycji,
+  może się przewijać), `footer` (`x/y`, znacznik `GRA`, `IP: …`), wskaźniki (ikony).
+  Zawartość według UX-SCR-001…004.
+- **PLAYER:** źródło, nazwa stacji albo pozycji, artysta i tytuł, stan transportu, głośność,
+  MUTE, LINE, parametry audio, poziomy VU L/P, stan sieci, ikona BT. Brak danych to puste
+  pole, nigdy dane poprzedniej pozycji.
+- Teksty w UTF-8. Czcionki każdej klasy muszą mieć polskie znaki (DO USTALENIA w
+  [DISPLAY_LAYOUTS.md](DISPLAY_LAYOUTS.md)).
+- Model widoku jest deterministyczny: ten sam stan i czas dają ten sam model, co
+  umożliwia testy złote (§8).
+
+## 5. Czas, przewijanie, VU
+
+- **Czas powrotu:** jeden timer, restartowany każdym zdarzeniem użytkownika na ekranie
+  innym niż PLAYER (UX-TMO-001/002).
+- **Przewijanie** (UX-SCR-005): tylko `center`; sekwencja: pauza początkowa, ruch, reset
+  przy zmianie. Zachowanie po dojściu do końca (pauza końcowa, powrót, pętla), prędkości
+  i pauzy: **DO USTALENIA**.
+- **VU** (UX-DSP-001): pomiar z PCM po stronie audio, filtr w UI Core (narastanie,
+  podtrzymanie i opadanie peaku), stany „brak danych” i „STOP” jako neutralne. Parametry
+  **DO USTALENIA**. Kandydatem z planów GEN1 było 15/350 ms (`tag:docs/TODO.md` D002), bez
+  weryfikacji.
+- **Spectrum** (UX-DSP-002): FFT liczone poza zadaniem UI, z budżetem CPU/FPS (liczby
+  **DO USTALENIA**) mierzonym na urządzeniu. Wynik pomiaru decyduje o dostępności w Stable.
+
+## 6. Gesty
+
+- Jeden rozpoznawacz dla KEY enkodera, KEY Buttons3 i POWER, z jednym zestawem
+  parametrów (UX-INP-002). W GEN1 czasy były niespójne (enkoder DŁUGO 500 ms, POWER
+  3000 ms, okna dwukliku 300 i 400 ms), co jest przestrogą, nie wzorem.
+- POWER‑DŁUGO ~3 s (UXD-017). Pozostałe czasy: **DO USTALENIA** (O-02).
+- Guard wybudzenia (UX-PWR-003): po wejściu w standby wymagane jest stabilne zwolnienie
+  POWER, a dopiero potem nowe naciśnięcie. GEN1 próbował 300 ms zwolnienia i 180 ms
+  naciśnięcia bez potwierdzenia HIL (`tag:docs/TODO.md` D080); wartości **DO USTALENIA**.
+- Krok adaptacyjny głośności (UX-VOL-003): 1 → 2 → 5 punktów. Progi prędkości obrotu
+  i czasu przytrzymania (Buttons3): **DO USTALENIA**. Krok jest liczony tylko dla ekranu
+  GŁOŚNOŚĆ.
+- Deskryptor płyty określa piny i kierunek obrotu (UX-INP-003, G2-BOARD).
+
+## 7. Prezentacja i backend
+
+- Logiczne płótno klasy: `MONO128x64` 1 bpp (1 KiB ramki), `GRAY256x64` 4 bpp (8 KiB),
+  `COLOR480x320` RGB565 (300 KiB pełnej ramki, w praktyce rysowanie regionami) — arytmetyka,
+  nie pomiar. `NONE` nie ma płótna.
+- Prezentacja oznacza regiony zmienione, a backend przesyła tylko je. Cel: brak migotania
+  i minimalny ruch na magistrali. [P]
+- Interfejs backendu [P]: `init`, `setOrientation`, `setBrightness`, `setContrast`,
+  `setInvert` (jeśli wspierane), `flush(region)`, `panelOff` / `panelOn` (standby, UXD-009).
+- `MONO128x64` ma jeden kod prezentacji, a różnice SSD1306/SSD1309/SH1106/CH1116G
+  (offsety kolumn, adresowanie, inicjalizacja) są wyłącznie w backendzie (UXD-004).
+
+## 8. Testowanie
+
+1. **Host, rozpoznawacz gestów:** skrypty zdarzeń z czasem (naciśnięcia, zwolnienia,
+   impulsy enkodera), oczekiwane gesty i kroki; identyczne dla EC11 i Buttons3.
+2. **Host, UI Core:** testy sterowane tabelą przejść kontraktu §3. Każda komórka to
+   przypadek: oczekiwany ekran, komendy do usług i brak efektów ubocznych.
+3. **Host, model widoku:** złote zapisy tekstowe modeli dla scenariuszy UX-SCR (MUTE, LINE,
+   `GRA`, `x/y`, długie nazwy, puste dane).
+4. **Host, prezentacja:** render do pamięci dla każdej klasy i porównanie ze złotym obrazem
+   lub skrótem. Kontrola, czy tekst nie wychodzi poza strefę.
+5. **HIL automatyczny:** obraz bench udostępnia przez konsolę USB skrót bieżącej ramki
+   i model widoku [P]. Testy wykonują sekwencje gestów (symulowane wejście albo API) i
+   porównują skróty. W GEN1 zdalny HIL nie widział ekranu (`getscreen` dawał tylko
+   konfigurację), przez co prawie żaden test UX nie przeszedł fizycznie.
+6. **Odbiór fizyczny OWNERA:** orientacja, czytelność, migotanie, płynność przewijania i VU,
+   kierunek obrotu — dla każdej klasy ekranu osobno.
+7. **Budżet:** pomiar CPU, FPS i braku underflow dla Spectrum i VU (UX-DSP-002).
