@@ -8,7 +8,7 @@ Oznaczenia: elementy wynikające z decyzji OWNERA są normatywne; elementy oznac
 propozycja architektoniczna do zatwierdzenia przez architekta, a „DO USTALENIA” to parametr
 bez wartości.
 
-Stan na `gen2` 87cbb59: firmware nie ma jeszcze UI Core, sterowników wyświetlaczy, wejść
+Stan na `gen2` 87cbb59 (SHA sprzed sanitizacji historii, zob. `docs/HISTORY.md`): firmware nie ma jeszcze UI Core, sterowników wyświetlaczy, wejść
 lokalnych ani standby. Jedyny interfejs użytkownika to panel WWW `firmware/api/web_assets.h`.
 
 ---
@@ -18,7 +18,7 @@ lokalnych ani standby. Jedyny interfejs użytkownika to panel WWW `firmware/api/
 | Warstwa | Odpowiada za | Nie może |
 |---|---|---|
 | Adapter wejścia (EC11, Buttons3, POWER) | odczyt GPIO, debounce, kierunek z deskryptora płyty, surowe zdarzenia | interpretować gestów w kontekście ekranu |
-| Rozpoznawacz gestów | KLIK / DWUKLIK / DŁUGO, krok adaptacyjny, guard wybudzenia | znać ekranów ani usług |
+| Rozpoznawacz gestów | KLIK / DWUKLIK / DŁUGO, krok adaptacyjny, guard wybudzenia; od UI Core dostaje tylko flagę „dwuklik ma akcję” dla każdego przycisku [P] | znać ekranów ani usług |
 | **UI Core** | stan ekranów, przejścia (tabela §3 kontraktu), wybór (pending), szkic MENU, czas powrotu, przewijanie, animacje, filtr VU, treść tekstów, komendy do usług | rysować, znać kontroler panelu |
 | Prezentacja (per klasa ekranu) | rozmieszczenie modelu widoku w szablonie klasy, czcionki, wybór regionów do odświeżenia | podejmować decyzji o treści i stanie |
 | Backend (sterownik) | inicjalizacja, przesył pikseli, orientacja, jasność, kontrast, inwersja, offsety i adresowanie kontrolera, fizyczne wygaszenie | podejmować decyzji biznesowych |
@@ -52,11 +52,14 @@ snapshot usług (audio, źródło, stacje, sieć) ───┘        │
 - NEXT/PREV z API przesuwa wybór o jedną pozycję bez startu (UX-LST-006). Gdzie trzymać ten
   wybór, by był wspólny dla API i lokalnego ekranu (usługa CORE albo UI Core) oraz jak
   zachowuje się przy otwartej liście: **DO USTALENIA** z architektem.
-- Szkic MENU: kopia nastawy w trakcie edycji. Zatwierdzenie lub odrzucenie według
-  UX-MNU-002…004 (moment zapisu: O-08).
+- Szkic MENU (UX-MNU-006): kopia nastawy w trakcie edycji, trzymana tylko w UI Core. KLIK
+  zapisuje wartość przez usługę ustawień (od tej chwili widzą ją WWW i API). DŁUGO, POWER‑KLIK
+  i czas powrotu odrzucają szkic; jeśli edycja zmieniała sprzęt na żywo (podgląd, np. jasność
+  przez backend), UI Core przywraca wartość zapisaną. Snapshot publikowany do API i WS
+  zawiera tylko wartości zapisane.
 - Lista PLIKI dokłada wirtualny wpis `..` jako pierwszą pozycję katalogu niebędącego
   korzeniem. Jest on pozycją modelu (liczoną w `x/y`), a nie elementem źródła DLNA/SD
-  (UX-LST-007). Zachowanie w korzeniu: O-19.
+  (UX-LST-007). W korzeniu wpisu `..` nie ma (UXD-048).
 - Źródła bez listy (VoxOneBT, HA): obrót lub DŁUGO, które dla innych źródeł otwierają listę,
   dają nakładkę `Brak listy` bez zmiany stanu (UX-PLY-008). Odpowiedź API
   `unsupported_for_source` dla NEXT/PREV należy do usługi źródeł, nie do UI Core.
@@ -64,6 +67,10 @@ snapshot usług (audio, źródło, stacje, sieć) ───┘        │
   i anulowanie trzyma usługa źródeł w CORE, nie UI Core. UI Core reaguje na zmianę aktywnego
   źródła ze snapshotu jak na każdą inną, a ręczny wybór źródła, STOP i standby wysyła jako
   zwykłe komendy, które usługa traktuje jako anulowanie powrotu (UX-HA-007). [P]
+  Usługa źródeł waliduje i autoryzuje polecenie HA przed przejęciem (UX-HA-011), zapamiętuje
+  także stan SOFT_STANDBY, jeśli przejęcie wybudziło urządzenie, i po końcu wraca do standby
+  (UX-HA-012). PLAY/PAUSE przy źródle HA usługa przekazuje do HA jako transport i publikuje
+  stan dopiero po potwierdzeniu (UX-HA-013; schemat: UX_CONTRACT §15.2).
 - Ustawienia wspólne z WWW (UXD-036): UI Core nie trzyma własnej kopii trwałej. Czyta je
   z jednej usługi ustawień i zapisuje przez nią, a zmiana z WWW dociera do UI przez
   snapshot. Konflikt ze szkicem MENU przy zmianie tej samej nastawy z WWW: **DO USTALENIA**.
@@ -99,10 +106,19 @@ snapshot usług (audio, źródło, stacje, sieć) ───┘        │
 
 ## 6. Gesty
 
-- Jeden rozpoznawacz dla KEY enkodera, KEY Buttons3 i POWER, z jednym zestawem
-  parametrów (UX-INP-002). W GEN1 czasy były niespójne (enkoder DŁUGO 500 ms, POWER
-  3000 ms, okna dwukliku 300 i 400 ms), co jest przestrogą, nie wzorem.
-- POWER‑DŁUGO ~3 s (UXD-017). Pozostałe czasy: **DO USTALENIA** (O-02).
+- Jeden rozpoznawacz (jeden kod i te same testy) dla KEY enkodera, KEY Buttons3 i POWER
+  (UX-INP-002), z dwoma zestawami parametrów: KEY (EC11 i Buttons3) oraz POWER. Wartości
+  startowe według UX-INP-004 (UXD-043): KEY — DŁUGO 500 ms, okno dwukliku 300 ms; POWER —
+  debounce 50 ms, okno dwukliku 400 ms, DŁUGO 3000 ms. Debounce EC11 i przycisków: z pomiaru
+  (**DO USTALENIA**). Wartości są kalibracyjne, trzymane w jednym miejscu konfiguracji
+  i nie zmieniają semantyki gestów. [P]
+- Rozstrzyganie KLIK/DWUKLIK (UX-INP-005): UI Core podaje rozpoznawaczowi dla każdego
+  przycisku, czy DWUKLIK ma na bieżącym ekranie akcję (KEY: PLAYER i MENU; POWER: PLAYER).
+  Gdy nie ma, KLIK jest emitowany od razu; gdy ma, dopiero po oknie dwukliku. [P]
+- DŁUGO jest emitowane raz, w chwili przekroczenia progu; zwolnienie po DŁUGO nie emituje
+  KLIK (UX-INP-006).
+- `display=NONE` (UX-INP-007): UI Core odrzuca gesty enkodera i KEY, a dla POWER zgłasza brak
+  akcji DWUKLIK, więc POWER‑KLIK działa bez okna.
 - Guard wybudzenia (UX-PWR-003): po wejściu w standby wymagane jest stabilne zwolnienie
   POWER, a dopiero potem nowe naciśnięcie. GEN1 próbował 300 ms zwolnienia i 180 ms
   naciśnięcia bez potwierdzenia HIL (`tag:docs/TODO.md` D080); wartości **DO USTALENIA**.

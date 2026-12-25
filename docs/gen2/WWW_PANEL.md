@@ -1,6 +1,6 @@
 # GEN2 — panel WWW
 
-Panel WWW Stable 1.0. Decyzje: UXD-027, UXD-028, UXD-035 i UXD-036 w
+Panel WWW Stable 1.0. Decyzje: UXD-027, UXD-028, UXD-035, UXD-036 oraz UXD-051…055 w
 [UX_DECISIONS.md](UX_DECISIONS.md). Norma zachowania: [UX_CONTRACT.md](UX_CONTRACT.md).
 Fakty GEN1 (lista stacji, katalog, HA): [SUPPLEMENT_AUDIT.md](SUPPLEMENT_AUDIT.md).
 API: [`../GEN2_API.md`](../GEN2_API.md).
@@ -22,6 +22,10 @@ Wymagania WWW-xxx są normatywne. Kwestie otwarte są w §7.
   *Test:* PLAY przy zablokowanej odpowiedzi: przycisk nie przechodzi w „gra” przed
   potwierdzeniem.
 - **WWW-005** Panel nigdy nie pokazuje kodu SETUP ani hasła sesyjnego (UX-SEC-001).
+- **WWW-006** Panel pokazuje stan logiczny urządzenia i własne kontrolki. Nie odzwierciedla
+  ekranu lokalnego: otwartej listy, podświetlenia, ŹRÓDEŁ ani MENU (UXD-055).
+  *Test:* otwarta lista STACJA z podświetleniem na urządzeniu: panel bez zmian, pokazuje
+  stację, która gra.
 
 ## 2. Stały nagłówek
 
@@ -34,7 +38,9 @@ Wymagania WWW-xxx są normatywne. Kwestie otwarte są w §7.
 
 - **WWW-020** Pokazuje źródło, stację lub utwór, wykonawcę lub audycję, kodek, bitrate oraz
   stan połączenia, buforowania lub błędu.
-- **WWW-021** Sterowanie: PREV, PLAY/PAUSE, NEXT, STOP, głośność, MUTE.
+- **WWW-021** Sterowanie: PREV, PLAY/PAUSE, NEXT, STOP, głośność, MUTE. PLAY/PAUSE ma znaczenie
+  zależne od źródła (UX-PLY-009): dla radia LIVE to STOP i nowe połączenie, dla SD i DLNA
+  pauza z pozycją, dla HA polecenie transportu z odmową dla materiału bez pauzy.
 - **WWW-022** NEXT i PREV tylko przesuwają wybór o jedną pozycję, bez startu i bez zawijania.
   Panel czeka na zatwierdzenie wyboru przez użytkownika (UX-LST-006). Dla BT i HA panel
   pokazuje odpowiedź `unsupported_for_source` jako niedostępność, bez udawania powodzenia.
@@ -75,11 +81,20 @@ Wymagania WWW-xxx są normatywne. Kwestie otwarte są w §7.
 ### 3.7. Sieć i system
 
 - **WWW-080** IP, Wi-Fi (stan i konfiguracja), wersja firmware, pamięć, uptime, RTC,
-  aktualizacja OTA z postępem i wynikiem.
+  aktualizacja OTA z postępem, wynikiem i wersją (UXD-051).
+- **WWW-081** Restart urządzenia z jawnym potwierdzeniem. Panel uprzedza, że restart przerywa
+  dźwięk i sesje (UXD-051).
+  *Test:* restart bez potwierdzenia nie startuje; po potwierdzeniu dźwięk ustaje, a sesja
+  wymaga ponownego logowania, jeśli wygasła.
+- **WWW-082** W zakresie Stable panel nie ma kopii ani przywracania konfiguracji ani factory
+  reset. Factory reset jest wyłącznie fizyczny, przez konsolę USB (UXD-051).
+- **WWW-083** Działania z §3.7 (restart, OTA, konfiguracja Wi-Fi) wymagają zalogowanego
+  administratora (G2-AUTH).
 
 ### 3.8. Poza panelem 1.0
 
-- **WWW-090** Brak: DSP, EQ, MQTT, pogody, imienin i serwera DLNA.
+- **WWW-090** Brak: DSP, EQ, MQTT, pogody, imienin, serwera DLNA i lustra ekranu lokalnego
+  (WWW-006).
 
 ## 4. Wyszukiwarka stacji
 
@@ -96,15 +111,28 @@ certyfikatu (`setInsecure()`). Przycisk „Dodaj”, bez odsłuchu. Brak dowodu 
 - **WWW-101** Funkcja zostaje zachowana: wyszukiwanie po nazwie z filtrem kraju; wynik
   z nazwą, krajem, kodekiem, bitrate i HLS; odsłuch lub odtworzenie; dodanie do „Moich
   stacji” ze stanami „Dodawanie…” i „Dodano”.
-- **WWW-102** Nowy, bezpieczny backend. Nie dziedziczy automatycznie `setInsecure()`:
-  połączenie z katalogiem musi mieć określony model zaufania TLS (sposób: §7, W-03).
+- **WWW-102** Nowy, bezpieczny backend (UXD-053): HTTPS z weryfikacją łańcucha certyfikatów do
+  zaufanego CA, bez `setInsecure()` i bez innego wyłączania weryfikacji. Gdy weryfikacja jest
+  niemożliwa (np. brak paczki CA albo czasu), funkcja jest zablokowana z jasnym komunikatem;
+  nie ma przejścia na połączenie bez weryfikacji. Paczka CA, źródło czasu i zachowanie przy
+  braku zegara: wartości techniczne do ustalenia ([UX_CONTRACT.md](UX_CONTRACT.md) §15.2).
+  *Test:* serwer z certyfikatem spoza zaufanych CA: błąd TLS, brak wyników, brak drugiej
+  próby bez weryfikacji.
+- **WWW-106** Zapytanie wykonuje urządzenie (proxy), z przełączaniem luster Radio Browser przy
+  błędzie. Do 20 wyników, bez paginacji. Każde wyszukiwanie to świeże zapytanie, bez trwałego
+  cache w urządzeniu i w przeglądarce (UXD-053).
 - **WWW-103** Jasna obsługa stanów: offline, timeout, limit rozmiaru odpowiedzi, zajęte
   (jedno zadanie naraz), błędna odpowiedź katalogu — każdy z osobnym komunikatem.
 - **WWW-104** Wynik przed dodaniem przechodzi tę samą walidację co ręcznie dodana stacja
   GEN2 (nazwa, URL, brak danych logowania). Rekordy oznaczone przez katalog jako
   niedziałające są pomijane.
-- **WWW-105** Odsłuch wyniku jest odtwarzaniem w źródle Radio według zwykłych zasad (jedno
-  źródło, UX-GEN-005). Czy i jak odsłuch wpływa na zapamiętaną stację: §7, W-07.
+- **WWW-105** Odsłuch wyniku jest jawnym przełączeniem bieżącego radia na ten wynik, według
+  zwykłych zasad (jedno źródło, UX-GEN-005; UXD-052). Odsłuch nie zapisuje wyniku do „Moich
+  stacji”; zapis jest wyłącznie przyciskiem „Dodaj”. Wynik, który już jest w „Moich
+  stacjach”, odtwarza się jako ta stacja (jej stałe ID, znacznik „GRA”). Po STOP poprzednia
+  stacja nie wraca automatycznie.
+  *Test:* odsłuch wyniku spoza listy, STOP: cisza, lista bez nowej pozycji; odsłuch wyniku
+  już zapisanego: „GRA” przy tej stacji.
 
 ## 5. Ustawienia wspólne z menu lokalnym
 
@@ -121,21 +149,22 @@ certyfikatu (`setInsecure()`). Przycisk „Dodaj”, bez odsłuchu. Brak dowodu 
   UXD-029). Panel WWW nie jest potrzebny do pracy HA.
 - **WWW-121** Przejęcie odtwarzania przez HA i powrót (UX-HA-002…009) są widoczne
   w nagłówku i w „Teraz gra” (np. źródło HA i informacja o źródle powrotu).
+- **WWW-122** VoxOneHA uwierzytelnia się zwykłym mechanizmem GEN2 jako administrator (UXD-054):
+  logowanie istniejącym endpointem, sesja i CSRF tylko w pamięci integracji, ponowne
+  logowanie po wygaśnięciu albo 401, backoff zgodny z limiterem, WebSocket z tym samym cookie
+  sesji. Brak obejścia uwierzytelniania, osobnego konta i tokenu integracji w tym etapie.
 - Wymagania dla API i dla VoxOneHA: [SUPPLEMENT_AUDIT.md](SUPPLEMENT_AUDIT.md) §2.4.
 
 ## 7. Kwestie otwarte
 
 | ID | Kwestia |
 |---|---|
-| W-02 | Czy w WWW są restart, kopia i przywracanie konfiguracji oraz factory reset. OTA jest (WWW-080). |
-| W-03 | Model zaufania TLS dla katalogu (paczka CA, wymaganie zegara/RTC, przypinanie), paginacja i liczba wyników. |
-| W-04 | Korekta głośności stacji (`ovol`) i zamiana „Artysta - Tytuł” z GEN1: czy w Stable. |
-| W-05 | Uwierzytelnianie klienta HA (WebSocket) wobec modelu konta G2-AUTH. |
-| W-06 | Czy panel odzwierciedla na żywo stan ekranu lokalnego (np. otwartą listę i wybór). |
-| W-07 | Odsłuch wyniku katalogu: czy zmienia zapamiętaną stację i co się dzieje po zakończeniu odsłuchu. |
+| W-04 | Korekta głośności stacji (`ovol`) i zamiana „Artysta - Tytuł” z GEN1. Fakty i propozycja (odrzucić `ovol` w Stable; zamianę zachować jako opcję stacji): [SUPPLEMENT_AUDIT.md](SUPPLEMENT_AUDIT.md) §4. Czeka na decyzję OWNERA. |
 
-Rozstrzygnięte 2026-12-25: W-01 (treść decyzji WWW, UXD-028); W-03 w części „odsłuch przed
-dodaniem” (tak, UXD-035); W-04 w części import/eksport (opcjonalnie, WWW-032).
+Rozstrzygnięte 2026-12-25: W-01 (treść decyzji WWW, UXD-028); W-02 (UXD-051, WWW-081…083);
+W-03 (UXD-053, WWW-102, WWW-106; implementacja TLS jako wartości techniczne); W-04 w części
+import/eksport (opcjonalnie, WWW-032); W-05 (UXD-054, WWW-122); W-06 (UXD-055, WWW-006);
+W-07 (UXD-052, WWW-105).
 
 ## 8. Stan obecny GEN2
 

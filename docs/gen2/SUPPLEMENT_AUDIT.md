@@ -5,8 +5,10 @@ Wynik etapu A zadania VOX-UX-02 (2026-12-25), wykonanego tylko do odczytu.
 **OTWARTE** oznacza szczegół, którego audyt nie ustalił.
 
 Źródła:
-- GEN1: tag `gen1-r11c-hw07` (238d96c9). Odnośniki `tag:ścieżka:linia`. Historia GEN1 w tagu
-  jest spłaszczona do jednego commitu (`1f2691e`), więc nie da się datować zmian w kodzie.
+- GEN1: tag `gen1-r11c-hw07` (obiekt taga `e08c7f9b`, commit `8c5804b`; przed sanitizacją
+  historii 2026-12-25 odpowiednio `238d96c9` i `1f2691e`, zob. `docs/HISTORY.md`). Odnośniki
+  `tag:ścieżka:linia`; numery linii kodu się nie zmieniły. Historia GEN1 w tagu jest
+  spłaszczona do jednego commitu, więc nie da się datować zmian w kodzie.
 - VoxOneHA: `https://github.com/pimowo/VoxOneHA`, gałąź `main`, sprawdzony commit
   `0dbd2b7e6561c85c46ee44784cabe0f9a4f01d98` (2026-11-08, „feat(ha): send metadata when
   playing media”), `manifest.json` w wersji `1.1.3`. Odnośniki `ha:ścieżka:linia`.
@@ -177,9 +179,10 @@ dla HA i BT zwraca `unsupported_for_source` (UXD-034). Poniższa lista uwzględn
 1. Kanał push stanu do HA (WebSocket zgodnie z decyzją UXD-027, bez MQTT) z wersjonowanym
    protokołem JSON, pełnym snapshotem po połączeniu, zdarzeniami zmian i odpowiedzią
    (ACK/błąd) skorelowaną z żądaniem.
-2. Uwierzytelnianie klienta nieprzeglądarkowego zgodne z G2-AUTH, bez przechowywania hasła
-   administratora w HA, jeśli da się tego uniknąć. Mechanizm (np. osobne poświadczenie
-   integracji): **OTWARTE**, do decyzji OWNERA i architekta.
+2. Uwierzytelnianie klienta nieprzeglądarkowego zgodne z G2-AUTH, rozstrzygnięte w UXD-054:
+   zwykła sesja administratora GEN2 (login, sesja i CSRF, WebSocket z tym samym cookie),
+   bez osobnego konta, tokenu integracji ani obejścia. [W] Ponowne logowanie wymaga, by HA
+   nadal przechowywało hasło administratora w danych wpisu integracji (jak w GEN1).
 3. Discovery mDNS `_voxone._tcp` z TXT zawierającym co najmniej stabilny identyfikator (MAC)
    i wersję protokołu. Bez sekretów.
 4. Snapshot: aktywne źródło, lista dostępnych źródeł, stan transportu, stacja (id i nazwa),
@@ -189,11 +192,18 @@ dla HA i BT zwraca `unsupported_for_source` (UXD-034). Poniższa lista uwzględn
    (UXD-025), MUTE, odtworzenie adresu mediów HA z przejęciem (UXD-030), restart (UXD-029).
 6. Odtwarzanie adresu od HA: walidacja URL jak dla stacji, metadane, zapamiętanie stanu
    sprzed przejęcia, fade, powrót po końcu, błędzie lub odrzuceniu, anulowanie powrotu przez
-   ręczne działanie; raport stanu przejęcia i powrotu (UX-HA-009). Zachowanie w standby
-   i przy odrzuceniu przed odtworzeniem: O-17, O-20 w [UX_CONTRACT.md](UX_CONTRACT.md).
+   ręczne działanie; raport stanu przejęcia i powrotu (UX-HA-009). Walidacja i autoryzacja
+   przed przejęciem (UX-HA-011, UXD-049), wybudzenie ze standby i powrót do standby
+   (UX-HA-012, UXD-042), co anuluje powrót (UX-HA-007, UXD-050).
+7. Transport do HA przy aktywnym źródle HA (UX-HA-013, UXD-038): PLAY/PAUSE z VoxOne jako
+   polecenie do HA, stan po potwierdzeniu, odmowa pauzy dla materiału bez pauzy. Schemat
+   polecenia i potwierdzenia: wartość techniczna do ustalenia (UX_CONTRACT §15.2).
 
 **VoxOneHA musi zmienić:**
-1. Przejść na protokół i uwierzytelnianie GEN2 zamiast `/api/security/*` i `komenda=wartość`.
+1. Przejść na protokół i uwierzytelnianie GEN2 zamiast `/api/security/*` i `komenda=wartość`
+   (UXD-054): `POST /api/v2/auth/login`, sesja i token CSRF tylko w pamięci, ponowne
+   logowanie po wygaśnięciu albo 401, backoff respektujący limiter logowania, WebSocket
+   z cookie tej sesji.
 2. Udostępnić źródło „Home Assistant” w `source_list` i obsłużyć `play_media` zgodnie
    z przejęciem (UXD-030): firmware sam przełącza na HA, integracja nie musi wysyłać
    osobnego wyboru źródła.
@@ -203,7 +213,9 @@ dla HA i BT zwraca `unsupported_for_source` (UXD-034). Poniższa lista uwzględn
 5. Odwzorować NEXT/PREV zgodnie z UXD-019 (ruch wyboru bez autostartu) i obsłużyć
    `unsupported_for_source` dla BT i HA.
 6. Usunąć `.pyc` z repozytorium i zaktualizować README.
-7. Przed Stable: test z prawdziwym Home Assistant na urządzeniu (UX-HA-010).
+7. Przyjmować od VoxOne polecenia transportu (PLAY/PAUSE) dla materiału HA i potwierdzać je;
+   dla materiału bez pauzy zgłaszać odmowę (UX-HA-013).
+8. Przed Stable: test z prawdziwym Home Assistant na urządzeniu (UX-HA-010).
 
 ---
 
@@ -274,5 +286,57 @@ dla HA i BT zwraca `unsupported_for_source` (UXD-034). Poniższa lista uwzględn
 
 Rozstrzygnięte 2026-12-25 (UXD-035): wyszukiwarka tylko w WWW, odsłuch lub odtworzenie
 wyniku, nowy bezpieczny backend bez dziedziczenia `setInsecure()`, import/eksport opcjonalny,
-jeśli prosty. Otwarte: sposób weryfikacji TLS, paginacja i liczba wyników, `ovol`, zamiana
-„Artysta - Tytuł” ([WWW_PANEL.md](WWW_PANEL.md), §7).
+jeśli prosty. Dalej (UXD-052, UXD-053): weryfikacja łańcucha do zaufanego CA albo blokada
+funkcji, lustra z przełączaniem, do 20 wyników bez paginacji, bez trwałego cache; odsłuch
+nie zapisuje stacji. Otwarte: `ovol` i zamiana „Artysta - Tytuł” (§4).
+
+---
+
+## 4. W-04: `ovol` i zamiana „Artysta - Tytuł” w GEN1
+
+### 4.1. `ovol` — korekta głośności stacji
+
+- [F] Pole stacji `ovol`: liczba całkowita od −30 do +30, domyślnie 0
+  (`tag:src/core/playlist_validation.h:57`, `tag:src/core/config.cpp:1215`). Zapisywane jako
+  czwarte pole wiersza listy stacji (`tag:src/core/station_format.h:87-99`) i edytowane w WWW
+  polem „OVOL (−30 do 30)” w formularzu stacji (`tag:web-src/voxone.html:181`). Wiersz listy
+  pokazuje je jako `+N`/`−N` (`tag:web-src/voxone.js:3020-3022`). Stacja dodana z katalogu
+  dostaje `ovol=0` (§3.1).
+- [F] Działanie: przy wyjściu lokalnym poziom do I2S to
+  `map(volume, 0, 254 − ovol·3, 0, 254)`, a potem ograniczenie do „Max głośność”
+  (`tag:src/core/player.cpp:1216-1222`). Dodatnie `ovol` zwęża zakres wejściowy, czyli
+  podgłaśnia stację: przy +30 pełną skalę osiąga się już przy 164/254 głośności użytkownika.
+  Ujemne ścisza: przy −30 maksimum użytkownika daje około 188/254. W LINE `ovol` nie działa
+  (`tag:src/core/player.cpp:1218-1219`). Ta sama formuła ogranicza głośność przy płynnych
+  przejściach (`tag:src/core/player.cpp:1342-1348`).
+- [F] Zmiana `ovol` aktywnej stacji wywołuje akcję `Refresh` („active metadata/OVOL refresh”),
+  a nie ponowne łączenie, które API GEN1 opisuje tylko dla zmiany URL
+  (`tag:src/core/playlist_mapping.h:57`, `tag:src/core/netserver.cpp:3982-4010`,
+  `tag:docs/voxone_api.md:141`).
+- [F] Testy natywne formatu i magazynu (`tag:test/station_format_native.cpp`,
+  `tag:test/station_store_hardening_native.cpp`). Dowodu fizycznego ani wpisu w SPEC, TODO,
+  HISTORY i HIL_STATUS tagu nie znaleziono.
+- [W] Cel: wyrównanie różnic głośności między stacjami. Formuła zmienia nachylenie skali
+  użytkownika, więc przy dodatnim `ovol` górna część skali nic nie zmienia. Jest to sprzeczne
+  z modelem GEN2, w którym 0–100 % jest liniowo względne wobec jednej nastawy „Maksymalna
+  głośność” (UX-LVL-001, UX-LVL-007).
+- **Propozycja:** odrzucić w Stable. Po Stable ewentualnie jako opcja: tłumienie per stacja
+  w dB, wyłącznie w dół, nigdy ponad limit, bez zmiany skali użytkownika. Import listy z GEN1
+  pomija pole `ovol` z informacją.
+
+### 4.2. Zamiana „Artysta - Tytuł”
+
+- [F] Flaga stacji `metadataMode` = `normal` albo `swap`, w API również `swapArtistTitle`
+  (`tag:src/core/netserver.cpp:1728-1731`). Przełącznik „A↔T” („Zamień artystę i utwór”)
+  w wierszu „Moich stacji”, zapisywany od razu (`tag:web-src/voxone.js:3036-3041,3961-3965`).
+- [F] Działanie: metadane ICY (`StreamTitle`) dzieli pierwsze wystąpienie ` - `. W trybie
+  `normal` lewa część to artysta, prawa to tytuł; w trybie `swap` odwrotnie. Bez separatora
+  cały tekst jest tytułem, a flaga nic nie zmienia (`tag:src/core/station_metadata.h:18-34`,
+  `tag:src/core/player_display_view.h:126-133`). Dotyczy wyłącznie radia; wpływa na PLAYER,
+  WWW i odpowiedzi API, nie na dźwięk.
+- [F] Test natywny `tag:test/station_meta_native.cpp:10-28` (podział, zamiana, brak
+  separatora). Dowodu fizycznego nie znaleziono.
+- [W] Cel: stacje wysyłające „Tytuł - Artysta”. Funkcja jest tania, odizolowana i bez ryzyka
+  dla audio.
+- **Propozycja:** zachować jako opcjonalną flagę stacji w „Moich stacjach” (domyślnie wyłączona),
+  tylko dla metadanych radia. Wymaga decyzji OWNERA ([WWW_PANEL.md](WWW_PANEL.md) §7, W-04).

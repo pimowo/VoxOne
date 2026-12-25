@@ -44,11 +44,13 @@ ten kod nie istnieje. Wersjonowanie i checkpointy: [gen2/VERSIONING.md](gen2/VER
 - [ ] <a id="g2-board"></a> **G2-BOARD** Deskryptor płyty `voxone` (VoxOne / VoxOne-DIN)
   dopiero po ustaleniu pinmapy PCB; bez zgadywania pinów. `voxone-bench` usunąć przed Stable.
 - [ ] <a id="g2-ux"></a> **G2-UX** Wdrożyć normę UX GEN2 z `docs/gen2/` (UX_CONTRACT, UI_CORE,
-  DISPLAY_LAYOUTS, WWW_PANEL). Otwarte do decyzji: O-02, O-04…O-06, O-08, O-13…O-21
-  (UX_CONTRACT §15) i W-02…W-07 (WWW_PANEL §7). Znana niezgodność kodu: `POST
-  /api/v2/playback` `next`/`previous` zawija i od razu odtwarza; zmienić na ruch wyboru bez
+  DISPLAY_LAYOUTS, WWW_PANEL; decyzje UXD-001…055). Otwarte do decyzji OWNERA: O-22…O-25
+  (UX_CONTRACT §15.1) i W-04 z propozycją (SUPPLEMENT_AUDIT §4); wartości techniczne w
+  UX_CONTRACT §15.2 (debounce z pomiaru, fade, schemat transportu do HA, implementacja TLS
+  wyszukiwarki). Dokumenty nie zamykają zadania: wdrożenie, testy i HIL. Znana niezgodność
+  kodu: `POST /api/v2/playback` `next`/`previous` zawija i od razu odtwarza; zmienić na ruch wyboru bez
   autostartu i bez zawijania oraz `unsupported_for_source` dla BT i HA (UX-LST-006). Dalej:
-  wspólna nastawa „Maksymalna głośność” / „Poziom LINE” i LINE w API (UX-LVL-001…007),
+  wspólna nastawa „Maksymalna głośność” / „Poziom LINE” i LINE w API (UX-LVL-001…008),
   UI Core, wejścia, wyświetlacze, standby, WebSocket i mDNS, przejęcie przez HA z powrotem
   (UX_CONTRACT §7a), katalog stacji na bezpiecznym backendzie, panel WWW — każde z HIL
   i odbiorem OWNERA. VoxOneHA (osobne repo) dostosować według

@@ -17,7 +17,7 @@ wyjścia dla zasady „ewolucja, nie rewolucja” (UXD-006).
 | `COLOR480x320` | ST7796S | 480×320 | kolor RGB565 | domyślna orientacja obrócona o 180° względem GEN1 (§4); motywy (§5) |
 | `GRAY256x64` | SSD1322 | 256×64 | skala szarości (4 bpp) | — |
 | `MONO128x64` | SSD1306, SSD1309, SH1106, CH1116G | 128×64 | mono | jeden układ i te same piksele logiczne; różnice tylko w backendzie |
-| `NONE` | — | — | — | brak rysowania; kody tylko przez konsolę USB (UX-SEC-001); gesty bez ekranu: O-13 |
+| `NONE` | — | — | — | brak rysowania; kody tylko przez konsolę USB (UX-SEC-001); działa tylko POWER (UX-INP-007) |
 
 Usunięte z Stable: 128×32. Po Stable: GC9A01A, ST7920 i inne (UXD-002).
 
@@ -31,8 +31,13 @@ Ekrany GŁOŚNOŚĆ, STACJA, PLIKI i MENU (UX-SCR-001…004):
 | Środek | duża wartość albo nazwa aktywnej pozycji | przewijanie tylko tu (§3) |
 | Dół | `x/y`, `GRA`, `IP: <adres>` / `IP: ---` | nieruchomy |
 
+Wariant `GŁOŚNOŚĆ • LINE` jest wycofany (UXD-046); w LINE ekran GŁOŚNOŚĆ się nie pojawia.
+
 W PLIKI pierwsza pozycja katalogu niebędącego korzeniem to wirtualny wpis `.. — folder
-wyżej`, liczony w `x/y` (UX-LST-007). Odróżnienie folderu od pliku (ikona albo znak): DO
+wyżej`, liczony w `x/y` (UX-LST-007); w korzeniu go nie ma (UXD-048).
+
+MENU → INFORMACJE: pozycje tylko do odczytu w szablonie MENU (UX-MNU-005, UXD-045). Układ
+długich wartości (wersja z buildem, IP, SSID) w każdej klasie: DO ZAPROJEKTOWANIA. Odróżnienie folderu od pliku (ikona albo znak): DO
 ZAPROJEKTOWANIA.
 
 Dla każdej klasy DO ZAPROJEKTOWANIA: wysokości stref, czcionki z polskimi znakami (rozmiary
