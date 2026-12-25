@@ -31,14 +31,6 @@ ten kod nie istnieje.
   - docelowy UI radia. MAX98357A mono pozostaje `planned`.
   Dowody wcześniejsze: M3a `VOXONE-GEN2-07-M3A-20261224T120333Z`; M3b-1
   `VOXONE-GEN2-08-M3B1-20261224T132344Z`.
-- [ ] <a id="g2-http"></a> **G2-HTTP** Jednorazowy zastój przyjmowania połączeń HTTP na L0
-  (obraz `b93bf46`, VOX-GEN2-11: >15 s bez `accept`, urządzenie i strumień działały, po
-  przerwaniu testu brak dalszych danych). Nie powtórzył się w 9 min diagnostyki i w pełnym
-  przebiegu `a0a6be4`; `HTTPSTAT` ma teraz liczniki gniazd/PCB. Ustalone: przy odpytywaniu
-  10 Hz pula 16 PCB TCP jest stale pełna (14–15 TIME_WAIT, bo serwer zamyka pierwszy; lwIP
-  odzyskuje najstarszy). Do decyzji: czekać na FIN klienta przed zamknięciem (TIME_WAIT po
-  stronie klienta) albo zostawić i obserwować liczniki w kolejnych HIL. Zapas stosu zadania
-  `http` min. 3284 B — obserwować.
 - [ ] <a id="g2-tests"></a> **G2-TESTS** (M2c/M3) Przejrzeć 125 testów GEN1 (tag
   `gen1-r11c-hw07`) i przyjąć do `test/manifest.json` tylko te, które dotyczą kodu GEN2; bez
   harnessów wycinających funkcje z tekstu źródła.
