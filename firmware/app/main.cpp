@@ -66,7 +66,9 @@ constexpr int kConsoleBytesPerLoop = 256;
 // verification: "a few hundred ms" without stalling the HTTP task for seconds. Stored per
 // credential; see the AUTH kdf boot line (probe_1000_us, est_verify_ms).
 constexpr uint32_t kAuthIterations = 8000;
-constexpr uint32_t kHttpStack = 8192;
+// http task stack. 8 KiB left 3284 B free at worst (M3b-3, login/KDF + JSON on L0), below the
+// 4 KiB / 25 % margin; 12 KiB per that measurement (G2-HTTP, VOX-GEN2-12).
+constexpr uint32_t kHttpStack = 12288;
 constexpr uint32_t kNoticeCheckMs = 1000;
 constexpr const char* kResetCommand = "VXRESET1 factory";
 
@@ -85,6 +87,8 @@ voxone::auth::AuthService* gAuth = nullptr;
 SemaphoreHandle_t gApiMutex = nullptr;  // request handling vs. factory reset and the TFT notice
 TaskHandle_t gHttpTask = nullptr;
 voxone::net::HttpServer* gHttp = nullptr;
+uint32_t gHttpLowPrio = 0;      // accepted connections whose PCB got TCP_PRIO_MIN
+uint32_t gHttpLowPrioMiss = 0;  // PCB not found (connection already gone)
 bool gPanelUp = false;
 bool gHttpUp = false;
 std::string gNotice;  // setup code line currently on the TFT
@@ -154,7 +158,20 @@ class LockedRouter final : public voxone::net::HttpHandler {
 
 void httpTask(void*) {
   static LockedRouter handler(*gApi);
-  static voxone::net::HttpServer server(handler, [] { return static_cast<uint32_t>(millis()); });
+  // G2-HTTP: 4 served + 2 waiting (+2 closing) sockets of CONFIG_LWIP_MAX_SOCKETS (16): the
+  // audio stream, DNS and the listener keep their share; see http_server.h for the timeouts.
+  voxone::net::ServerLimits limits;
+  limits.maxConnections = 4;
+  limits.maxQueued = 2;
+  limits.maxSockets = 8;
+  static voxone::net::HttpServer server(handler, [] { return static_cast<uint32_t>(millis()); }, limits);
+  server.setAcceptHook([](int fd) {
+    if (voxone::net::markReclaimable(fd)) {
+      ++gHttpLowPrio;
+    } else {
+      ++gHttpLowPrioMiss;
+    }
+  });
   if (!server.begin(80, false)) {
     printLine("NET http=failed reason=listen");
     vTaskDelete(nullptr);
@@ -162,6 +179,33 @@ void httpTask(void*) {
   }
   gHttp = &server;
   for (;;) server.poll(50);
+}
+
+// HTTPSTAT: server counters (read from loop(); the http task writes them, 32-bit values) and
+// lwIP sockets/PCBs. Every 10 s with STATUS; in the bench image also on VXNET1 httpstat.
+void printHttpStat() {
+  if (gHttp == nullptr) return;
+  const voxone::net::ServerStats& st = gHttp->stats();
+  const voxone::net::LwipCounts lw = voxone::net::lwipCounts();
+  Serial.printf("HTTPSTAT accepted=%lu served=%lu rejected=%lu timeouts=%lu malformed=%lu stack_free=%lu "
+                "accept_err=%lu accept_errno=%d select_err=%lu reused=%lu queued=%lu busy=%lu evicted=%lu "
+                "idle_closed=%lu peer_closed=%lu conns=%lu serving=%lu waiting=%lu conns_max=%lu lowprio_set=%lu "
+                "lowprio_miss=%lu sockets=%u/%u tcp=%u est=%u fin=%u fin1=%u fin2=%u lastack=%u cw=%u syn=%u "
+                "tw=%u lowprio=%u pcb_max=%u\n",
+                static_cast<unsigned long>(st.accepted), static_cast<unsigned long>(st.served),
+                static_cast<unsigned long>(st.rejected), static_cast<unsigned long>(st.timeouts),
+                static_cast<unsigned long>(st.malformed),
+                static_cast<unsigned long>(uxTaskGetStackHighWaterMark(gHttpTask)),
+                static_cast<unsigned long>(st.acceptErrors), st.lastAcceptErrno,
+                static_cast<unsigned long>(st.selectErrors), static_cast<unsigned long>(st.reused),
+                static_cast<unsigned long>(st.queued), static_cast<unsigned long>(st.busy),
+                static_cast<unsigned long>(st.evicted), static_cast<unsigned long>(st.idleClosed),
+                static_cast<unsigned long>(st.peerClosed), static_cast<unsigned long>(st.openNow),
+                static_cast<unsigned long>(st.servingNow), static_cast<unsigned long>(st.queuedNow),
+                static_cast<unsigned long>(st.openMax), static_cast<unsigned long>(gHttpLowPrio),
+                static_cast<unsigned long>(gHttpLowPrioMiss), lw.sockets, lw.maxSockets, lw.active, lw.established,
+                lw.finWait, lw.finWait1, lw.finWait2, lw.lastAck, lw.closeWait, lw.synRcvd, lw.timeWait, lw.lowPrio,
+                lw.maxPcbs);
 }
 
 void authEvent(const char* event, const std::string& detail) {
@@ -373,8 +417,22 @@ bool benchFaultCommand(const char* line, size_t len) {
   return true;
 }
 
+// Lab-only (G2-HTTP HIL): HTTPSTAT on demand, for 1 s samples during load tests. Read-only.
+bool benchHttpStatCommand(const char* line, size_t len) {
+  static constexpr char kCmd[] = "VXNET1 httpstat";
+  while (len > 0 && (line[len - 1] == '\r' || line[len - 1] == ' ')) --len;
+  if (len != sizeof(kCmd) - 1 || std::memcmp(line, kCmd, len) != 0) return false;
+  if (gHttp == nullptr) {
+    Serial.println("NET result=error code=http_not_running");
+  } else {
+    printHttpStat();
+  }
+  return true;
+}
+
 bool benchOtherCommand(const char* line, size_t len) {
   if (factoryResetCommand(line, len)) return true;
+  if (benchHttpStatCommand(line, len)) return true;
   if (benchFaultCommand(line, len)) return true;
 #if VOXONE_BENCH_AUDIO_CONTROL
   if (benchAudioCommand(line, len)) return true;
@@ -587,20 +645,7 @@ void loop() {
   updateNotice(now);
   if (static_cast<int32_t>(now - gNextStatusMs) >= 0) {
     voxone::reportStatus(gFrame);
-    if (gHttp != nullptr) {
-      const voxone::net::ServerStats& st = gHttp->stats();
-      const voxone::net::LwipCounts lw = voxone::net::lwipCounts();
-      Serial.printf("HTTPSTAT accepted=%lu served=%lu rejected=%lu timeouts=%lu malformed=%lu stack_free=%lu "
-                    "accept_err=%lu accept_errno=%d select_err=%lu sockets=%u/%u tcp=%u est=%u fin=%u cw=%u syn=%u "
-                    "tw=%u pcb_max=%u\n",
-                    static_cast<unsigned long>(st.accepted), static_cast<unsigned long>(st.served),
-                    static_cast<unsigned long>(st.rejected), static_cast<unsigned long>(st.timeouts),
-                    static_cast<unsigned long>(st.malformed),
-                    static_cast<unsigned long>(uxTaskGetStackHighWaterMark(gHttpTask)),
-                    static_cast<unsigned long>(st.acceptErrors), st.lastAcceptErrno,
-                    static_cast<unsigned long>(st.selectErrors), lw.sockets, lw.maxSockets, lw.active,
-                    lw.established, lw.finWait, lw.closeWait, lw.synRcvd, lw.timeWait, lw.maxPcbs);
-    }
+    printHttpStat();
     if (voxone::audio::started()) {
       const voxone::audio::Snapshot a = voxone::audio::snapshot();
       Serial.printf("AUDIOSTAT state=%s error=%s cause=%s class=%s retries=%u/%u session=%lu attempts=%lu "

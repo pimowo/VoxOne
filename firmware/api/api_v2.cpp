@@ -731,6 +731,8 @@ Response Router::error(int status) {
       return fail(501, "not_implemented", "Nieobsługiwane kodowanie żądania");
     case 505:
       return fail(505, "http_version", "Nieobsługiwana wersja HTTP");
+    case 503:
+      return fail(503, "server_busy", "Serwer jest zajęty, spróbuj za chwilę");
     default:
       return fail(400, "bad_request", "Nieprawidłowe żądanie HTTP");
   }

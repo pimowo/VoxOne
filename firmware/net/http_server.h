@@ -2,12 +2,28 @@
 // the host (test server). It replaces the Arduino WebServer, which parsed and buffered request
 // bodies before routing and logged errors for rejected methods.
 //
-// Per connection: the head is buffered up to kMaxHeadBytes and parsed; the handler then accepts
-// the head (route, method, auth, Content-Type, size) or answers it at once. Only an accepted body,
-// bounded by the handler's limit, is read. Every response is "Connection: close"; afterwards the
-// rest of the input is discarded for a short time (never stored) so the client sees the answer
-// instead of a reset. Slow clients: an absolute deadline for head + body and for the response, and
-// at most maxConnections at once (further connections wait in the listen backlog).
+// Per request: the head is buffered up to kMaxHeadBytes and parsed; the handler then accepts the
+// head (route, method, auth, Content-Type, size) or answers it at once. Only an accepted body,
+// bounded by the handler's limit, is read.
+//
+// Connections (G2-HTTP, VOX-GEN2-12): HTTP/1.1 connections are persistent (keep-alive). After a
+// response the server waits for the next request on the same connection, one at a time, until
+// the client sends "Connection: close", closes, stays idle for idleTimeoutMs or reaches
+// maxRequestsPerConnection. HTTP/1.0 requests, "Connection: close", every response the server
+// generates itself (400/408/413/414/431/501/505/503) and every rejection after the head
+// (unread body) close the connection: half-close, then the rest of the input is discarded for a
+// short time (never stored) so the client sees the answer instead of a reset. A client that
+// closes first is simply closed (no TIME_WAIT on the server side).
+//
+// Limits: at most maxConnections connections are served at once; up to maxQueued further
+// accepted connections wait (not read) for a slot for at most queueTimeoutMs, then get 503 with
+// Retry-After. A waiting connection first reclaims the longest idle keep-alive connection (idle
+// for at least reclaimIdleMs, so an active poller keeps its connection). At
+// most maxSockets sockets in total (served, waiting, closing); further connections stay in the
+// listen backlog only while a socket frees, which is bounded by the timeouts below. Deadlines:
+// requestTimeoutMs from the first byte of a request to its complete head and body (408),
+// responseTimeoutMs to send the response, idleTimeoutMs for a connection without any request
+// byte (silent close). Every socket is non-blocking; a slow client never delays the others.
 // The server never logs requests or their contents.
 #pragma once
 
@@ -27,15 +43,21 @@ class HttpHandler {
   // After the head. true: read up to maxBody bytes of body, then handle(). false: send err.
   virtual bool accept(const HttpRequest& head, HttpResponse& err, size_t& maxBody) = 0;
   virtual HttpResponse handle(HttpRequest& request) = 0;
-  // Responses for errors detected by the server itself (400, 408, 413, 414, 431, 501, 505).
+  // Responses for errors detected by the server itself (400, 408, 413, 414, 431, 501, 503, 505).
   virtual HttpResponse error(int status) = 0;
 };
 
 struct ServerLimits {
-  size_t maxConnections = 4;
-  uint32_t requestTimeoutMs = 5000;   // accept -> complete head and body
-  uint32_t responseTimeoutMs = 10000; // response fully sent
-  uint32_t drainMs = 500;             // discard input after the response
+  size_t maxConnections = 4;           // served at once (head, body, response)
+  size_t maxQueued = 2;                // accepted, waiting for a slot
+  size_t maxSockets = 8;               // all sockets incl. waiting and closing ones
+  uint32_t requestTimeoutMs = 5000;    // first request byte -> complete head and body (408)
+  uint32_t responseTimeoutMs = 10000;  // response fully sent
+  uint32_t idleTimeoutMs = 5000;       // no request byte on a new or kept-alive connection
+  uint32_t queueTimeoutMs = 2000;      // waiting for a slot, then 503
+  uint32_t reclaimIdleMs = 1000;       // a kept-alive connection idle this long may give its slot
+  uint32_t maxRequestsPerConnection = 1000;
+  uint32_t drainMs = 500;              // discard input after a closing response
   size_t drainBytes = 64 * 1024;
 };
 
@@ -48,6 +70,16 @@ struct ServerStats {
   uint32_t acceptErrors = 0;  // accept() failed although the listen socket was readable
   int lastAcceptErrno = 0;
   uint32_t selectErrors = 0;
+  uint32_t reused = 0;       // requests on a kept-alive connection (not its first)
+  uint32_t queued = 0;       // connections that had to wait for a slot
+  uint32_t busy = 0;         // 503 after queueTimeoutMs
+  uint32_t evicted = 0;      // idle keep-alive connections closed to make room
+  uint32_t idleClosed = 0;   // closed by idleTimeoutMs or maxRequestsPerConnection
+  uint32_t peerClosed = 0;   // the client closed first
+  uint32_t openNow = 0;      // sockets held after the last poll (all phases)
+  uint32_t servingNow = 0;   // connections in a slot after the last poll
+  uint32_t queuedNow = 0;
+  uint32_t openMax = 0;
 };
 
 class HttpServer {
@@ -60,19 +92,29 @@ class HttpServer {
   // port 0 = any free port (host tests); loopbackOnly binds 127.0.0.1.
   bool begin(uint16_t port, bool loopbackOnly);
   uint16_t port() const { return port_; }
+  // Called with every accepted socket before it is served (device: lwIP PCB priority).
+  void setAcceptHook(std::function<void(int fd)> hook) { acceptHook_ = std::move(hook); }
   // Waits up to waitMs for socket activity, then advances every connection.
   void poll(uint32_t waitMs);
   size_t connections() const;
   const ServerStats& stats() const { return stats_; }
+  const ServerLimits& limits() const { return limits_; }
 
  private:
-  enum class Phase : uint8_t { Head, Body, Write, Drain };
+  // Queued: accepted, not read. Idle: in a slot, no byte of the next request yet. Head/Body:
+  // reading a request. Write: sending. Drain: half-closed, discarding input until the client
+  // closes or drainMs.
+  enum class Phase : uint8_t { Queued, Idle, Head, Body, Write, Drain };
   struct Conn {
     int fd = -1;
     uint32_t peer = 0;
-    uint32_t startMs = 0;
-    Phase phase = Phase::Head;
-    std::string in;
+    uint32_t sinceMs = 0;  // start of the current phase (its deadline)
+    uint32_t seq = 0;      // accept order (queue fairness)
+    Phase phase = Phase::Idle;
+    bool keepAlive = false;  // the response being sent keeps the connection
+    bool busy = false;       // a 503 to a connection that never got a slot
+    uint32_t requests = 0;   // completed responses on this connection
+    std::string in;          // head bytes, then bytes of a pipelined next request
     HttpRequest req;
     size_t maxBody = 0;
     std::string out;
@@ -83,18 +125,31 @@ class HttpServer {
   };
 
   void acceptOne(uint32_t now);
+  void schedule(uint32_t now);
   void service(Conn& c, bool readable, bool writable, uint32_t now);
+  void readRequest(Conn& c, uint32_t now);
   void onHead(Conn& c, uint32_t now);
-  void respond(Conn& c, const HttpResponse& r, uint32_t now);
+  void finishRequest(Conn& c, uint32_t now);
+  void respond(Conn& c, const HttpResponse& r, uint32_t now, bool keepAlive);
+  void afterResponse(Conn& c, uint32_t now);
+  void startClose(Conn& c, uint32_t now);
   void closeConn(Conn& c);
+  void resetRequest(Conn& c);
+  bool serving(const Conn& c) const;
 
   HttpHandler& handler_;
   std::function<uint32_t()> clock_;
   ServerLimits limits_;
+  std::function<void(int)> acceptHook_;
   int listenFd_ = -1;
   uint16_t port_ = 0;
+  uint32_t seq_ = 0;
   std::vector<Conn> conns_;
   ServerStats stats_;
 };
+
+// Connection decision for a fully read request: HTTP/1.1 keeps unless "Connection: close";
+// HTTP/1.0 always closes. Exposed for tests.
+bool requestKeepsAlive(const HttpRequest& r);
 
 }  // namespace voxone::net

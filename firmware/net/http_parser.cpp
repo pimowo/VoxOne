@@ -115,6 +115,7 @@ int parseHead(const char* head, size_t len, HttpRequest& out) {
   if (version != "HTTP/1.1" && version != "HTTP/1.0") return 505;
 
   out.method.assign(line, mlen);
+  out.http10 = version == "HTTP/1.0";
   const std::string target(tgt, tlen);
   const size_t q = target.find('?');
   out.path = target.substr(0, q);

@@ -206,20 +206,65 @@ przyczyny), `429 rate_limited` + `Retry-After`, `409 already_configured`,
   nagłówek ≤ 2048 B, ≤ 24 pola, cel ≤ 512 B, tylko `HTTP/1.0`/`1.1`, bez `Transfer-Encoding`
   (`501`), wymagany `Host`; ciało logowania ≤ 1 KiB, konfiguracji ≤ 4 KiB, stacji ≤ 2 KiB,
   `playback` ≤ 1 KiB, odczyty i `DELETE` bez ciała.
-  Zbyt duże i nieautoryzowane ciała są odrzucane po nagłówku, bez czytania. Najwyżej 4
-  połączenia, 5 s na nagłówek i ciało (`408`), 10 s na wysłanie odpowiedzi, zawsze
-  `Connection: close`. Serwer nie loguje żądań (koniec z `E … _parseArguments()` Arduino
-  `WebServer`, który usunięto). Nagłówki: `Cache-Control: no-store` (API), `nosniff`,
-  `Content-Security-Policy` (API: `default-src 'none'`), `Referrer-Policy: no-referrer`, brak CORS.
+  Zbyt duże i nieautoryzowane ciała są odrzucane po nagłówku, bez czytania. Serwer nie loguje
+  żądań (koniec z `E … _parseArguments()` Arduino `WebServer`, który usunięto). Nagłówki:
+  `Cache-Control: no-store` (API), `nosniff`, `Content-Security-Policy` (API: `default-src
+  'none'`), `Referrer-Policy: no-referrer`, brak CORS.
+- Połączenia (G2-HTTP, od VOX-GEN2-12):
+  - **HTTP/1.1 keep-alive.** Po odpowiedzi serwer czeka na kolejne żądanie na tym samym
+    połączeniu i obsługuje je po kolei. Odpowiedź zawiera `Connection: keep-alive` i
+    `Keep-Alive: timeout=5, max=<pozostało>`; `Content-Length` jest zawsze podany. Pipelining
+    jest dozwolony: żądania obsługiwane są po kolei, a odpowiedzi idą w tej samej kolejności.
+  - **Zamknięcie** (`Connection: close`, zamknięcie półstronne, potem do 500 ms odrzucania
+    danych wejściowych):
+    - `HTTP/1.0` (zawsze);
+    - nagłówek `Connection: close`;
+    - limit 1000 żądań na połączenie;
+    - każda odpowiedź wygenerowana przez sam serwer (400, 408, 413, 414, 431, 501, 503, 505);
+    - każde odrzucenie po nagłówku (ciało nieprzeczytane, np. 401/403/404/415).
+  - **Klient zamyka pierwszy:** serwer tylko zamyka gniazdo; TIME_WAIT zostaje po stronie
+    klienta.
+  - **Limity:** najwyżej 4 połączenia obsługiwane naraz, 2 kolejne czekają (nieczytane) na slot
+    do 2 s, potem `503 server_busy` z `Retry-After: 1`. Najwyżej 8 gniazd serwera łącznie (z
+    czekającymi i zamykanymi); dalsze połączenia zostają w kolejce `listen` tylko do zwolnienia
+    gniazda, które ograniczają limity czasu poniżej.
+  - **Odzyskiwanie slotu:** czekające połączenie przejmuje slot połączenia keep-alive
+    bezczynnego co najmniej 1 s (najdłużej bezczynnego). Aktywny poller nie traci więc
+    połączenia.
+  - **Limity czasu:**
+    - 5 s od pierwszego bajtu żądania do pełnego nagłówka i ciała (`408`);
+    - 10 s na wysłanie odpowiedzi;
+    - 5 s bezczynności (połączenie nowe lub keep-alive bez bajtu żądania) — ciche zamknięcie bez
+      `408`.
+  - **Sprawiedliwość:** wszystkie gniazda są nieblokujące i obsługiwane w jednej pętli
+    `select()`. Wolny klient zajmuje najwyżej swój slot; jedyny dłuższy krok to KDF przy
+    logowaniu (~0,5 s).
+  - **Sesja nie jest związana z połączeniem:** każde żądanie jest uwierzytelniane osobno po
+    cookie i CSRF. Bufory żądania (ciało, nagłówki z cookie/CSRF) są zerowane po każdej
+    odpowiedzi.
+  - **PCB lwIP (tylko urządzenie):** zaakceptowane połączenie HTTP dostaje priorytet
+    `TCP_PRIO_MIN`. Gdy wszystkie 16 PCB są zajęte i żaden nie jest w TIME_WAIT/LAST_ACK/CLOSING,
+    `tcp_alloc()` lwIP przerywa najdłużej nieaktywny PCB o niższym priorytecie. Pozostałości
+    połączeń HTTP (np. FIN_WAIT_2 czekające do 20 s na FIN klienta, który się spóźnia) ustępują
+    więc nowemu klientowi i strumieniowi audio. Bez tego przy częstych nowych połączeniach pula
+    się wyczerpywała i lwIP odrzucał nowe SYN (VOX-GEN2-12). TIME_WAIT po stronie zamykającego
+    pierwszego pozostaje normalnym zachowaniem TCP (bez `SO_LINGER`/RST w kodzie serwera).
+  - Stos zadania `http`: 12 KiB (8 KiB dawało w M3b-3 min. 3284 B zapasu).
 - Logi `AUTH event=…` zawierają tylko zdarzenia (`login_ok session=N`, `login_fail failures=N`,
   `login_rate_limited`, `csrf_reject`, `logout`, `password_changed`, `setup_ok`,
   `factory_reset`), nigdy haseł, kodów ani tokenów; `CONFIG write key=audio_out value=…
-  result=… restart_required=…` (wartość spoza katalogu jako `?`). `HTTPSTAT` co 10 s; od M3b-3 z diagnostyką lwIP
-  (tylko odczyt): `accept_err`/`accept_errno`/`select_err` serwera, `sockets=<otwarte>/<max>`,
-  PCB TCP `tcp` (lista aktywnych), `est`, `fin` (FIN_WAIT/CLOSING/LAST_ACK), `cw`, `syn`, `tw`
-  (TIME_WAIT) i `pcb_max`. Serwer zamyka połączenie pierwszy, więc każde żądanie zostawia na
-  urządzeniu TIME_WAIT na 2×MSL (120 s); przy częstym odpytywaniu pula 16 PCB jest pełna i lwIP
-  odzyskuje najstarszy TIME_WAIT dla nowego połączenia.
+  result=… restart_required=…` (wartość spoza katalogu jako `?`).
+- `HTTPSTAT` co 10 s; w obrazie bench także na żądanie `VXNET1 httpstat` (tylko odczyt). Pola:
+  - liczniki serwera: `accepted`, `served`, `rejected`, `timeouts`, `malformed`, `stack_free`;
+  - błędy wywołań gniazd (M3b-3): `accept_err`/`accept_errno`/`select_err`;
+  - od G2-HTTP:
+    - `reused` (żądania na utrzymanym połączeniu), `queued`, `busy` (503), `evicted`,
+      `idle_closed`, `peer_closed`;
+    - bieżące `conns` (gniazda serwera), `serving`, `waiting`, `conns_max`;
+    - `lowprio_set`/`lowprio_miss` (oznaczenie PCB);
+  - lwIP: `sockets=<otwarte>/<max>`, PCB `tcp` (lista aktywnych), `est`, `fin`
+    (`fin1`+`fin2`+`lastack`), `cw`, `syn`, `tw` (TIME_WAIT), `lowprio` (aktywne PCB HTTP) i
+    `pcb_max`.
 
 ## Radio: stacje i odtwarzanie (M3b-2)
 

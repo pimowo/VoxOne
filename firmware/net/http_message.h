@@ -14,6 +14,7 @@ struct HttpRequest {
   std::string method;  // upper-case token as received
   std::string path;    // target without the query string
   std::string query;   // after '?', without it ("" if none)
+  bool http10 = false;  // HTTP/1.0 request line (the connection closes after the response)
   std::vector<std::pair<std::string, std::string>> headers;  // names lower-cased, values trimmed
   bool hasContentLength = false;
   size_t contentLength = 0;
