@@ -1,6 +1,6 @@
 # GEN2 — konfiguracja sprzętu, katalog możliwości, API v2
 
-Dotyczy gałęzi `gen2` (od M2b). Treść katalogu nie jest tu powtarzana — jedynym źródłem jest
+Dotyczy GEN2 na gałęzi `main` (od M2b; wersja w `VERSION`, pole `firmware` w `GET /api/v2/system`). Treść katalogu nie jest tu powtarzana — jedynym źródłem jest
 `firmware/config/catalog.cpp`. Bieżący stan dla płyty zwraca `GET /api/v2/catalog`.
 
 ## Magazyn

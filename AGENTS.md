@@ -6,7 +6,8 @@
 - Nie usuwaj zadania wymagającego testu sprzętowego tylko dlatego, że build przeszedł. Przed zakończeniem pracy sprawdź, czy TODO odpowiada rzeczywistemu stanowi projektu, i opisz w raporcie zmiany w TODO.
 - `reference/` jest tylko do odczytu. Nie modyfikuj jej.
 - Nie commituj, nie taguj ani nie pushuj bez wyraźnego polecenia użytkownika.
-- Techniczny checkpoint nie zmienia `VOXONE_VERSION`. Preferuj małe etapy zamiast szerokich refaktorów.
+- Jedyna gałąź to `main`: commity, tagi i push wyłącznie z `main`, bez force i bez przepisywania historii. Ważny checkpoint: zielone testy, wpis w `CHANGELOG.md`, podbicie `VERSION` (`x.y.z`), tag, push `main` + tag — według [docs/gen2/VERSIONING.md](docs/gen2/VERSIONING.md).
+- Techniczny checkpoint nie zmienia `VERSION`. Preferuj małe etapy zamiast szerokich refaktorów.
 
 ## Stanowisko HIL
 

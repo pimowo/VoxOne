@@ -1,4 +1,7 @@
-# VoxOne — GEN2 (gałąź `gen2`)
+# VoxOne — GEN2
+
+Wersja: [VERSION](VERSION) (zasady: [docs/gen2/VERSIONING.md](docs/gen2/VERSIONING.md), zmiany:
+[CHANGELOG.md](CHANGELOG.md)). Jedyna gałąź: `main`.
 
 Nowe, czyste firmware VoxOne dla ESP32-S3. Stan **M3b-1**: szkielet platformy, start, panel
 ST7796S z wzorem testowym orientacji, partycja danych LittleFS, wersjonowana konfiguracja
@@ -10,7 +13,7 @@ zapisu przez sieć — te warstwy powstają w kolejnych etapach (lista prac:
 [docs/TODO.md](docs/TODO.md)).
 
 Aplikacja GEN1 (profile DIN0/S0/M0/L0, `src/`, WWW, 125 testów, bramka G1–G7) jest
-zamrożona na tagu `gen1-r11c-hw07` i na `main`; na `gen2` nie jest kompilowana ani
+zamrożona na tagu `gen1-r11c-hw07`; na `main` (GEN2) nie jest kompilowana ani
 przenoszona. Dokumenty w `docs/` poza `TODO.md`, `VOXONE_SPEC.md` i `HIL_LAB.md`
 opisują GEN1 (wyjątek: `GEN2_API.md`). `reference/` jest tylko do odczytu.
 

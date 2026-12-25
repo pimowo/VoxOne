@@ -2,7 +2,7 @@
   "schema": "voxone-gen2-tests-v1",
   "abis": ["native", "native-uchar"],
   "gates": {
-    "host": "every commit on gen2: scripts/gen2_tests.py must end with fail=0",
+    "host": "every commit on main: scripts/gen2_tests.py must end with fail=0",
     "hil": "on-target tests on L0 through the HIL bridge (docs/HIL_LAB.md); evidence in voxone-hil packages"
   },
   "tests": [
@@ -19,6 +19,7 @@
     {"path": "test/test_radio/test_main.cpp", "kind": "unity", "gate": "host", "area": "radio"},
     {"path": "test/py/test_audio_patchset.py", "kind": "python", "gate": "host", "area": "third_party"},
     {"path": "test/py/test_gen2_tests.py", "kind": "python", "gate": "host", "area": "gate"},
+    {"path": "test/py/test_version.py", "kind": "python", "gate": "host", "area": "release"},
     {"path": "test/py/test_bench_secret.py", "kind": "python", "gate": "host", "area": "net"},
     {"path": "test/py/test_bench_provisioning_gate.py", "kind": "python", "gate": "host", "area": "net"},
     {"path": "test/py/test_bench_audio_gate.py", "kind": "python", "gate": "host", "area": "audio"},

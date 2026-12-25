@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import re
@@ -121,11 +122,20 @@ def unity(tests: list[dict], abi: str, logs: Path) -> list[Result]:
     return out
 
 
+def product_version() -> str:
+    """VERSION through scripts/build_id.py, the same reader the firmware build uses."""
+    spec = importlib.util.spec_from_file_location("voxone_build_id", REPO / "scripts" / "build_id.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.version(REPO)
+
+
 def build_server(abi: str, work: Path, logs: Path) -> Path | None:
     gen = work / "web_assets.cpp"
     subprocess.run([sys.executable, "-I", "scripts/embed_web.py", "web", str(gen)], cwd=REPO, check=True)
     exe = work / f"host_api_server_{abi}"
-    cmd = ["g++", *HOST_FLAGS, *ABI_FLAGS[abi], *HOST_SOURCES, str(gen), "-o", str(exe)]
+    cmd = ["g++", *HOST_FLAGS, *ABI_FLAGS[abi], f'-DVOXONE_VERSION="{product_version()}"', *HOST_SOURCES,
+           str(gen), "-o", str(exe)]
     r = run(cmd, logs / f"host_server_build_{abi}.log")
     return exe if r.returncode == 0 else None
 

@@ -35,6 +35,10 @@
 #include "support/pbkdf2_ref.h"
 #include "support/posix_fs.h"
 
+#ifndef VOXONE_VERSION
+#error "VOXONE_VERSION (from VERSION) is passed by scripts/gen2_tests.py"
+#endif
+
 namespace {
 
 uint32_t nowMs() {
@@ -145,7 +149,7 @@ int main(int argc, char** argv) {
                                  services,
                                  [] {
                                    voxone::api::SystemInfo i;
-                                   i.firmware = "gen2-dev";
+                                   i.firmware = VOXONE_VERSION;
                                    i.build = "host";
                                    i.chip = "host";
                                    i.storageState = "host_dir";

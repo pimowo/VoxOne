@@ -3,10 +3,10 @@
 Jedyne kanoniczne otwarte zadania. ID są trwałe. Każdy odsyłacz prowadzi do pełnej pierwotnej treści, której warunki zakończenia i odnośniki do dowodów pozostają obowiązujące. Status sprzętowy: [HIL_STATUS.md](HIL_STATUS.md). Plan wersji: [ROADMAP.md](ROADMAP.md).
 
 
-## GEN2 (gałąź `gen2`)
+## GEN2 (gałąź `main`, wersja w `VERSION`)
 
-Zadania GEN1 poniżej dotyczą kodu zamrożonego na `main` / tagu `gen1-r11c-hw07`; na `gen2`
-ten kod nie istnieje.
+Zadania GEN1 poniżej dotyczą kodu zamrożonego na tagu `gen1-r11c-hw07`; na `main` (GEN2)
+ten kod nie istnieje. Wersjonowanie i checkpointy: [gen2/VERSIONING.md](gen2/VERSIONING.md).
 
 - [ ] <a id="g2-auth"></a> **G2-AUTH** (M2c) Pozostałość po VOX-GEN2-09 (konto administratora,
   sesje, CSRF, limiter, serwer HTTP bez Arduino `WebServer`, `PUT /api/v2/config/hardware`

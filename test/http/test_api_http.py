@@ -163,6 +163,7 @@ class ApiHttpTest(unittest.TestCase):
             self.assertNotIn(word, text)
         sysinfo = json.loads(text)
         self.assertEqual(sysinfo["product"], "voxone")
+        self.assertEqual(sysinfo["firmware"], (REPO / "VERSION").read_text(encoding="ascii").strip())
 
     def test_audio_state_is_read_only_and_has_no_url(self):
         s = self.start()

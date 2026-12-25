@@ -10,7 +10,7 @@ Wynik etapu A zadania VOX-UX-02 (2026-12-25), wykonanego tylko do odczytu.
 - VoxOneHA: `https://github.com/pimowo/VoxOneHA`, gałąź `main`, sprawdzony commit
   `0dbd2b7e6561c85c46ee44784cabe0f9a4f01d98` (2026-11-08, „feat(ha): send metadata when
   playing media”), `manifest.json` w wersji `1.1.3`. Odnośniki `ha:ścieżka:linia`.
-- GEN2: `docs/GEN2_API.md` na gałęzi `gen2`.
+- GEN2: `docs/GEN2_API.md` (wtedy gałąź `gen2`, od VOX-REL-01 `main`).
 
 Norma GEN2: [UX_CONTRACT.md](UX_CONTRACT.md), decyzje: [UX_DECISIONS.md](UX_DECISIONS.md),
 panel: [WWW_PANEL.md](WWW_PANEL.md).
