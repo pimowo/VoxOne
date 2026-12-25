@@ -562,12 +562,15 @@ void test_threads_one_stream_and_consistent_state() {
           case 0:
             o = r.player.play(i % 2 ? r.A : r.C);
             break;
-          case 1:
-            if (r.player.move(core::Source::Radio, 1, now, 10000).status != radio::SelectStatus::Moved &&
-                r.player.selection(core::Source::Radio, now, 10000).stationId != r.C) {
+          case 1: {
+            // The view returned with the result is taken under the same lock; a separate
+            // selection() read could already see another client's move.
+            const radio::SelectOutcome m = r.player.move(core::Source::Radio, 1, now, 10000);
+            if (m.status != radio::SelectStatus::Moved && m.selection.stationId != r.C) {
               ++bad;  // an edge is only possible on the last station
             }
             break;
+          }
           case 2:
             r.player.move(core::Source::Radio, -1, now, 10000);
             break;
