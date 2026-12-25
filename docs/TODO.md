@@ -8,13 +8,12 @@ Jedyne kanoniczne otwarte zadania. ID są trwałe. Każdy odsyłacz prowadzi do 
 Zadania GEN1 poniżej dotyczą kodu zamrożonego na tagu `gen1-r11c-hw07`; na `main` (GEN2)
 ten kod nie istnieje. Wersjonowanie i checkpointy: [gen2/VERSIONING.md](gen2/VERSIONING.md).
 
-- [ ] <a id="rel-push"></a> **REL-PUSH** Pozostałość po VOX-REL-01/02 (konsolidacja do `main`, `VERSION`
-  2.0.0, CHANGELOG, VERSIONING i sanitizacja niepublicznego zakresu historii zrobione lokalnie, zob.
-  [HISTORY](HISTORY.md#rel02-sanitizacja)): pierwszy push `main` oraz tagów `gen1-r11c-hw07` i `2.0.0`
-  na publiczny `origin` (bez force), potem kontrola `git ls-remote --heads --tags origin`. **Czeka na
-  osobne polecenie OWNER**; OWNER decyduje też, czy pozostałość [D062](#d062) musi być zamknięta przed
-  pushem. Po pushu: decyzja o usunięciu obcej zdalnej gałęzi `ai-core-audit` (1 unikalny commit-snapshot,
-  kopia w prywatnym bundle).
+- [ ] <a id="rel-local"></a> **REL-LOCAL** Po VOX-REL-03 (2026-12-25: `main` `412f3114fe6a` oraz tagi
+  `gen1-r11c-hw07` i `2.0.0` publiczne; na GitHubie jedyna gałąź `main`, zdalna `ai-core-audit` usunięta,
+  kopia w prywatnym bundle REL-02) lokalnie zostało pięć starych gałęzi spoza GitHuba, otwartych w
+  worktree: `ai-core-audit`, `checkpoint/ai-audit-prep-20261123`, `public/0.8.1-sync`,
+  `security-production-prep-1`, `wip/security-ota-integration-preflight-1` (unikalne commity lub
+  niezatwierdzone zmiany). Porządek lokalny tylko po osobnej decyzji OWNER i backupie; nigdy nie pushować.
 
 - [ ] <a id="g2-auth"></a> **G2-AUTH** (M2c) Pozostałość po VOX-GEN2-09 (konto administratora,
   sesje, CSRF, limiter, serwer HTTP bez Arduino `WebServer`, `PUT /api/v2/config/hardware`
@@ -410,7 +409,8 @@ ten kod nie istnieje. Wersjonowanie i checkpointy: [gen2/VERSIONING.md](gen2/VER
   `reports/` z identyfikatorami i ścieżkami operatora (już publiczne, zachowane bez zmian); domyślne
   wartości stanowiska w `scripts/m0_flash_backup.py` i `scripts/security_enforce_hil.py` (już publiczne;
   wymagają zmiany kodu na prywatny rejestr); bezwzględne ścieżki operatora w 8 dokumentach i 2 skryptach;
-  osobna decyzja o przepisaniu już opublikowanej historii.
+  osobna decyzja o przepisaniu już opublikowanej historii. Znany dług dla danych już publicznych; nie blokował
+  pierwszego pushu (VOX-REL-03).
 
 - [ ] <a id="d063"></a> **D063** Wyjaśnić historyczny problem ścieżki Raspberry -> M0 (timeout TCP, ARP FAILED), jeśli powróci:
   zebrać równoczesne GET bez proxy i ARP/TCP obu hostów oraz log routera. Nie traktować braku odpowiedzi jednego
