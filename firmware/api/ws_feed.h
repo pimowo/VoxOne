@@ -22,7 +22,8 @@
 //
 // Sessions: the handshake needs the administrator session (cookie) like any admin GET; the feed
 // re-checks it on every tick without refreshing it and closes with 4001 when it is gone
-// (logout, idle/absolute expiry, password change, eviction by a 5th login, factory reset).
+// (logout, idle/absolute expiry, password change, eviction by a 5th login). The console factory
+// reset holds the API lock until ESP.restart(), so its streams end with the restart (no close).
 // Client messages: {"type":"ping"} -> pong, {"type":"resync"} -> new snapshot, {"type":"hello"}
 // ignored; anything else closes with 1008 (no commands: state changes stay in REST + CSRF).
 #pragma once

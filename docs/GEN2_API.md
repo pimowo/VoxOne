@@ -521,8 +521,13 @@ prekompilowanego Arduino-ESP32): nasłuch 1 + HTTP ≤ 8 + WebSocket ≤ 4 + str
 
 - Strumień należy do sesji z handshake'u. Feed sprawdza ją co 100 ms (bez odświeżania) i zamyka
   strumień kodem **4001 `session_ended`**, gdy sesji już nie ma: logout tej sesji, zmiana hasła
-  (wszystkie sesje), factory reset, wyparcie przez 5. logowanie, bezczynność 15 min, czas
-  absolutny 8 h. Restart urządzenia kończy połączenia i sesje (RAM).
+  (wszystkie sesje), wyparcie przez 5. logowanie, bezczynność 15 min, czas absolutny 8 h.
+- **Restart i factory reset nie wysyłają ramki close.** Factory reset (konsola USB) trzyma
+  blokadę API aż do restartu, a restart (także zanik zasilania) kończy połączenia i sesje (RAM)
+  bez FIN: stary strumień po prostu milknie (HIL L0: 30 s bez żadnej ramki i bez pingu serwera).
+  Klient uznaje strumień za zerwany, gdy przez 2 × `pingS` (40 s) nie przyszła żadna ramka
+  serwera; pierwsza ramka klienta wysłana do zrestartowanego urządzenia dostaje RST (L0: 0,33 s).
+  Nowy handshake ze starym cookie: `401`, a po factory reset `503 setup_required`.
 - **Otwarty strumień nie przedłuża sesji** (ani jego ramki, ani pongi). Licznik bezczynności
   odświeżają tylko żądania REST tej sesji. Klient, który tylko słucha, musi więc co < 15 min
   wykonać żądanie REST z tym samym cookie (np. `GET /api/v2/auth/session`) albo po 4001

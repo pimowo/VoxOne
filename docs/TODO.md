@@ -52,8 +52,12 @@ ten kod nie istnieje. Wersjonowanie i checkpointy: [gen2/VERSIONING.md](gen2/VER
   głośność” / „Poziom LINE”, MUTE, LINE i sesja wyboru stacji w API (`docs/GEN2_API.md`). Z M4a
   zostaje: odsłuch OWNERA na L0 (poziom, brak trzasku przy MUTE i wejściu/wyjściu z LINE);
   `unsupported_for_source` sprawdzone tylko na hoście (na urządzeniu jest jedynie radio) —
-  potwierdzić na L0 razem z VoxOneBT i HA; zapis `last` przy standby razem z SOFT_STANDBY. Dalej:
-  UI Core, wejścia, wyświetlacze, standby, WebSocket i mDNS, przejęcie przez HA z powrotem
+  potwierdzić na L0 razem z VoxOneBT i HA; zapis `last` przy standby razem z SOFT_STANDBY.
+  Zrobione w 2.0.2 (M4b, host + HIL L0): kanał stanu WebSocket `GET /api/v2/ws` tylko do odczytu
+  (`docs/GEN2_API.md`). Z M4b zostaje: decyzja architekta, czy strumień (ping/pong) ma przedłużać
+  sesję — dziś klient tylko słuchający (HA) dostaje 4001 po 15 min bez REST; schemat transportu
+  do HA na tym kanale i test z prawdziwym HA; ewentualne komendy przez WS (dziś 1008). Dalej:
+  UI Core, wejścia, wyświetlacze, standby, mDNS, przejęcie przez HA z powrotem
   (UX_CONTRACT §7a), katalog stacji na bezpiecznym backendzie, panel WWW — każde z HIL
   i odbiorem OWNERA. VoxOneHA (osobne repo) dostosować według
   `docs/gen2/SUPPLEMENT_AUDIT.md` §2.4; przed Stable obowiązkowy test z prawdziwym HA.

@@ -20,8 +20,9 @@ docelowy frontend WWW i UI ekranów są w [docs/TODO.md](docs/TODO.md) (G2-UX).
   `config`, `stations`, `system`); klient może wysłać tylko `ping`/`resync`/`hello`, wszystko
   inne zamyka połączenie (1008). Komendy zostają w REST z CSRF.
 - Wyłącznie istniejąca sesja administratora (cookie), Origin jak dla HTTP; bez sesji `401` bez
-  strumienia. Koniec sesji (logout, zmiana hasła, reset, wygaśnięcie, wyparcie) zamyka strumienie
-  kodem 4001; strumień nie przedłuża sesji.
+  strumienia. Koniec sesji (logout, zmiana hasła, wygaśnięcie, wyparcie) zamyka strumienie
+  kodem 4001; strumień nie przedłuża sesji. Factory reset i restart kończą strumienie bez ramki
+  close (restart urządzenia); klient wykrywa to brakiem pingu serwera (2 × 20 s).
 - Osobna tablica WebSocket (4 strumienie, `503 ws_limit` ponad limit), poza slotami i budżetem
   gniazd HTTP; parser ramek przyrostowy z twardymi limitami (512 B na wiadomość, bez alokacji z
   długości klienta), kolejka wyjścia ≤ 16 KiB z koalescencją zamiast kolejki zdarzeń (4003 dla
