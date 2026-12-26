@@ -248,8 +248,20 @@ Błąd wartości ustawienia ma dodatkowo pole `field` (nazwa klucza API), np.
     klienta.
   - **Limity:** najwyżej 4 połączenia obsługiwane naraz, 2 kolejne czekają (nieczytane) na slot
     do 2 s, potem `503 server_busy` z `Retry-After: 1`. Najwyżej 8 gniazd serwera łącznie (z
-    czekającymi i zamykanymi); dalsze połączenia zostają w kolejce `listen` tylko do zwolnienia
-    gniazda, które ograniczają limity czasu poniżej.
+    czekającymi i zamykanymi). Przy 8 zajętych serwer przyjmuje jeszcze 1 połączenie wyłącznie po
+    to, by od razu odpowiedzieć `503 server_busy` (`Retry-After: 1`, `Connection: close`) — klient
+    nigdy nie czeka na wolne gniazdo w kolejce `listen`, w której lwIP po cichu odrzuca nadmiarowe
+    SYN (backlog 4; klient ponawia SYN po 1, 3, 7 s). Serwer odbiera w jednym obiegu pętli do 8
+    oczekujących połączeń, aż do `EWOULDBLOCK` (od VOX-GEN2-17; wcześniej 1 na obieg i żadnego
+    przy pełnej tablicy — L0 przed poprawką: 965 SYN bez odpowiedzi w sesji z 45 min obciążenia).
+  - **Budżet gniazd stosu (od VOX-GEN2-17, tylko urządzenie):** lwIP ma 16 gniazd na wszystko
+    (nasłuch, gniazda HTTP, 4 WebSocket, strumień audio, wyszukiwarka). L0: 8 HTTP + 4 WS + nasłuch
+    + 2 wychodzące = 15/16. Następne `accept()` kończyło się `ENFILE`, a lwIP kasował nawiązane
+    już połączenie (klient: reset). Serwer przyjmuje połączenie tylko wtedy, gdy wolne są więcej
+    niż 3 gniazda (rezerwa na ponowne połączenie audio, wyszukiwarkę i jedno zapasowe). Inaczej
+    połączenie czeka w kolejce `listen`: najwyżej opóźnienie (ponowienie SYN), bez resetu.
+    Limitów lwIP (`CONFIG_LWIP_MAX_SOCKETS`, `CONFIG_LWIP_MAX_ACTIVE_TCP` = 16) nie zmieniono: są
+    wkompilowane w gotowe biblioteki Arduino-ESP32.
   - **Odzyskiwanie slotu:** czekające połączenie przejmuje slot połączenia keep-alive
     bezczynnego co najmniej 1 s (najdłużej bezczynnego). Aktywny poller nie traci więc
     połączenia.
@@ -273,6 +285,18 @@ Błąd wartości ustawienia ma dodatkowo pole `field` (nazwa klucza API), np.
     połączenia bez powiadomienia gniazda. Wtedy kolejne `recv()`/`close()` trafiały w nowe
     połączenie (zamknięte bez odpowiedzi) albo w zwolnioną pamięć (panic). Priorytet
     `TCP_PRIO_MIN` dla PCB HTTP dokładał ofiary `tcp_kill_prio`, więc go wycofano.
+  - **Ponowne użycie portu klienta po TIME_WAIT urządzenia (od VOX-GEN2-17):** gdy to urządzenie
+    zamyka pierwsze (zamknięcie WebSocket, odpowiedzi z `Connection: close` po czasie
+    odrzucania), jego PCB czeka 120 s w TIME_WAIT (`TCP_MSL` 60 s). Linux klienta używa portów
+    ponownie już po ok. 135 s, a przy skoku sekwencji także wcześniej. lwIP odpowiada na taki SYN
+    (poza oknem TIME_WAIT) samym ACK, a RST klienta ignoruje (RFC 1337). L0: SYN 8 razy przez
+    ~10,5 s bez SYN-ACK, czyli 15 s zawieszenia w panelu (`search_listen`) i `ws_load`.
+    `firmware/net/tw_guard` filtruje wejście STA w wątku `tcpip` przed `ethernet_input`. Dla SYN
+    na port 80, którego czwórka (lokalny adres, zdalny adres:port) pasuje do PCB w TIME_WAIT bez
+    gniazda (`callback_arg == NULL`), wywołuje `tcp_abort()` na tym PCB (bez wysyłania niczego).
+    Potem ten sam SYN trafia do `tcp_listen`, jak w RFC 6191. PCB z gniazdem jest pomijany
+    (`tw_attached`). Instalacja tylko wtedy, gdy `netif->input == tcpip_input`; konsola:
+    `NET twguard=on port=80` albo `NET twguard=off reason=unexpected_input`.
   - Stos zadania `http`: 12 KiB (8 KiB dawało w M3b-3 min. 3284 B zapasu).
 - Logi `AUTH event=…` zawierają tylko zdarzenia (`login_ok session=N`, `login_fail failures=N`,
   `login_rate_limited`, `csrf_reject`, `logout`, `password_changed`, `setup_ok`,
@@ -286,7 +310,22 @@ Błąd wartości ustawienia ma dodatkowo pole `field` (nazwa klucza API), np.
       `idle_closed`, `peer_closed`;
     - bieżące `conns` (gniazda serwera), `serving`, `waiting`, `conns_max`;
   - lwIP: `sockets=<otwarte>/<max>`, PCB `tcp` (lista aktywnych), `est`, `fin`
-    (`fin1`+`fin2`+`lastack`), `cw`, `syn`, `tw` (TIME_WAIT) i `pcb_max`.
+    (`fin1`+`fin2`+`lastack`), `cw`, `syn`, `tw` (TIME_WAIT) i `pcb_max`;
+  - od VOX-GEN2-17:
+    - lwIP: `synsent`, `bound`, `pcb_free` (wolne PCB w puli), `lpend`/`lbacklog` (połączenia
+      czekające na `accept()` na porcie 80 i limit);
+    - serwer: `full_polls` (obiegi bez nasłuchu przy pełnej tablicy), `rejected_full` (natychmiastowe
+      `503` przy pełnej tablicy, liczone też w `busy`), `budget_polls` (obiegi bez nasłuchu, bo
+      osiągnięto rezerwę gniazd stosu), `accept_nosock` (`accept()` z `ENFILE`/`EMFILE`);
+    - maksima okna od poprzedniej linii: `win_poll_ms` (obieg pętli), `win_handle_ms` (obsługa
+      żądania), `win_first_byte_ms` (accept → pierwszy bajt), `win_first_done_ms` (accept →
+      koniec pierwszej odpowiedzi), `win_queued_ms` (czekanie na slot);
+    - `tw_reaped`/`tw_attached`/`twguard` (ochrona TIME_WAIT, niżej).
+- Obraz bench (`VOXONE_BENCH_PROVISIONING`, tylko konsola USB): podgląd SYN na port 80 na
+  wejściu/wyjściu STA (pierścień 256). Linia co 10 s `NETTRACE`. `VXNET1 trace` wypisuje
+  `NETSYN t= port= peer= resp=<synack|ack|rst|other|none> resp_ms= rep=` (`peer` to numer
+  porządkowy, nigdy adres) i `NETSYN end lost=`, a `VXNET1 tw` wypisuje PCB w TIME_WAIT
+  (`NETTW`). W obrazie produkcyjnym tego kodu nie ma.
 
 ## Radio: stacje i odtwarzanie (M3b-2)
 

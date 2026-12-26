@@ -62,6 +62,7 @@
 #include "radio/station_store.h"
 #include "net/net_diag.h"
 #include "net/net_trace.h"
+#include "net/tw_guard.h"
 #include "search/search_esp.h"
 #include "search/search_service.h"
 #include "storage/data_partition.h"
@@ -209,13 +210,19 @@ voxone::net::WsLimits wsLimits() {
 
 void httpTask(void*) {
   static LockedRouter handler(*gApi);
-  // G2-HTTP: 4 served + 2 waiting (+2 closing) sockets of CONFIG_LWIP_MAX_SOCKETS (16): the
-  // audio stream, DNS and the listener keep their share; see http_server.h for the timeouts.
+  // G2-HTTP: 4 served + 2 waiting (+2 closing) sockets, +1 for an immediate 503, of
+  // CONFIG_LWIP_MAX_SOCKETS (16) shared with the listener, 4 WebSockets, the audio stream and the
+  // search. VOX-GEN2-17 (L0): 8 HTTP + 4 WS + listener + 2 outgoing = 15 of 16, and the next
+  // accept() failed with ENFILE (the client got a reset). So nothing is accepted while 3 or fewer
+  // sockets are free (audio reconnect, search, one spare); see http_server.h for the timeouts.
   voxone::net::ServerLimits limits;
   limits.maxConnections = 4;
   limits.maxQueued = 2;
   limits.maxSockets = 8;
+  limits.rejectSockets = 1;
+  limits.socketReserve = 3;
   static voxone::net::HttpServer server(handler, [] { return static_cast<uint32_t>(millis()); }, limits);
+  server.setSocketBudget(voxone::net::freeSockets);
   if (!server.begin(80, false)) {
     printLine("NET http=failed reason=listen");
     vTaskDelete(nullptr);
@@ -238,11 +245,13 @@ void printHttpStat() {
   const voxone::net::ServerStats& st = gHttp->stats();
   const voxone::net::LwipCounts lw = voxone::net::lwipCounts();
   const voxone::net::WindowStats win = gHttp->takeWindow();
+  const voxone::net::twguard::Stats tg = voxone::net::twguard::stats();
   Serial.printf("HTTPSTAT accepted=%lu served=%lu rejected=%lu timeouts=%lu malformed=%lu stack_free=%lu "
                 "accept_err=%lu accept_errno=%d select_err=%lu reused=%lu queued=%lu busy=%lu evicted=%lu "
                 "idle_closed=%lu peer_closed=%lu conns=%lu serving=%lu waiting=%lu conns_max=%lu sockets=%u/%u tcp=%u est=%u fin=%u fin1=%u fin2=%u lastack=%u cw=%u syn=%u "
                 "tw=%u pcb_max=%u synsent=%u bound=%u pcb_free=%u lpend=%u lbacklog=%u full_polls=%lu "
-                "win_poll_ms=%lu win_handle_ms=%lu win_first_byte_ms=%lu win_first_done_ms=%lu win_queued_ms=%lu\n",
+                "win_poll_ms=%lu win_handle_ms=%lu win_first_byte_ms=%lu win_first_done_ms=%lu win_queued_ms=%lu "
+                "rejected_full=%lu budget_polls=%lu accept_nosock=%lu tw_reaped=%lu tw_attached=%lu twguard=%d\n",
                 static_cast<unsigned long>(st.accepted), static_cast<unsigned long>(st.served),
                 static_cast<unsigned long>(st.rejected), static_cast<unsigned long>(st.timeouts),
                 static_cast<unsigned long>(st.malformed),
@@ -258,7 +267,10 @@ void printHttpStat() {
                 lw.maxPcbs, lw.synSent, lw.bound, lw.pcbFree, lw.listenPending, lw.listenBacklog,
                 static_cast<unsigned long>(st.fullPolls), static_cast<unsigned long>(win.pollMaxMs),
                 static_cast<unsigned long>(win.handleMaxMs), static_cast<unsigned long>(win.firstByteMaxMs),
-                static_cast<unsigned long>(win.firstDoneMaxMs), static_cast<unsigned long>(win.queuedMaxMs));
+                static_cast<unsigned long>(win.firstDoneMaxMs), static_cast<unsigned long>(win.queuedMaxMs),
+                static_cast<unsigned long>(st.rejectedFull), static_cast<unsigned long>(st.budgetPolls),
+                static_cast<unsigned long>(st.acceptNoSocket), static_cast<unsigned long>(tg.reaped),
+                static_cast<unsigned long>(tg.attached), tg.installed ? 1 : 0);
   if (gWs != nullptr && gFeed != nullptr) {
     const voxone::net::WsStats& w = gWs->stats();
     const voxone::api::FeedStats& f = gFeed->stats();
@@ -804,6 +816,7 @@ void loop() {
     Serial.printf("TIME sntp=synced uptime_ms=%lu\n", static_cast<unsigned long>(now));
   }
   if (!gHttpUp && wifi == voxone::net::WifiState::Connected) {
+    voxone::net::twguard::ensureInstalled();  // before the first client can connect
     issueSetupCode(now);  // RF is up: esp_fill_random is backed by true entropy now
     gHttpUp = xTaskCreatePinnedToCore(httpTask, "http", kHttpStack, nullptr, 1, &gHttpTask, 1) == pdPASS;
     Serial.printf("NET http=%s ip=%s port=80 task_stack=%lu\n", gHttpUp ? "listening" : "failed",
@@ -813,6 +826,7 @@ void loop() {
   housekeeping(now);
   if (static_cast<int32_t>(now - gNextStatusMs) >= 0) {
     voxone::reportStatus(gFrame);
+    if (wifi == voxone::net::WifiState::Connected) voxone::net::twguard::ensureInstalled();  // netif re-created
     printHttpStat();
 #if VOXONE_BENCH_PROVISIONING
     if (wifi == voxone::net::WifiState::Connected) voxone::net::trace::ensureInstalled();

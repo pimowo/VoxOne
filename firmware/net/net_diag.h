@@ -35,4 +35,10 @@ struct LwipCounts {
 
 LwipCounts lwipCounts();
 
+// Free lwIP socket descriptors now (VOX-GEN2-17): CONFIG_LWIP_MAX_SOCKETS minus the open ones.
+// The HTTP server keeps a reserve of them for the audio stream and the station search, and so
+// that accept() never meets a full table (ENFILE: lwIP then deletes the connection it already
+// established, which the client sees as a reset).
+int freeSockets();
+
 }  // namespace voxone::net

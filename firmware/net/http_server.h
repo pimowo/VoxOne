@@ -20,8 +20,14 @@
 // accepted connections wait (not read) for a slot for at most queueTimeoutMs, then get 503 with
 // Retry-After. A waiting connection first reclaims the longest idle keep-alive connection (idle
 // for at least reclaimIdleMs, so an active poller keeps its connection). At
-// most maxSockets sockets in total (served, waiting, closing); further connections stay in the
-// listen backlog only while a socket frees, which is bounded by the timeouts below. Deadlines:
+// most maxSockets sockets in total (served, waiting, closing). Every poll accepts all pending
+// connections (VOX-GEN2-17: one accept per poll let a burst fill lwIP's listen backlog of 4, and
+// lwIP drops further SYNs silently, so the client retried after 1 s, 3 s, ...). When maxSockets
+// are in use, up to rejectSockets more connections are accepted only to get an immediate 503 with
+// Retry-After (not read, then drained and closed), so an overloaded server answers at once instead
+// of leaving the client in the backlog. Beyond that the listen socket is not watched until a socket
+// frees (bounded by the timeouts below). With a socket budget (setSocketBudget) nothing is
+// accepted while the whole stack has socketReserve or fewer free sockets. Deadlines:
 // requestTimeoutMs from the first byte of a request to its complete head and body (408),
 // responseTimeoutMs to send the response, idleTimeoutMs for a connection without any request
 // byte (silent close). Every socket is non-blocking; a slow client never delays the others.
@@ -54,6 +60,9 @@ struct ServerLimits {
   size_t maxConnections = 4;           // served at once (head, body, response)
   size_t maxQueued = 2;                // accepted, waiting for a slot
   size_t maxSockets = 8;               // all sockets incl. waiting and closing ones
+  size_t rejectSockets = 1;            // beyond maxSockets: accepted only for an immediate 503
+  size_t acceptBurst = 8;              // accepts per poll at most
+  int socketReserve = 0;               // free sockets of the whole stack kept for others (budget)
   uint32_t requestTimeoutMs = 5000;    // first request byte -> complete head and body (408)
   uint32_t responseTimeoutMs = 10000;  // response fully sent
   uint32_t idleTimeoutMs = 5000;       // no request byte on a new or kept-alive connection
@@ -84,7 +93,10 @@ struct ServerStats {
   uint32_t queuedNow = 0;
   uint32_t openMax = 0;
   uint32_t upgrades = 0;  // connections handed to the WebSocket table (M4b)
-  uint32_t fullPolls = 0;  // polls that did not watch the listen socket (maxSockets reached)
+  uint32_t fullPolls = 0;  // polls that did not watch the listen socket (no socket left)
+  uint32_t rejectedFull = 0;  // immediate 503: all maxSockets in use (also counted in busy)
+  uint32_t budgetPolls = 0;   // polls that did not watch the listen socket: socketReserve reached
+  uint32_t acceptNoSocket = 0;  // accept() failed with ENFILE/EMFILE (the stack's socket table full)
 };
 
 // Maxima since the previous takeWindow() (VOX-GEN2-17 diagnostics). The server task writes them,
@@ -110,6 +122,11 @@ class HttpServer {
   // M4b: WebSocket table served in the same poll (same select, same task). Upgraded connections
   // leave the HTTP table: they hold no HTTP slot and do not count against maxSockets.
   void attachWebSocket(WsServer* ws) { ws_ = ws; }
+  // VOX-GEN2-17: free sockets of the whole network stack (device: lwIP). A connection is accepted
+  // only while more than limits.socketReserve are free; otherwise it stays in the listen backlog
+  // (its SYN may be retried by the client) instead of taking a socket the audio stream or the
+  // search needs, or failing in accept() with ENFILE (reset). Unset: no global budget.
+  void setSocketBudget(std::function<int()> freeSockets) { freeSockets_ = std::move(freeSockets); }
   // Waits up to waitMs for socket activity, then advances every connection.
   void poll(uint32_t waitMs);
   size_t connections() const;
@@ -142,7 +159,8 @@ class HttpServer {
     size_t drained = 0;
   };
 
-  void acceptOne(uint32_t now);
+  bool acceptOne(uint32_t now);
+  bool canAccept() const;  // table and global socket budget
   void schedule(uint32_t now);
   void service(Conn& c, bool readable, bool writable, uint32_t now);
   void readRequest(Conn& c, uint32_t now);
@@ -165,6 +183,7 @@ class HttpServer {
   std::vector<Conn> conns_;
   ServerStats stats_;
   WsServer* ws_ = nullptr;
+  std::function<int()> freeSockets_;
   std::atomic<uint32_t> winPoll_{0}, winHandle_{0}, winFirstByte_{0}, winFirstDone_{0}, winQueued_{0};
 };
 

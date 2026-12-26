@@ -3,7 +3,8 @@
 // Usage: host_api_server <data_dir> [--iterations N] [--idle-ms N] [--max-age-ms N]
 //                                   [--sessions N] [--setup-valid-ms N] [--request-timeout-ms N]
 //                                   [--http-idle-ms N] [--queue-ms N] [--reclaim-idle-ms N] [--max-conns N] [--max-queued N]
-//                                   [--max-sockets N] [--max-requests N]   (HTTP server limits)
+//                                   [--max-sockets N] [--reject-sockets N] [--max-requests N]
+//                                   [--socket-pool N] [--socket-reserve N]   (HTTP server limits)
 //                                   [--last-debounce-ms N] [--source radio|bluetooth|home_assistant|none]
 // Prints "LISTENING <port> load=<status> account=<state>" on stdout. The host stand-in for the
 // device display: the one-time setup code is written to <data_dir>/display_setup_code (outside
@@ -316,9 +317,19 @@ int main(int argc, char** argv) {
   limits.maxConnections = argValue(argc, argv, "--max-conns", static_cast<uint32_t>(limits.maxConnections));
   limits.maxQueued = argValue(argc, argv, "--max-queued", static_cast<uint32_t>(limits.maxQueued));
   limits.maxSockets = argValue(argc, argv, "--max-sockets", static_cast<uint32_t>(limits.maxSockets));
+  limits.rejectSockets = argValue(argc, argv, "--reject-sockets", static_cast<uint32_t>(limits.rejectSockets));
+  limits.socketReserve = static_cast<int>(argValue(argc, argv, "--socket-reserve", 0u));
   limits.maxRequestsPerConnection = argValue(argc, argv, "--max-requests", limits.maxRequestsPerConnection);
   voxone::net::HttpServer server(router, nowMs, limits);
   server.attachWebSocket(&ws);
+  // --socket-pool N (VOX-GEN2-17): emulate a stack with N sockets shared by the listener, the
+  // HTTP table and the WebSockets, so the socketReserve budget can be tested on the host.
+  const uint32_t pool = argValue(argc, argv, "--socket-pool", 0u);
+  if (pool > 0) {
+    server.setSocketBudget([&server, &ws, pool] {
+      return static_cast<int>(pool) - 1 - static_cast<int>(server.connections()) - static_cast<int>(ws.stats().openNow);
+    });
+  }
   // --port N: a fixed port (a panel test restarts the "device" on the same address); 0 = any.
   if (!server.begin(static_cast<uint16_t>(argValue(argc, argv, "--port", 0u)), true)) {
     std::perror("listen");
@@ -353,9 +364,11 @@ int main(int argc, char** argv) {
   const voxone::net::ServerStats& st = server.stats();
   std::fprintf(stderr,
                "HTTP stats accepted=%u served=%u rejected=%u timeouts=%u malformed=%u reused=%u queued=%u busy=%u "
-               "evicted=%u idle_closed=%u peer_closed=%u conns_max=%u\n",
+               "evicted=%u idle_closed=%u peer_closed=%u conns_max=%u rejected_full=%u full_polls=%u accept_err=%u "
+               "budget_polls=%u\n",
                st.accepted, st.served, st.rejected, st.timeouts, st.malformed, st.reused, st.queued, st.busy,
-               st.evicted, st.idleClosed, st.peerClosed, st.openMax);
+               st.evicted, st.idleClosed, st.peerClosed, st.openMax, st.rejectedFull, st.fullPolls, st.acceptErrors,
+               st.budgetPolls);
   const voxone::net::WsStats& w = ws.stats();
   const voxone::api::FeedStats& f = feed.stats();
   std::fprintf(stderr,

@@ -26,6 +26,7 @@ import tempfile
 import threading
 import time
 import unittest
+from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "hil"))
@@ -237,6 +238,96 @@ class ConnectionTest(unittest.TestCase):
         t0 = time.monotonic()
         self.assertEqual(c.call("GET", "/api/v2/system").status, 200)
         self.assertLess(time.monotonic() - t0, 0.5)
+
+    def test_full_socket_table_answers_503_at_once(self):
+        # VOX-GEN2-17: with every socket in use, a new client got no answer at all (it stayed in the
+        # listen backlog until a socket freed, and SYNs beyond the backlog were dropped). Now one
+        # reserve socket takes it and answers 503 + Retry-After at once, without reading it.
+        s = self.start("--max-conns", "1", "--max-queued", "1", "--max-sockets", "2", "--queue-ms", "5000",
+                       "--request-timeout-ms", "5000")
+        holders = [self.conn(s) for _ in range(2)]
+        holders[0].s.sendall(b"GET /api/v2/system HTTP/1.1\r\nHost: x\r\n")  # holds the slot
+        time.sleep(0.2)  # holders[1] waits in the queue (5 s)
+        late = self.conn(s)
+        t0 = time.monotonic()
+        r = late.call("GET", "/api/v2/system")
+        dt = time.monotonic() - t0
+        self.assertEqual(r.status, 503)
+        self.assertEqual(json.loads(r.body)["error"]["code"], "server_busy")
+        self.assertEqual((r.header("retry-after"), r.header("connection")), ("1", "close"))
+        self.assertLess(dt, 0.3)
+        self.assertTrue(late.eof())
+        holders[0].s.sendall(b"\r\n")  # the slot holder completes: the queued one is served
+        self.assertEqual(holders[0].response().status, 200)
+        holders[0].close()
+        self.assertEqual(holders[1].call("GET", "/api/v2/audio").status, 200)
+        log = s.stop()
+        http = dict(re.findall(r"(\w+)=(\d+)", [x for x in log.splitlines() if x.startswith("HTTP stats")][-1]))
+        self.assertEqual((http["rejected_full"], http["accept_err"]), ("1", "0"))
+
+    def test_socket_budget_leaves_connections_in_the_backlog(self):
+        # VOX-GEN2-17 (L0): 8 HTTP + 4 WS + listener + 2 outgoing sockets = 15 of lwIP's 16; the
+        # next accept() failed with ENFILE and lwIP reset the connection it had established. With a
+        # budget the server accepts only while more than socketReserve sockets are free: here a
+        # pool of 4 (listener + 3) with reserve 1 leaves room for 2 connections. A third one waits
+        # (not reset, not answered 503) until a socket frees, then it is served.
+        s = self.start("--socket-pool", "4", "--socket-reserve", "1", "--request-timeout-ms", "5000")
+        holders = [self.conn(s) for _ in range(2)]
+        for h in holders:
+            h.s.sendall(b"GET /api/v2/system HTTP/1.1\r\nHost: x\r\n")  # both incomplete: held
+        time.sleep(0.2)
+        late = self.conn(s)
+        late.s.sendall(b"GET /api/v2/audio HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+        late.s.settimeout(0.5)
+        with self.assertRaises(socket.timeout):  # still in the backlog: no byte, no reset
+            late.s.recv(1)
+        late.s.settimeout(5)
+        holders[0].s.sendall(b"\r\n")
+        self.assertEqual(holders[0].response().status, 200)
+        holders[0].close()  # frees its socket: the waiting connection is accepted and served
+        t0 = time.monotonic()
+        r = hl.read_response(late.s, bytearray())
+        self.assertEqual(r.status, 200)
+        self.assertLess(time.monotonic() - t0, 1.0)
+        holders[1].s.sendall(b"\r\n")
+        self.assertEqual(holders[1].response().status, 200)
+        log = s.stop()
+        http = dict(re.findall(r"(\w+)=(\d+)", [x for x in log.splitlines() if x.startswith("HTTP stats")][-1]))
+        self.assertEqual((http["accept_err"], http["rejected_full"], http["busy"]), ("0", "0", "0"))
+        self.assertGreater(int(http["budget_polls"]), 0)
+
+    def test_burst_of_new_connections_is_answered_without_syn_retries(self):
+        # VOX-GEN2-17: one accept per poll let a burst fill the listen backlog (4); the client's TCP
+        # then retried its SYN after 1 s. Every connection now gets 200 or an immediate 503. 12 at
+        # once = the L0 HIL burst; it fits 8 sockets + 1 reserve + the backlog (beyond that TCP's own
+        # SYN retry is the back-pressure).
+        s = self.start()
+        results: list[tuple[float, float, int]] = []
+        lock = threading.Lock()
+
+        def one():
+            t0 = time.monotonic()
+            c = socket.create_connection(s.addr, timeout=5)
+            tc = time.monotonic()
+            try:
+                c.sendall(b"GET /api/v2/system HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+                r = hl.read_response(c, bytearray())
+                with lock:
+                    results.append(((tc - t0) * 1000, (time.monotonic() - t0) * 1000, r.status))
+            finally:
+                c.close()
+
+        for _ in range(3):
+            th = [threading.Thread(target=one) for _ in range(12)]
+            for t in th:
+                t.start()
+            for t in th:
+                t.join(10)
+            time.sleep(0.3)
+        self.assertEqual(len(results), 36)
+        self.assertTrue(all(st in (200, 503) for _, _, st in results), Counter(st for _, _, st in results))
+        self.assertLess(max(c for c, _, _ in results), 900, sorted(c for c, _, _ in results)[-5:])
+        self.assertLess(max(t for _, t, _ in results), 2500)
 
     def test_queued_connection_is_served_when_a_slot_frees(self):
         s = self.start("--max-conns", "1", "--queue-ms", "3000")

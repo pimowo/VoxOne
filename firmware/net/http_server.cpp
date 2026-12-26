@@ -87,7 +87,7 @@ HttpServer::HttpServer(HttpHandler& handler, std::function<uint32_t()> clockMs, 
   if (limits_.maxConnections == 0) limits_.maxConnections = 1;
   if (limits_.maxSockets < limits_.maxConnections) limits_.maxSockets = limits_.maxConnections;
   if (limits_.maxRequestsPerConnection == 0) limits_.maxRequestsPerConnection = 1;
-  conns_.reserve(limits_.maxSockets);
+  conns_.reserve(limits_.maxSockets + limits_.rejectSockets);
 }
 
 HttpServer::~HttpServer() {
@@ -132,7 +132,12 @@ bool HttpServer::serving(const Conn& c) const {
   return c.fd >= 0 && c.phase != Phase::Queued && c.phase != Phase::Drain && !(c.phase == Phase::Write && c.busy);
 }
 
-void HttpServer::acceptOne(uint32_t now) {
+bool HttpServer::canAccept() const {
+  if (conns_.size() >= limits_.maxSockets + limits_.rejectSockets) return false;
+  return !freeSockets_ || freeSockets_() > limits_.socketReserve;
+}
+
+bool HttpServer::acceptOne(uint32_t now) {
   sockaddr_in peer{};
   socklen_t plen = sizeof(peer);
   const int fd = ::accept(listenFd_, reinterpret_cast<sockaddr*>(&peer), &plen);
@@ -140,8 +145,9 @@ void HttpServer::acceptOne(uint32_t now) {
     if (!wouldBlock()) {
       ++stats_.acceptErrors;
       stats_.lastAcceptErrno = errno;
+      if (errno == ENFILE || errno == EMFILE) ++stats_.acceptNoSocket;
     }
-    return;
+    return false;
   }
   setNonBlocking(fd);
   size_t inSlots = 0;
@@ -150,6 +156,7 @@ void HttpServer::acceptOne(uint32_t now) {
     if (serving(o)) ++inSlots;
     if (o.fd >= 0 && o.phase == Phase::Queued) waiting = true;
   }
+  const bool full = conns_.size() >= limits_.maxSockets;  // only a reject socket is left
   Conn c;
   c.fd = fd;
   c.peer = ntohl(peer.sin_addr.s_addr);
@@ -157,9 +164,19 @@ void HttpServer::acceptOne(uint32_t now) {
   c.acceptMs = now;
   c.seq = ++seq_;
   c.phase = (inSlots < limits_.maxConnections && !waiting) ? Phase::Idle : Phase::Queued;
-  if (c.phase == Phase::Queued) ++stats_.queued;
+  if (c.phase == Phase::Queued && !full) ++stats_.queued;
   conns_.push_back(std::move(c));
   ++stats_.accepted;
+  if (full) {
+    Conn& r = conns_.back();
+    ++stats_.busy;
+    ++stats_.rejectedFull;
+    HttpResponse busy = handler_.error(503);
+    busy.headers.emplace_back("Retry-After", "1");
+    respond(r, busy, now, false);
+    r.busy = true;  // answered outside the slots
+  }
+  return true;
 }
 
 void HttpServer::closeConn(Conn& c) {
@@ -486,11 +503,14 @@ void HttpServer::poll(uint32_t waitMs) {
   FD_ZERO(&rd);
   FD_ZERO(&wr);
   int maxFd = -1;
-  if (conns_.size() < limits_.maxSockets) {
+  const bool listening = canAccept();
+  if (listening) {
     FD_SET(listenFd_, &rd);
     maxFd = listenFd_;
-  } else {
+  } else if (conns_.size() >= limits_.maxSockets + limits_.rejectSockets) {
     ++stats_.fullPolls;
+  } else {
+    ++stats_.budgetPolls;
   }
   if (ws_ != nullptr) ws_->fill(rd, wr, maxFd);
   for (const Conn& c : conns_) {
@@ -508,7 +528,11 @@ void HttpServer::poll(uint32_t waitMs) {
   const int ready = maxFd >= 0 ? ::select(maxFd + 1, &rd, &wr, nullptr, &tv) : 0;
   if (ready < 0) ++stats_.selectErrors;
   const uint32_t now = clock_();
-  if (ready > 0 && conns_.size() < limits_.maxSockets && FD_ISSET(listenFd_, &rd)) acceptOne(now);
+  if (ready > 0 && listening && FD_ISSET(listenFd_, &rd)) {
+    for (size_t k = 0; k < limits_.acceptBurst && (k == 0 || canAccept()); ++k) {
+      if (!acceptOne(now)) break;  // EWOULDBLOCK: the backlog is empty
+    }
+  }
   for (Conn& c : conns_) {
     if (c.fd < 0) continue;
     const bool r = ready > 0 && c.phase != Phase::Queued && FD_ISSET(c.fd, &rd);

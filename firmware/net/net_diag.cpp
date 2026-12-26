@@ -10,6 +10,14 @@
 
 namespace voxone::net {
 
+int freeSockets() {
+  int used = 0;
+  for (int fd = LWIP_SOCKET_OFFSET; fd < LWIP_SOCKET_OFFSET + CONFIG_LWIP_MAX_SOCKETS; ++fd) {
+    if (lwip_fcntl(fd, F_GETFL, 0) >= 0) ++used;
+  }
+  return CONFIG_LWIP_MAX_SOCKETS - used;
+}
+
 LwipCounts lwipCounts() {
   LwipCounts c;
   c.maxSockets = CONFIG_LWIP_MAX_SOCKETS;

@@ -13,6 +13,8 @@
 
 #include <cstring>
 
+#include "net/frame_parse.h"
+
 namespace voxone::net::trace {
 
 namespace {
@@ -60,12 +62,8 @@ netif* gNetif = nullptr;
 netif_input_fn gIn = nullptr;
 netif_linkoutput_fn gOut = nullptr;
 
-uint16_t be16(const uint8_t* p) { return static_cast<uint16_t>((p[0] << 8) | p[1]); }
-uint32_t le32(const uint8_t* p) {  // lwIP keeps IPv4 addresses in network order as stored
-  uint32_t v;
-  std::memcpy(&v, p, 4);
-  return v;
-}
+using frame::be16;
+using frame::raw32;
 
 uint8_t peerIndex(uint32_t ip) {  // under gMux
   for (uint8_t i = 0; i < gPeerCount; ++i) {
@@ -89,40 +87,20 @@ void ageLocked(uint32_t now) {
   }
 }
 
-// Frame layout: Ethernet II (14) + IPv4 + TCP, or ARP. Only the first pbuf is read.
-struct Tcp {
-  uint32_t src, dst;
-  uint16_t sport, dport;
-  uint8_t flags;
-  uint16_t payload;
-};
-
+// Frame layout: Ethernet II (14) + IPv4 + TCP (frame_parse.h), or ARP. Only the first pbuf is read.
+using Tcp = frame::Tcp;
 bool parseTcp(const pbuf* p, Tcp& t) {
-  if (p == nullptr || p->len < 14 + 20 + 20) return false;
-  const uint8_t* b = static_cast<const uint8_t*>(p->payload);
-  if (be16(b + 12) != 0x0800 || (b[14] >> 4) != 4 || b[23] != 6) return false;
-  const size_t ihl = static_cast<size_t>(b[14] & 0x0F) * 4;
-  if (ihl < 20 || (be16(b + 20) & 0x1FFF) != 0 || p->len < 14 + ihl + 20) return false;
-  const uint8_t* tcp = b + 14 + ihl;
-  const size_t thl = static_cast<size_t>(tcp[12] >> 4) * 4;
-  const size_t total = be16(b + 16);
-  t.src = le32(b + 26);
-  t.dst = le32(b + 30);
-  t.sport = be16(tcp);
-  t.dport = be16(tcp + 2);
-  t.flags = tcp[13];
-  t.payload = total >= ihl + thl ? static_cast<uint16_t>(total - ihl - thl) : 0;
-  return true;
+  return p != nullptr && frame::parseTcp(static_cast<const uint8_t*>(p->payload), p->len, t);
 }
 
-constexpr uint8_t kFin = 0x01, kSyn = 0x02, kRstF = 0x04, kAckF = 0x10;
+constexpr uint8_t kFin = frame::kFin, kSyn = frame::kSyn, kRstF = frame::kRst, kAckF = frame::kAck;
 
 void onArp(const pbuf* p, bool out) {
   if (p == nullptr || p->len < 42 || gNetif == nullptr) return;
   const uint8_t* b = static_cast<const uint8_t*>(p->payload);
   if (be16(b + 12) != 0x0806) return;
   const uint16_t op = be16(b + 20);
-  const uint32_t sender = le32(b + 28), target = le32(b + 38);
+  const uint32_t sender = raw32(b + 28), target = raw32(b + 38);
   const uint32_t me = ip4_addr_get_u32(netif_ip4_addr(gNetif));
   const uint32_t now = millis();
   portENTER_CRITICAL(&gMux);

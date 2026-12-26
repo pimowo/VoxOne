@@ -6,6 +6,29 @@ kodu jest w pliku [VERSION](VERSION); każdy wpis ma tag git o tej samej nazwie.
 
 ## [Unreleased]
 
+### Fixed
+
+- Brak odpowiedzi do 15 s na nowe połączenie HTTP/WS (VOX-GEN2-17, L0: `search_listen`,
+  `ws_load`). Gdy urządzenie zamknęło połączenie pierwsze (np. WebSocket), jego PCB lwIP trwał
+  120 s w TIME_WAIT. Klient (Linux) używał tego portu ponownie wcześniej, a lwIP odpowiadał na
+  SYN samym ACK. `net/tw_guard` usuwa taki PCB w TIME_WAIT bez gniazda przed obsługą SYN na
+  port 80 (RFC 6191), więc SYN otwiera nowe połączenie.
+- Resety połączeń pod obciążeniem. Przy 8 gniazdach HTTP, 4 WS, nasłuchu, audio i wyszukiwarce
+  tablica 16 gniazd lwIP była pełna, `accept()` kończyło się `ENFILE`, a lwIP kasował nawiązane
+  połączenie. Serwer HTTP trzyma teraz rezerwę 3 wolnych gniazd stosu i przy jej braku zostawia
+  połączenie w kolejce `listen`.
+- Opóźnione połączenia (ponowienia SYN po 1/3/7 s) przy serii nowych połączeń. Serwer odbiera
+  w jednym obiegu do 8 czekających połączeń, a przy pełnej tablicy odpowiada od razu
+  `503 server_busy` z `Retry-After: 1`, zamiast zostawiać klienta w kolejce.
+
+### Added
+
+- HTTPSTAT: liczniki PCB i kolejki `listen` lwIP, maksima czasów obsługi w oknie,
+  `rejected_full`, `budget_polls`, `accept_nosock`, `tw_reaped`/`tw_attached`/`twguard`. Obraz
+  bench: podgląd SYN na port 80 (`NETTRACE`, `VXNET1 trace`, `VXNET1 tw`), bez adresów.
+- HIL `test/hil/l0_net_load.py`: obciążenie mieszane L0 (HTTP keep-alive/close/1.0, sesja, serie,
+  4 WS z wolnym czytelnikiem, błędne ramki, wyszukiwania, audio) z pomiarem przestojów.
+
 ## [2.0.4] - 2026-12-26
 
 Wersja rozwojowa (VOX-GEN2-16, M4d): wyszukiwarka stacji Radio Browser w ciemnym panelu WWW na

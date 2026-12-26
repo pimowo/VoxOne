@@ -3,7 +3,9 @@
 // session/CSRF -> 415 -> 413) with a real AuthService on a memory file system and a fake clock.
 #include <unity.h>
 
+#include <cstring>
 #include <string>
+#include <vector>
 
 #include "api/api_v2.h"
 #include "api/json_reader.h"
@@ -11,6 +13,7 @@
 #include "auth/auth_service.h"
 #include "board/board.h"
 #include "config/settings_store.h"
+#include "net/frame_parse.h"
 #include "net/http_parser.h"
 #include "net/http_server.h"
 #include "support/memory_fs.h"
@@ -287,6 +290,81 @@ void test_router_config_write() {
   TEST_ASSERT_TRUE(r.settings.stored().slot(config::Slot::AudioOut) == "audio_none");
 }
 
+
+// VOX-GEN2-17: the header reader shared by the TIME_WAIT guard and the bench SYN trace.
+static std::vector<uint8_t> tcpFrame(uint8_t flags, size_t ihl = 20, uint16_t frag = 0, size_t payload = 0) {
+  std::vector<uint8_t> f(14 + ihl + 20 + payload, 0);
+  f[12] = 0x08;  // IPv4
+  f[14] = static_cast<uint8_t>(0x40 | (ihl / 4));
+  const size_t total = ihl + 20 + payload;
+  f[16] = static_cast<uint8_t>(total >> 8);
+  f[17] = static_cast<uint8_t>(total);
+  f[20] = static_cast<uint8_t>(frag >> 8);
+  f[21] = static_cast<uint8_t>(frag);
+  f[23] = 6;  // TCP
+  const uint8_t src[4] = {192, 0, 2, 7}, dst[4] = {192, 0, 2, 1};
+  std::memcpy(&f[26], src, 4);
+  std::memcpy(&f[30], dst, 4);
+  uint8_t* t = &f[14 + ihl];
+  t[0] = 0xB8; t[1] = 0x4A;  // 47178
+  t[2] = 0x00; t[3] = 0x50;  // 80
+  t[4] = 0x12; t[5] = 0x34; t[6] = 0x56; t[7] = 0x78;
+  t[12] = 0x50;
+  t[13] = flags;
+  return f;
+}
+
+void test_frame_parse() {
+  namespace fr = net::frame;
+  fr::Tcp t;
+  std::vector<uint8_t> f = tcpFrame(fr::kSyn);
+  TEST_ASSERT_TRUE(fr::parseTcp(f.data(), f.size(), t));
+  TEST_ASSERT_EQUAL_UINT16(47178, t.sport);
+  TEST_ASSERT_EQUAL_UINT16(80, t.dport);
+  TEST_ASSERT_EQUAL_UINT32(0x12345678u, t.seq);
+  TEST_ASSERT_EQUAL_UINT16(0, t.payload);
+  const uint8_t src[4] = {192, 0, 2, 7}, dst[4] = {192, 0, 2, 1};
+  TEST_ASSERT_EQUAL_MEMORY(src, &t.src, 4);  // network byte order kept, as lwIP ip_addr_t
+  TEST_ASSERT_EQUAL_MEMORY(dst, &t.dst, 4);
+  TEST_ASSERT_TRUE(fr::isSyn(t));
+  // SYN-ACK, RST, SYN+FIN are not connection requests
+  for (uint8_t fl : {static_cast<uint8_t>(fr::kSyn | fr::kAck), static_cast<uint8_t>(fr::kSyn | fr::kRst),
+                     static_cast<uint8_t>(fr::kSyn | fr::kFin), fr::kAck}) {
+    f = tcpFrame(fl);
+    TEST_ASSERT_TRUE(fr::parseTcp(f.data(), f.size(), t));
+    TEST_ASSERT_FALSE(fr::isSyn(t));
+  }
+  // IP options shift the TCP header; payload length from the IP total length
+  f = tcpFrame(fr::kAck, 24, 0, 5);
+  TEST_ASSERT_TRUE(fr::parseTcp(f.data(), f.size(), t));
+  TEST_ASSERT_EQUAL_UINT16(80, t.dport);
+  TEST_ASSERT_EQUAL_UINT16(5, t.payload);
+  // truncated, fragment (MF or offset), not IPv4, not TCP, bad header lengths, null
+  f = tcpFrame(fr::kSyn);
+  TEST_ASSERT_FALSE(fr::parseTcp(f.data(), f.size() - 1, t));
+  TEST_ASSERT_FALSE(fr::parseTcp(nullptr, 100, t));
+  f = tcpFrame(fr::kSyn, 20, 0x2000);
+  TEST_ASSERT_FALSE(fr::parseTcp(f.data(), f.size(), t));
+  f = tcpFrame(fr::kSyn, 20, 0x0001);
+  TEST_ASSERT_FALSE(fr::parseTcp(f.data(), f.size(), t));
+  f = tcpFrame(fr::kSyn, 20, 0x4000);  // DF only: accepted
+  TEST_ASSERT_TRUE(fr::parseTcp(f.data(), f.size(), t));
+  f = tcpFrame(fr::kSyn);
+  f[12] = 0x86; f[13] = 0xDD;
+  TEST_ASSERT_FALSE(fr::parseTcp(f.data(), f.size(), t));
+  f = tcpFrame(fr::kSyn);
+  f[23] = 17;
+  TEST_ASSERT_FALSE(fr::parseTcp(f.data(), f.size(), t));
+  f = tcpFrame(fr::kSyn);
+  f[14] = 0x44;  // ihl 16
+  TEST_ASSERT_FALSE(fr::parseTcp(f.data(), f.size(), t));
+  f = tcpFrame(fr::kSyn);
+  f[14 + 20 + 12] = 0x40;  // tcp header 16
+  TEST_ASSERT_FALSE(fr::parseTcp(f.data(), f.size(), t));
+  f = tcpFrame(fr::kSyn, 60);  // options larger than the buffer allows for TCP
+  TEST_ASSERT_FALSE(fr::parseTcp(f.data(), 14 + 60 + 19, t));
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_parser_accepts_the_subset);
@@ -295,5 +373,6 @@ int main() {
   RUN_TEST(test_json_reader);
   RUN_TEST(test_router_decides_on_the_head);
   RUN_TEST(test_router_config_write);
+  RUN_TEST(test_frame_parse);
   return UNITY_END();
 }
