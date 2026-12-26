@@ -105,6 +105,38 @@ test('panel: stations, pilot, level, LINE, settings, two tabs, delete, keyboard,
     await h.fill('station-name', 'Nowy Świat HLS');
     await h.click('#station-save');
     await t.waitFor("document.querySelector('#stations li:nth-child(2) .st-name').textContent === 'Nowy Świat HLS'", 'edited');
+    // Race seen on L0 (VOX-GEN2-16 pass 2): a list GET answered before an edit must not overwrite
+    // the edit when it arrives late. Hold the GET answer, edit meanwhile, then release it.
+    {
+      let held = null;
+      let active = true;
+      t.on((m) => {
+        if (!active || m.method !== 'Fetch.requestPaused') return;
+        if (m.params.request.method === 'GET' && !held) held = m.params.requestId;
+        else t.send('Fetch.continueResponse', { requestId: m.params.requestId });
+      });
+      await t.send('Fetch.enable', { patterns: [{ urlPattern: '*/api/v2/stations', requestStage: 'Response' }] });
+      // "Another window" renames station 3: the feed's stations.changes makes the panel GET the list.
+      assert.equal((await h.api('/api/v2/stations/3', 'PATCH', { name: 'Inne okno' })).status, 200);
+      for (let i = 0; i < 100 && !held; ++i) await sleep(50);
+      assert.ok(held, 'list GET held');
+      await h.click('#stations li:nth-child(2) [data-act=edit]');
+      await h.fill('station-name', 'Nowy Świat 2');
+      await h.click('#station-save');
+      await t.waitFor("document.querySelector('#stations li:nth-child(2) .st-name').textContent === 'Nowy Świat 2'", 'edit shown');
+      await sleep(800);  // the feed reports this edit while the old GET is still held
+      await t.send('Fetch.continueResponse', { requestId: held });
+      await t.send('Fetch.disable');
+      active = false;
+      await sleep(1500);
+      assert.deepEqual(await t.evaluate("[...document.querySelectorAll('#stations .st-name')].map((e) => e.textContent)"),
+        ['Radio Jazz', 'Nowy Świat 2', 'Inne okno'], 'a stale list answer must not win over a newer change');
+      assert.equal((await h.api('/api/v2/stations/3', 'PATCH', { name: EVIL })).status, 200);
+      await h.click('#stations li:nth-child(2) [data-act=edit]');
+      await h.fill('station-name', 'Nowy Świat HLS');
+      await h.click('#station-save');
+      await t.waitFor(`document.querySelector('#stations li:nth-child(3) .st-name').textContent === ${JSON.stringify(EVIL)} && document.querySelector('#stations li:nth-child(2) .st-name').textContent === 'Nowy Świat HLS'`, 'names back');
+    }
     // Play from the list = explicit choice; GRA only once the device says playing.
     await h.click('#stations li:nth-child(1) [data-act=play]');
     await t.waitFor("document.querySelector('#stations li:nth-child(1) .mark.on')?.textContent === 'GRA'", 'GRA mark');

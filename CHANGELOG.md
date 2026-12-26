@@ -49,6 +49,12 @@ i HA są w [docs/TODO.md](docs/TODO.md) (G2-UX).
   tymczasowej `stationId: null` i nazwa wyniku (nigdy URL).
 - Nawigacja panelu: „Stacje” zamiast „Moje stacje”; „Wyszukaj stacje” nie jest już „wkrótce”.
 
+### Fixed
+
+- Panel, „Moje stacje” (od 2.0.3): starsza odpowiedź `GET /api/v2/stations`, wysłana przed
+  edycją, mogła po niej nadpisać listę starą nazwą; zmiana z kanału lub własny zapis w trakcie
+  pobierania wymusza teraz ponowne pobranie (wykryte na L0, test Chromium z wstrzymaną odpowiedzią).
+
 ## [2.0.3] - 2026-12-26
 
 Wersja rozwojowa (VOX-GEN2-15, M4c): pierwszy docelowy, ciemny panel WWW v1 na kanale

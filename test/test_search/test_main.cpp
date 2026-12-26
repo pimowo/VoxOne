@@ -530,6 +530,37 @@ void test_client_deadlines_and_prepare() {
 
 // ---- service ------------------------------------------------------------------------------------
 
+// A "now" read before the worker finished (loop tick, an earlier request) is not an expiry.
+void test_service_now_older_than_finish() {
+  ServiceConfig cfg;
+  cfg.minIntervalMs = 0;
+  cfg.resultTtlMs = 600000;
+  SearchService svc(cfg, [] { return true; });
+  const StartOutcome s = svc.start(Query{"jazz", ""}, 1000);
+  uint32_t id = 0;
+  Query q;
+  TEST_ASSERT_TRUE(svc.takeJob(id, q));
+  SearchOutcome o;
+  o.results.push_back(Result{});
+  svc.finish(id, std::move(o), 5000);
+  svc.tick(4990);  // the loop read its clock 10 ms before the worker finished
+  SearchSnapshot snap;
+  TEST_ASSERT_TRUE(svc.snapshot(s.id, 4995, snap));
+  TEST_ASSERT_EQUAL(SearchState::Done, snap.state);
+  Result r;
+  TEST_ASSERT_EQUAL(Pick::Ok, svc.result(s.id, 0, 4999, r));
+  TEST_ASSERT_EQUAL_UINT32(0, svc.stats().expired);
+  // Still expires after the TTL, also across the 32-bit wrap of millis().
+  TEST_ASSERT_TRUE(svc.snapshot(s.id, 5000 + 599999, snap));
+  TEST_ASSERT_FALSE(svc.snapshot(s.id, 5000 + 600000, snap));
+  SearchService w(cfg, [] { return true; });
+  const StartOutcome s2 = w.start(Query{"jazz", ""}, 0xFFFFF000u);
+  TEST_ASSERT_TRUE(w.takeJob(id, q));
+  w.finish(id, SearchOutcome{}, 0xFFFFFF00u);
+  TEST_ASSERT_TRUE(w.snapshot(s2.id, 0x00001000u, snap));
+  TEST_ASSERT_FALSE(w.snapshot(s2.id, 0xFFFFFF00u + 600000u, snap));
+}
+
 void test_service_lifecycle() {
   int wakes = 0;
   bool wakeOk = true;
@@ -774,6 +805,7 @@ int main() {
   RUN_TEST(test_client_request_and_failover);
   RUN_TEST(test_client_deadlines_and_prepare);
   RUN_TEST(test_service_lifecycle);
+  RUN_TEST(test_service_now_older_than_finish);
   RUN_TEST(test_temporary_station_model);
   RUN_TEST(test_list_never_hands_out_the_reserved_tag);
   return UNITY_END();

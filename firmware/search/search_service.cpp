@@ -14,8 +14,12 @@ const char* searchStateId(SearchState s) {
   return "unknown";
 }
 
+// Signed age: callers pass a "now" read before the worker's finish() (the loop's tick, a request
+// that started earlier), so now may be slightly older than finishedMs_; that is age 0, not a wrap to
+// ~49 days (L0, VOX-GEN2-16: fresh results answered search_not_found).
 void SearchService::expireLocked(uint32_t now) {
-  if (have_ && cur_.state != SearchState::Running && static_cast<uint32_t>(now - finishedMs_) >= cfg_.resultTtlMs) {
+  const int32_t age = static_cast<int32_t>(now - finishedMs_);
+  if (have_ && cur_.state != SearchState::Running && age >= 0 && static_cast<uint32_t>(age) >= cfg_.resultTtlMs) {
     have_ = false;
     cur_ = SearchSnapshot{};
     ++stats_.expired;

@@ -114,10 +114,13 @@ export function createSearch({ rest, toast }) {
     ui.q.focus();
   }
 
+  let refreshSeq = 0;  // only the newest refresh is applied (answers can arrive out of order)
   async function refresh() {  // saved marks after a list change (this or another window)
     const id = search?.search?.id;
     if (!Number.isInteger(id) || running) return;
+    const seq = ++refreshSeq;
     const r = await rest.get(`/api/v2/stations/search?id=${id}`);
+    if (seq !== refreshSeq) return;
     if (r.ok && r.data?.search?.id === id && search?.search?.id === id) {
       search = r.data;
       render();
@@ -147,6 +150,7 @@ export function createSearch({ rest, toast }) {
     const r = await rest.post('/api/v2/stations', { searchId: id, result: row.index });
     adding.delete(row.index);
     if (r.ok && Number.isInteger(r.data?.id)) {
+      ++refreshSeq;  // a refresh sent before this add must not clear the new mark
       const res = search?.results?.find((x) => x.index === row.index);
       if (res) res.stationId = r.data.id;
       toast(`Dodano „${row.name}” do Moich stacji.`);

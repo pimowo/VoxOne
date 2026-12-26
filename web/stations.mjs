@@ -12,18 +12,28 @@ export function createStations({ rest, toast }) {
   let list = null;          // last GET/POST/PATCH/DELETE answer (with URLs)
   let changes = null;       // stations.changes seen in the feed
   let loading = null;
+  let stale = false;        // a change or a local write happened while a GET was on the way
   let editing = null;       // null = closed, 0 = new station, id = edit
   let confirmDelete = null; // id waiting for "Potwierdź"
   let rowMsg = new Map();   // id -> error text shown in the row
   const ui = {};
 
+  // One GET at a time. A newer change (feed) or a local write while it is on the way makes its
+  // answer stale: it is dropped and the list is fetched again, so an older answer never wins
+  // over a newer state (L0, VOX-GEN2-16: a GET answered before an edit arrived after it).
   async function load() {
-    if (loading) return loading;
+    if (loading) {
+      stale = true;
+      return loading;
+    }
+    stale = false;
     loading = rest.get('/api/v2/stations').then((r) => {
       loading = null;
+      if (stale) return load();
       if (r.ok) list = r.data;
       else if (r.status !== 401) setText(ui.msg, errorText(r.status, r.data, r.retryAfterS));
       render();
+      return undefined;
     });
     return loading;
   }
@@ -31,6 +41,8 @@ export function createStations({ rest, toast }) {
   function adopt(r) {
     if (r.ok && r.data && Array.isArray(r.data.list?.stations)) list = r.data.list;
     else if (r.ok && Array.isArray(r.data?.stations)) list = r.data;
+    else return;
+    if (loading) stale = true;  // a GET sent before this write must not overwrite it
   }
 
   // --- form ---------------------------------------------------------------------------------

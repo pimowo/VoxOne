@@ -237,6 +237,11 @@ class TlsTransport final : public Transport {
       return Failure::NoMemory;
     }
     if (code == MBEDTLS_ERR_SSL_TIMEOUT) return Failure::Timeout;
+    // esp-tls does not always pass the verification flags on: read them from the context (still
+    // open here). 0xFFFFFFFF = the peer certificate was never verified.
+    const auto* ssl = static_cast<const mbedtls_ssl_context*>(esp_tls_get_ssl_context(tls));
+    const uint32_t vr = ssl != nullptr ? mbedtls_ssl_get_verify_result(ssl) : 0xFFFFFFFFu;
+    if (vr != 0xFFFFFFFFu) flags |= static_cast<int>(vr);
     note((flags & MBEDTLS_X509_BADCERT_CN_MISMATCH) != 0 ? "name_mismatch"
          : (flags & MBEDTLS_X509_BADCERT_NOT_TRUSTED) != 0 ? "untrusted"
          : flags != 0                                     ? "cert_flags"
