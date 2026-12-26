@@ -441,6 +441,7 @@ void StateFeed::onText(uint32_t id, const std::string& text, uint32_t now) {
   if (msg.parse(text) && msg.onlyKeys(kKeys)) type = msg.find("type");
   if (type != nullptr && type->type == JsonField::Type::String) {
     if (type->str == "ping") {
+      if (!keepAlive(*c, now)) return;
       JsonWriter w;
       w.beginObject().field("type", "pong").field("seq", ++c->seq).endObject();
       ++stats_.pongs;
@@ -449,13 +450,41 @@ void StateFeed::onText(uint32_t id, const std::string& text, uint32_t now) {
     }
     if (type->str == "resync") {
       c->resyncWanted = true;  // served by tick(), at most once per kResyncMinMs
-      (void)now;
+      keepAlive(*c, now);
       return;
     }
-    if (type->str == "hello") return;
+    if (type->str == "hello") {
+      keepAlive(*c, now);
+      return;
+    }
   }
   ++stats_.policyClosed;
   ws_.close(id, net::ws::kClosePolicy, "read_only");
+}
+
+void StateFeed::onControl(uint32_t id, uint32_t now) {
+  Client* c = client(id);
+  if (c != nullptr) keepAlive(*c, now);
+}
+
+// A valid client frame: the session's idle timer restarts (the absolute age does not). A session
+// that is already gone (or replaced) is closed here instead of at the next tick.
+bool StateFeed::keepAlive(Client& c, uint32_t now) {
+  const uint32_t id = c.id;
+  const uint32_t want = c.serial;
+  uint32_t serial = 0;
+  {
+    Guard g(lock_);
+    const std::string* session = ws_.context(id);
+    serial = src_.auth != nullptr && session != nullptr ? src_.auth->keepAlive(*session, sourceNow(now)) : 0;
+  }
+  if (serial != 0 && serial == want) {
+    ++stats_.keepAlives;
+    return true;
+  }
+  ++stats_.sessionClosed;
+  ws_.close(id, net::ws::kCloseSessionEnded, "session_ended");
+  return false;
 }
 
 void StateFeed::onClosed(uint32_t id, uint16_t code, const char* reason) {

@@ -339,7 +339,7 @@ def stability(base: str, auth: tuple[str, str], ids: list[int], seconds: float) 
             fails.append({"step": steps, "action": body["action"], "status": st})
         h = (a.d.request("GET", "/api/v2/system")[2] or {}).get("heap") or {}
         heap.append(h.get("free"))
-        a.d.request("GET", "/api/v2/auth/session", cookie=auth[0])  # keeps the session alive (streams do not)
+        a.d.request("GET", "/api/v2/auth/session", cookie=auth[0])  # REST keep-alive (M4b; since M4c streams also keep it)
         time.sleep(6)
     st, doc, _ = a.playback({"action": "stop"})
     time.sleep(2)

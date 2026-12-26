@@ -1,4 +1,4 @@
-// Pure view logic for the "Sprzęt" page: validates API v2 documents and builds a view model.
+// Pure view logic for the "Sprzęt" section: validates API v2 documents and builds a view model.
 // No DOM access here (tested under Node). The catalog itself only comes from the API.
 
 const MATURITY = {
@@ -91,27 +91,4 @@ export function buildModel(catalog, config) {
       ].filter(Boolean),
     })),
   }));
-}
-
-const LOAD = {
-  ok: 'odczytana',
-  created: 'utworzona z wartości domyślnych',
-  migrated: 'przeniesiona z formatu v1 (ustawienia automatyczne)',
-  migrate_failed: 'format v1 — przeniesienie nieudane, użyte ustawienia automatyczne',
-  create_failed: 'brak pliku, zapis domyślnych nieudany',
-  rejected: 'odrzucona — używane wartości domyślne',
-  read_failed: 'błąd odczytu — używane wartości domyślne',
-  storage_unavailable: 'magazyn niedostępny — wartości domyślne',
-};
-
-export function stateLines(config, system) {
-  const load = LOAD[config.load.status] ?? config.load.status;
-  return [
-    ['Płyta', system.board],
-    ['Firmware', `${system.firmware} (${system.build})`],
-    ['Konfiguracja', config.load.reason ? `${load} (${config.load.reason})` : load],
-    ['Restart wymagany', config.restartRequired ? 'tak' : 'nie'],
-    ['Magazyn', system.storage ? system.storage.state : '?'],
-    ['Sieć', system.network ? system.network.state : '?'],
-  ];
 }

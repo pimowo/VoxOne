@@ -183,10 +183,42 @@ WWW-122); W-06 (UXD-055, WWW-006); W-07 (UXD-052, WWW-105).
 
 ## 8. Stan obecny GEN2
 
-- [F] `GET /` serwuje stronę „Sprzęt” z panelem administratora (`/app.mjs`, `/view.mjs`,
-  `/auth.mjs`, `/app.css`; pliki z `web/`).
-- [F] Logowanie, konto i sesja z CSRF (G2-AUTH). HTTP bez TLS w LAN.
-- [F] Lista stacji (do 64) i sterowanie przez REST. `next`/`previous` są niezgodne
-  z WWW-022 ([UX_CONTRACT.md](UX_CONTRACT.md) §16).
-- [F] Brak WebSocket, katalogu stacji, biblioteki, ustawień audio i wyświetlacza oraz OTA
-  w WWW.
+Panel WWW v1 (2.0.3, M4c, VOX-GEN2-15): pierwszy docelowy panel, jeszcze nie Stable.
+
+- [F] `GET /` serwuje panel: `index.html`, `app.css`, `favicon.svg` i moduły `*.mjs` z `web/`
+  (wbudowane w firmware, bez CDN i bibliotek). CSP bez `unsafe-*`; style tylko z pliku i przez
+  CSSOM; dane z urządzenia wyłącznie przez `textContent` (WWW-003). Wyłącznie ciemny motyw,
+  jeden akcent, etykiety po polsku (WWW-001, WWW-002). Komputer: nawigacja boczna; telefon:
+  nawigacja dolna, bez poziomego przewijania. Fokus widoczny z klawiatury, `aria-*`,
+  `prefers-reduced-motion`.
+- [F] Logowanie, pierwsze utworzenie konta (kod z wyświetlacza), wylogowanie. Hasło tylko
+  w polu formularza, CSRF tylko w pamięci karty, bez `localStorage`/`sessionStorage`/własnych
+  cookie i bez danych w URL. Wygaśnięcie sesji (4001, `401`, `csrf_invalid`) i `503
+  setup_required` wracają do ekranu logowania i czyszczą panel.
+- [F] Stan na żywo przez WebSocket (`snapshot` → `update`, `seq`/`rev`; luka → `resync`;
+  ponowne łączenie z narastającym odstępem; brak ramek 45 s → zerwane). Bez łącza panel
+  pokazuje ostatni znany stan oznaczony jako nieaktualny. Aktywny strumień utrzymuje sesję
+  do 8 h ([`../GEN2_API.md`](../GEN2_API.md), WebSocket → Sesja).
+- [F] Stały nagłówek (WWW-010): stan łącza (na żywo / ponowne łączenie / brak połączenia),
+  źródło, stacja, stan odtwarzania, głośność i MUTE albo stały `LINE`, wylogowanie; wersja
+  firmware w stopce i w sekcji System.
+- [F] Teraz gra (WWW-020…023): stacja, tytuł z metadanych, kodek, bitrate, częstotliwość, stan
+  łączenia/ponawiania/błędu, VU tylko z danych urządzenia podczas grania. PREV/NEXT tylko
+  przesuwają wybór (bez dźwięku); Zatwierdź/Anuluj; PLAY/STOP; głośność 0–100 % z debounce;
+  MUTE. Polecenie jest „w toku” do potwierdzenia przez urządzenie (`requests.applied`), bez
+  stanu optymistycznego (WWW-004). W LINE kontrolki głośności i MUTE są ukryte i pokazany jest
+  „LINE — stały poziom”.
+- [F] Moje stacje (WWW-030): lista, odtwórz, dodaj, edytuj, usuń (z `409 station_in_use`),
+  kolejność strzałkami (`PATCH position`). URL wyświetlany bez części zapytania. Znacznik GRA
+  tylko przy stacji faktycznie odtwarzanej.
+- [F] Audio (WWW-050): „Maksymalna głośność” / „Poziom LINE”, tryb wyjścia, głośność po
+  starcie, tryb enkodera — jednym `PATCH` tylko zmienionych pól, z błędem przy polu i
+  ostrzeżeniem, gdy inne okno zmieniło te same ustawienia (bez cichego nadpisania).
+- [F] Sprzęt (WWW-070): katalog z dostępnością i wybór `audio_out` z jawnym `restartRequired`.
+- [F] System (część WWW-080): firmware, build, płyta, adres IP, czas pracy, pamięć, stan sieci.
+- [F] Nieaktywne pozycje „wkrótce” w nawigacji: Wyszukaj stacje, Biblioteka, Wyświetlacz,
+  Sieć, Home Assistant, Aktualizacja — bez kontrolek.
+- Brakuje do Stable: wyszukiwarka stacji (WWW-031, §4), import/eksport i zamiana
+  „Artysta - Tytuł” (WWW-032, WWW-033), biblioteka SD/DLNA (WWW-040), wyświetlacz (WWW-060),
+  Wi-Fi, RTC, OTA i restart z panelu (WWW-080…083), HA (§6), źródła inne niż radio w pilocie,
+  odbiór wyglądu i obsługi przez OWNERA. HTTP bez TLS w LAN.

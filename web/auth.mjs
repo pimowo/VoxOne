@@ -1,4 +1,4 @@
-// Administrator panel logic (M2c), free of DOM access so Node tests can run it.
+// Administrator login/setup logic (M2c, panel M4c), free of DOM access so Node tests can run it.
 // The session cookie is HttpOnly and never visible here; the CSRF token comes from the session
 // document and is kept only in memory by app.mjs.
 
@@ -33,10 +33,10 @@ export const PANEL_TEXT = {
     + 'i działa tylko raz; bez niego konta nie da się utworzyć.',
   setup_expired: 'Konto administratora nie jest utworzone, a jednorazowy kod wygasł lub został zablokowany. '
     + 'Uruchom urządzenie ponownie (fizycznie), aby pokazało nowy kod na wyświetlaczu.',
-  login: 'Zaloguj się jako administrator, aby zmienić ustawienia.',
+  login: 'Zaloguj się hasłem administratora.',
   admin: 'Zalogowano jako administrator.',
   corrupt: 'Plik konta jest uszkodzony. Potrzebny jest fizyczny reset fabryczny na urządzeniu.',
-  unavailable: 'Zmiana ustawień przez sieć jest niedostępna (brak pamięci danych lub obraz bez API zapisu).',
+  unavailable: 'Panel jest niedostępny: brak pamięci danych urządzenia albo obraz bez usługi administratora.',
 };
 
 // Local pre-check with the device policy (the device decides; this only saves a round trip).
@@ -48,28 +48,8 @@ export function passwordProblem(pw, policy = { minChars: 10, maxBytes: 128 }) {
   return null;
 }
 
-const ERRORS = {
-  invalid_credentials: 'Nieprawidłowe dane logowania.',
-  rate_limited: 'Zbyt wiele nieudanych prób. Spróbuj ponownie później.',
-  setup_code_invalid: 'Nieprawidłowy kod z wyświetlacza.',
-  setup_unavailable: 'Kod wygasł lub został zablokowany. Uruchom urządzenie ponownie, aby dostać nowy kod.',
-  already_configured: 'Konto administratora już istnieje.',
-  weak_password: 'Hasło nie spełnia wymagań (co najmniej 10 znaków, najwyżej 128 bajtów, bez znaków sterujących).',
-  unauthenticated: 'Sesja wygasła. Zaloguj się ponownie.',
-  csrf_invalid: 'Sesja wymaga odświeżenia. Spróbuj ponownie.',
-  origin_mismatch: 'Żądanie odrzucone (inne pochodzenie strony).',
-  setup_required: 'Najpierw utwórz konto administratora.',
-  invalid_value: 'Ta wartość nie jest dostępna w tym obrazie.',
-  storage_failed: 'Zapis nie powiódł się; poprzednie ustawienia pozostały bez zmian.',
-  storage_unavailable: 'Pamięć danych urządzenia jest niedostępna.',
-};
-
-export function errorText(status, body, retryAfterS = null) {
-  const code = isObj(body) && isObj(body.error) ? body.error.code : null;
-  let text = (code && ERRORS[code]) || `Błąd urządzenia (HTTP ${status}).`;
-  if (code === 'rate_limited' && isNum(retryAfterS)) text += ` Odczekaj ${retryAfterS} s.`;
-  return text;
-}
+// REST error texts live in texts.mjs (one table for the whole panel).
+export { errorText } from './texts.mjs';
 
 // The audio_out choices the device accepts: available audio outputs from the catalog.
 export function audioChoices(catalog, config) {

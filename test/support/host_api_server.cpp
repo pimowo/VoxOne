@@ -249,7 +249,8 @@ int main(int argc, char** argv) {
   limits.maxRequestsPerConnection = argValue(argc, argv, "--max-requests", limits.maxRequestsPerConnection);
   voxone::net::HttpServer server(router, nowMs, limits);
   server.attachWebSocket(&ws);
-  if (!server.begin(0, true)) {
+  // --port N: a fixed port (a panel test restarts the "device" on the same address); 0 = any.
+  if (!server.begin(static_cast<uint16_t>(argValue(argc, argv, "--port", 0u)), true)) {
     std::perror("listen");
     return 1;
   }
@@ -282,10 +283,10 @@ int main(int argc, char** argv) {
   const voxone::api::FeedStats& f = feed.stats();
   std::fprintf(stderr,
                "WS stats opened=%u closed=%u refused_full=%u in=%u out=%u bytes_out=%u pings=%u proto_err=%u "
-               "slow=%u idle=%u open_max=%u backlog_max=%u snapshots=%u updates=%u pongs=%u session_closed=%u "
+               "slow=%u idle=%u open_max=%u backlog_max=%u snapshots=%u updates=%u pongs=%u keepalives=%u session_closed=%u "
                "policy_closed=%u refreshes=%u refresh_us_max=%u upgrades=%u\n",
                w.opened, w.closed, w.refusedFull, w.messagesIn, w.messagesOut, w.bytesOut, w.pings, w.protocolErrors,
-               w.slowClosed, w.idleClosed, w.openMax, w.backlogMax, f.snapshots, f.updates, f.pongs, f.sessionClosed,
+               w.slowClosed, w.idleClosed, w.openMax, w.backlogMax, f.snapshots, f.updates, f.pongs, f.keepAlives, f.sessionClosed,
                f.policyClosed, f.refreshes, f.refreshUsMax, st.upgrades);
   return 0;
 }

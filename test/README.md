@@ -78,11 +78,28 @@ koalescencja dla wolnego klienta, rytm `meter`/`system`, sesje 4001 także przy 
 nowszym niż zegar pętli, tylko odczyt 1008, nic nie jest budowane bez klientów) i decyzje
 routera przy handshake'u. `http/test_ws_http.py` — całość na gniazdach hosta: 401/403/426/400/503,
 zdarzenia po każdej zmianie zgodne z REST, resync i restart, logout/zmiana hasła/bezczynność
-sesji, 4 strumienie bez zajmowania slotów HTTP przy pollerach 10 Hz, wolny czytelnik, złe ramki,
+sesji (od M4c: pongi utrzymują sesję do absolutnego wieku), 4 strumienie bez zajmowania slotów HTTP przy pollerach 10 Hz, wolny czytelnik, złe ramki,
 skan sekretów i URL w strumieniu i logu. Klient `hil/ws_client.py` (wspólny dla hosta i HIL,
 także `client_ws` w konwencji `http_load.run_clients`). Na L0 procedurę wykonuje
 `test/hil/l0_ws_flow.py` (handshake, zdarzenia z opóźnieniem REST→update, złe ramki, obciążenie
 4 strumieniami obok pollerów HTTP i radia, sesje, stabilność).
+
+M4c (VOX-GEN2-15, panel WWW v1): `test_ws` — pong/ping klienta odświeża tylko bezczynność sesji
+(seria pongów > 15 min trzyma sesję, cisza ją kończy, pong po 8 h nie ratuje, logout zamyka
+strumień). `js/panel.test.mjs` — czyste moduły panelu bez DOM: reduktor `seq`/`rev` (duplikat,
+luka → resync), klient WS na sztucznych zegarach (backoff, martwe łącze, 4001, offline), modele
+LINE/MUTE/wyboru, formularze (PATCH tylko zmienionych pól, konflikt z innym oknem), błędy,
+REST/CSRF oraz skan źródeł pod niebezpieczne wywołania DOM i zewnętrzne zasoby.
+`web/panel_chromium.test.mjs` — panel na serwerze hosta przez DevTools (`web/cdp.mjs`): stacje
+(walidacja, duplikat, wrogi tekst, kolejność, edycja, usuwanie z 409), pilot (NEXT tylko wybór,
+ta sama stacja bez restartu, PLAY bez „Gra” przed urządzeniem — wstrzymane żądanie), głośność
+i MUTE, blokada LINE, PATCH z błędem pola i konfliktem z drugą kartą, druga karta przez WS,
+klawiatura, brak poziomego scrolla, desktop/telefon, wylogowanie bez śladów; na własnym serwerze
+(`--max-age-ms`, stały `--port`) koniec sesji, offline z nieaktualnym stanem i powrót urządzenia.
+`web/test_page_chromium.py` — świeże urządzenie: tylko formularz setup, brak panelu przed
+logowaniem, zasoby z tego samego źródła, CSP. Zrzuty trafiają do `artifacts_<abi>/`. Na L0 panel sprawdza
+`test/hil/l0_panel_chromium.mjs` (prawdziwy Chromium po Wi-Fi: pełny przepływ na prawdziwym radiu
+oraz tryb `idle` — karta panelu tylko słucha > 15 min bez REST; hasło na stdin od orkiestratora).
 
 Testy GEN1 (125) i bramka G1–G7 pozostają na tagu `gen1-r11c-hw07`. Manifest przyjmie je
 później jako kolejne wpisy z własnym `area`.

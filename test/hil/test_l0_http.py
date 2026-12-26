@@ -1,4 +1,4 @@
-"""HIL test: API v2 reads (incl. /api/v2/audio, M3a), method/route rejection and the "Sprzęt" page
+"""HIL test: API v2 reads (incl. /api/v2/audio, M3a), method/route rejection and the panel page (M4c; "Sprzęt" before)
 served by voxone-bench on the real L0 (G2-NET-HIL, M2c). Makes no state change: the auth flow is
 test/hil/l0_auth_flow.py.
 
@@ -137,9 +137,10 @@ class L0HttpTest(unittest.TestCase):
             self.assertEqual(json.loads(body)["error"]["code"], "not_found")
 
     def test_06_page_and_assets(self):
-        files = {"/": ("index.html", "text/html"), "/app.mjs": ("app.mjs", "text/javascript"),
-                 "/view.mjs": ("view.mjs", "text/javascript"), "/auth.mjs": ("auth.mjs", "text/javascript"),
-                 "/app.css": ("app.css", "text/css")}
+        # Every file of web/ (flat) is served: "/" is index.html, the rest under its own name.
+        types = {".html": "text/html", ".mjs": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml"}
+        files = {("/" if f.name == "index.html" else "/" + f.name): (f.name, types[f.suffix])
+                 for f in sorted((REPO / "web").iterdir())}
         lines = []
         for route, (name, ctype) in files.items():
             status, headers, body, dt = request(route)

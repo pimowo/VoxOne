@@ -3,21 +3,48 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>VoxOne — Sprzęt</title>
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0f1217">
+<title>VoxOne</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/app.css">
 <script type="module" src="/app.mjs"></script>
 </head>
 <body>
-<header>
-  <h1>VoxOne <span class="sub">Sprzęt</span></h1>
-  <p id="system" class="muted">Ładowanie…</p>
-</header>
-<main>
-  <section id="state" class="card" hidden></section>
-  <div id="error" class="card error" role="alert" hidden></div>
-  <section id="admin" class="card" hidden></section>
-  <div id="catalog"></div>
-</main>
-<footer class="muted">Odczyt jest publiczny w sieci lokalnej. Zmiany (tylko wyjście audio) wymagają zalogowania administratora; konto tworzy się wyłącznie kodem z wyświetlacza urządzenia. Połączenie HTTP nie jest szyfrowane.</footer>
+<p id="boot" class="boot" role="status">Ładowanie…</p>
+
+<section id="login" class="login" hidden aria-labelledby="login-title">
+  <div class="login-card">
+    <p class="brand brand-lg"><span class="brand-mark" aria-hidden="true"></span>VoxOne</p>
+    <h1 id="login-title">Panel administratora</h1>
+    <div id="admin" data-mode="loading"></div>
+    <p class="note">Połączenie HTTP w sieci lokalnej nie jest szyfrowane. Hasło i sesja żyją tylko w tej karcie.</p>
+  </div>
+</section>
+
+<div id="app" class="shell" hidden>
+  <header class="top" id="top">
+    <p class="brand"><span class="brand-mark" aria-hidden="true"></span>VoxOne</p>
+    <p id="link" class="pill wait" role="status" aria-live="polite">Łączenie…</p>
+    <div class="np-mini" id="np-mini" aria-live="polite">
+      <span class="np-mini-source" id="hdr-source">—</span>
+      <span class="np-mini-station" id="hdr-station">—</span>
+      <span class="np-mini-state" id="hdr-state">—</span>
+    </div>
+    <div class="hdr-level" id="hdr-level"></div>
+    <button type="button" id="logout" class="ghost">Wyloguj</button>
+  </header>
+  <nav class="nav" id="nav" aria-label="Sekcje panelu"></nav>
+  <main id="main" class="main" tabindex="-1">
+    <p id="stale" class="stale" role="status" hidden>Brak połączenia z urządzeniem — pokazany ostatni znany stan (nieaktualny).</p>
+    <section id="sec-pilot" class="section" aria-labelledby="h-pilot" hidden></section>
+    <section id="sec-stations" class="section" aria-labelledby="h-stations" hidden></section>
+    <section id="sec-audio" class="section" aria-labelledby="h-audio" hidden></section>
+    <section id="sec-hardware" class="section" aria-labelledby="h-hardware" hidden></section>
+    <section id="sec-system" class="section" aria-labelledby="h-system" hidden></section>
+  </main>
+  <footer class="foot" id="foot">VoxOne</footer>
+</div>
+<p id="toast" class="toast" role="status" aria-live="polite" hidden></p>
 </body>
 </html>

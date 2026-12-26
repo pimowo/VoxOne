@@ -21,8 +21,10 @@
 // no client is connected.
 //
 // Sessions: the handshake needs the administrator session (cookie) like any admin GET; the feed
-// re-checks it on every tick without refreshing it and closes with 4001 when it is gone
-// (logout, idle/absolute expiry, password change, eviction by a 5th login). The console factory
+// re-checks it on every tick (without refreshing it) and closes with 4001 when it is gone
+// (logout, idle/absolute expiry, password change, eviction by a 5th login). M4c: every valid
+// client frame (pong to the server's ping, ping, accepted message) refreshes the session idle
+// timer, never its absolute age; a server ping nobody answers refreshes nothing. The console factory
 // reset holds the API lock until ESP.restart(), so its streams end with the restart (no close).
 // Client messages: {"type":"ping"} -> pong, {"type":"resync"} -> new snapshot, {"type":"hello"}
 // ignored; anything else closes with 1008 (no commands: state changes stay in REST + CSRF).
@@ -57,6 +59,7 @@ struct FeedStats {
   uint32_t snapshots = 0;
   uint32_t updates = 0;
   uint32_t pongs = 0;
+  uint32_t keepAlives = 0;  // valid client frames that refreshed the session idle timer
   uint32_t sessionClosed = 0;
   uint32_t policyClosed = 0;
   uint32_t refreshes = 0;
@@ -89,6 +92,7 @@ class StateFeed final : public net::WsApp {
 
   void onOpen(uint32_t id, uint32_t nowMs) override;
   void onText(uint32_t id, const std::string& text, uint32_t nowMs) override;
+  void onControl(uint32_t id, uint32_t nowMs) override;
   void onClosed(uint32_t id, uint16_t code, const char* reason) override;
   void tick(uint32_t nowMs) override;
 
@@ -124,6 +128,7 @@ class StateFeed final : public net::WsApp {
   bool send(Client& c, const std::string& text);
   Client* client(uint32_t id);
   void checkSessions(uint32_t now);
+  bool keepAlive(Client& c, uint32_t now);  // false: session gone, stream closed
   void log(const std::string& line) const;
   uint32_t us() const;
   uint32_t sourceNow(uint32_t pollNow) const;

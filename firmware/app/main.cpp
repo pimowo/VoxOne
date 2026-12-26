@@ -251,7 +251,7 @@ void printHttpStat() {
     // last full window (one CPU core), out_bytes: frames queued since boot.
     Serial.printf("WSSTAT open=%lu open_max=%lu max=%u upgrades=%lu opened=%lu closed=%lu refused_full=%lu in=%lu "
                   "out=%lu out_bytes=%lu pings=%lu proto_err=%lu slow=%lu idle=%lu backlog_max=%lu snapshots=%lu "
-                  "updates=%lu pongs=%lu session_closed=%lu policy_closed=%lu snapshot_bytes_max=%lu "
+                  "updates=%lu pongs=%lu keepalives=%lu session_closed=%lu policy_closed=%lu snapshot_bytes_max=%lu "
                   "refresh_us_max=%lu tick_us_max=%lu cpu_us=%lu ticks=%lu window_ms=%lu\n",
                   static_cast<unsigned long>(w.openNow), static_cast<unsigned long>(w.openMax),
                   static_cast<unsigned>(kWsMaxClients), static_cast<unsigned long>(st.upgrades),
@@ -262,6 +262,7 @@ void printHttpStat() {
                   static_cast<unsigned long>(w.slowClosed), static_cast<unsigned long>(w.idleClosed),
                   static_cast<unsigned long>(w.backlogMax), static_cast<unsigned long>(f.snapshots),
                   static_cast<unsigned long>(f.updates), static_cast<unsigned long>(f.pongs),
+                  static_cast<unsigned long>(f.keepAlives),
                   static_cast<unsigned long>(f.sessionClosed), static_cast<unsigned long>(f.policyClosed),
                   static_cast<unsigned long>(f.snapshotBytesMax), static_cast<unsigned long>(f.refreshUsMax),
                   static_cast<unsigned long>(f.tickUsMax), static_cast<unsigned long>(f.windowUs),

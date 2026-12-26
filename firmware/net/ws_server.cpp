@@ -210,8 +210,10 @@ void WsServer::handle(Conn& c, ws::ParseEvent& ev, uint32_t now) {
       return;
     case ws::Opcode::Ping:
       if (!c.closeSent) queue(c, ws::encodeFrame(ws::Opcode::Pong, ev.payload.data(), ev.payload.size()));
+      if (c.phase == Phase::Open && !c.closeSent && app_ != nullptr) app_->onControl(c.id, now);
       return;
     case ws::Opcode::Pong:
+      if (c.phase == Phase::Open && !c.closeSent && app_ != nullptr) app_->onControl(c.id, now);
       return;
     case ws::Opcode::Close:
       c.closeReceived = true;

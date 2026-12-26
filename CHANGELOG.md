@@ -6,6 +6,43 @@ kodu jest w pliku [VERSION](VERSION); każdy wpis ma tag git o tej samej nazwie.
 
 ## [Unreleased]
 
+## [2.0.3] - 2026-12-26
+
+Wersja rozwojowa (VOX-GEN2-15, M4c): pierwszy docelowy, ciemny panel WWW v1 na kanale
+WebSocket oraz utrzymanie sesji przez aktywny strumień. Nadal etap rozwojowy, nie wydanie
+Stable; wyszukiwarka stacji, wyświetlacz, sieć/OTA, biblioteka, HA i odbiór panelu przez OWNERA
+są w [docs/TODO.md](docs/TODO.md) (G2-UX).
+
+### Added
+
+- Panel WWW v1 (`web/`, wbudowany w firmware, bez CDN i bibliotek; stan w
+  [docs/gen2/WWW_PANEL.md](docs/gen2/WWW_PANEL.md) §8): wyłącznie ciemny motyw, nawigacja boczna
+  (komputer) i dolna (telefon), stały nagłówek ze stanem łącza, źródłem, stacją, stanem
+  odtwarzania, głośnością/MUTE albo `LINE` i wylogowaniem. Sekcje: Teraz gra (PREV/NEXT tylko
+  przesuwają wybór, Zatwierdź/Anuluj, PLAY/STOP, głośność z debounce, MUTE, VU z danych
+  urządzenia), Moje stacje (dodaj, edytuj, usuń, kolejność, odtwórz), Audio (`PATCH` ustawień
+  z ostrzeżeniem o zmianach z innego okna), Sprzęt, System; przyszłe sekcje tylko jako
+  nieaktywne „wkrótce”.
+- Stan na żywo z `GET /api/v2/ws` (`seq`/`rev`, luka → `resync`, ponowne łączenie z narastającym
+  odstępem, ostatni stan oznaczony jako nieaktualny bez łącza); polecenia „w toku” do
+  potwierdzenia przez urządzenie, bez stanu optymistycznego. Hasło tylko w formularzu, CSRF
+  tylko w pamięci karty; bez `localStorage`/`sessionStorage` i danych w URL; CSP bez zmian.
+- Konsola: `WSSTAT … keepalives=` (odświeżenia sesji przez strumień). Serwer testowy hosta:
+  opcja `--port`.
+
+### Changed
+
+- **Aktywny strumień WebSocket utrzymuje sesję** (UXD-054, potrzeba WWW i VoxOneHA): każda
+  poprawna ramka klienta — pong na ping serwera (co 20 s), ping, `ping`/`resync`/`hello` —
+  odświeża bezczynność 15 min. Ping serwera bez odpowiedzi niczego nie przedłuża; czas
+  absolutny 8 h bez zmian (4001 najpóźniej 100 ms po nim). Logout, zmiana hasła, wyparcie
+  i wygaśnięcie nadal zamykają strumień od razu. Klient VoxOneHA: ponowne łączenie, nowe
+  logowanie po 4001/`401`, wstrzymanie przy `503 setup_required`
+  ([docs/GEN2_API.md](docs/GEN2_API.md), WebSocket → Sesja).
+- Tablica sesji: znacznik ostatniego użycia tylko rośnie (odczyt zegara sprzed innego
+  dotknięcia sesji go nie cofa).
+- Strona „Sprzęt” z 2.0.2 zastąpiona panelem; jej funkcja jest sekcją „Sprzęt”.
+
 ## [2.0.2] - 2026-12-26
 
 Wersja rozwojowa (VOX-GEN2-14, M4b): uwierzytelniony kanał WebSocket ze zdarzeniami stanu dla

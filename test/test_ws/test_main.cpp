@@ -518,12 +518,13 @@ struct FeedRig {
                            c.iterations = auth::kMinIterations;
                            return c;
                          }()};
-  net::WsLimits lim = [] {
+  static net::WsLimits limits(uint32_t pingMs) {
     net::WsLimits l;
-    l.pingMs = 600000;
+    l.pingMs = pingMs;
     l.idleMs = 3600000;  // longer than the session idle limit (15 min)
     return l;
-  }();
+  }
+  net::WsLimits lim = limits(600000);
   net::WsServer ws{lim, [this] { return now; }};
   api::Sources src{ctx,
                    settings,
@@ -553,7 +554,7 @@ struct FeedRig {
   api::StateFeed feed{src, ws};
   std::string sid;
 
-  FeedRig() {
+  explicit FeedRig(uint32_t pingMs = 600000) : lim(limits(pingMs)) {
     settings.load();
     user.load();
     levels.begin(now, false);
@@ -571,12 +572,18 @@ struct FeedRig {
     Reader r;
     std::vector<std::string> texts;
     uint16_t closeCode = 0;
+    int pings = 0;        // server pings seen
+    bool answer = false;  // answer them with a pong (a browser does this by itself)
     void read() {
       r.pull(pair.client);
       uint8_t op = 0;
       std::string pl;
       while (r.next(op, pl)) {
         if (op == 1) texts.push_back(pl);
+        if (op == 9) {
+          ++pings;
+          if (answer && closeCode == 0) sendAll(pair.client, clientFrame(10, pl));
+        }
         if (op == 8 && pl.size() >= 2) closeCode = (static_cast<uint8_t>(pl[0]) << 8) | static_cast<uint8_t>(pl[1]);
       }
     }
@@ -741,7 +748,8 @@ void test_feed_sessions_end_streams() {
   f.step(100, {a.get(), b.get()});
   TEST_ASSERT_EQUAL(4001, a->closeCode);
   TEST_ASSERT_EQUAL(4001, b->closeCode);
-  // Idle timeout of the session (15 min) also ends a stream; the stream does not refresh it.
+  // Idle timeout of the session (15 min) also ends a stream that never answers (no frame from the
+  // client: the server's unanswered ping at 10 min refreshes nothing).
   const auth::AuthResult r = f.auth.login("a long test passphrase", 7, f.now);
   TEST_ASSERT_TRUE(r.status == auth::AuthStatus::Ok);
   auto c = f.open(r.sessionId);
@@ -771,6 +779,64 @@ void test_feed_session_touched_later_in_the_same_poll() {
   TEST_ASSERT_EQUAL(0, c->closeCode);
   TEST_ASSERT_EQUAL(0, f.feed.stats().sessionClosed);
   TEST_ASSERT_TRUE(f.auth.authorize(f.sid, "", false, f.now + f.skew) == auth::AuthStatus::Ok);
+}
+
+// M4c: pongs (and other valid client frames) keep the session alive past the 15-min idle limit;
+// a stream that stops answering lets the session expire; the 8-h absolute age always wins.
+void test_feed_pongs_keep_the_session_alive() {
+  FeedRig f(20000);  // server ping every 20 s, like the device
+  auto c = f.open(f.sid);
+  c->answer = true;
+  f.step(0, {c.get()});
+  TEST_ASSERT_EQUAL(2, c->texts.size());
+  for (int i = 0; i < 60; ++i) f.step(20000, {c.get()});  // 20 min, no REST request at all
+  TEST_ASSERT_EQUAL(0, c->closeCode);
+  TEST_ASSERT_TRUE(c->pings >= 59);
+  TEST_ASSERT_TRUE(f.feed.stats().keepAlives >= 58);
+  TEST_ASSERT_TRUE(f.auth.authorize(f.sid, "", false, f.now) == auth::AuthStatus::Ok);  // REST still works
+  // A text ping is a valid frame too.
+  c->answer = false;
+  for (int i = 0; i < 20; ++i) {
+    sendAll(c->pair.client, clientFrame(1, "{\"type\":\"ping\"}"));
+    f.step(60000, {c.get()});  // 20 min
+  }
+  TEST_ASSERT_EQUAL(0, c->closeCode);
+  // Silence (pings unanswered): the session expires 15 min after the last client frame.
+  for (int i = 0; i < 44; ++i) f.step(20000, {c.get()});  // 14 min 40 s
+  TEST_ASSERT_EQUAL(0, c->closeCode);
+  f.step(21000, {c.get()});
+  TEST_ASSERT_EQUAL(4001, c->closeCode);
+  TEST_ASSERT_EQUAL(0, f.auth.sessionSerial(f.sid, f.now));
+  // A pong after the expiry revives nothing.
+  TEST_ASSERT_EQUAL(0, f.auth.keepAlive(f.sid, f.now));
+  sendAll(c->pair.client, clientFrame(10, ""));
+  f.step(100, {c.get()});
+  TEST_ASSERT_TRUE(f.auth.authorize(f.sid, "", false, f.now) == auth::AuthStatus::Unauthenticated);
+}
+
+void test_feed_pongs_never_pass_the_absolute_age() {
+  FeedRig f(20000);
+  const uint32_t created = f.now;
+  auto c = f.open(f.sid);
+  c->answer = true;
+  f.step(0, {c.get()});
+  const uint32_t maxAge = f.auth.config().sessions.maxAgeMs;  // 8 h
+  while (f.now - created < maxAge - 20000) f.step(20000, {c.get()});
+  TEST_ASSERT_EQUAL(0, c->closeCode);  // 8 h minus one ping period: still open
+  for (int i = 0; i < 3 && c->closeCode == 0; ++i) f.step(20000, {c.get()});
+  TEST_ASSERT_EQUAL(4001, c->closeCode);
+  TEST_ASSERT_TRUE(f.now - created >= maxAge);
+  TEST_ASSERT_TRUE(f.now - created <= maxAge + 20100);
+  TEST_ASSERT_EQUAL(0, f.auth.keepAlive(f.sid, f.now));
+  // Logout of a kept-alive session closes its stream at once, too.
+  const auth::AuthResult r = f.auth.login("a long test passphrase", 7, f.now);
+  TEST_ASSERT_TRUE(r.status == auth::AuthStatus::Ok);
+  auto d = f.open(r.sessionId);
+  d->answer = true;
+  for (int i = 0; i < 3; ++i) f.step(20000, {d.get()});
+  TEST_ASSERT_TRUE(f.auth.logout(r.sessionId, f.now) == auth::AuthStatus::Ok);
+  f.step(100, {d.get()});
+  TEST_ASSERT_EQUAL(4001, d->closeCode);
 }
 
 void test_feed_is_read_only() {
@@ -964,6 +1030,8 @@ int main() {
   RUN_TEST(test_feed_coalesces_for_a_slow_reader);
   RUN_TEST(test_feed_sessions_end_streams);
   RUN_TEST(test_feed_session_touched_later_in_the_same_poll);
+  RUN_TEST(test_feed_pongs_keep_the_session_alive);
+  RUN_TEST(test_feed_pongs_never_pass_the_absolute_age);
   RUN_TEST(test_feed_is_read_only);
   RUN_TEST(test_feed_builds_nothing_without_clients);
   RUN_TEST(test_router_handshake_matrix);

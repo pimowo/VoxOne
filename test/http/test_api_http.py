@@ -222,9 +222,10 @@ class ApiHttpTest(unittest.TestCase):
 
     def test_web_assets_are_served_byte_identical(self):
         s = self.start()
-        files = {"/": ("index.html", "text/html"), "/app.mjs": ("app.mjs", "text/javascript"),
-                 "/view.mjs": ("view.mjs", "text/javascript"), "/auth.mjs": ("auth.mjs", "text/javascript"),
-                 "/app.css": ("app.css", "text/css")}
+        # Every file of web/ (flat) is served: "/" is index.html, the rest under its own name.
+        types = {".html": "text/html", ".mjs": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml"}
+        files = {("/" if f.name == "index.html" else "/" + f.name): (f.name, types[f.suffix])
+                 for f in sorted((REPO / "web").iterdir())}
         for route, (name, ctype) in files.items():
             status, headers, body = s.request(route)
             self.assertEqual(status, 200, route)

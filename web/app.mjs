@@ -1,96 +1,52 @@
-// "Sprzęt" page: fetches API v2 and renders it with DOM APIs only (no innerHTML).
-// M2c: administrator panel (first setup with the code from the device display, login, audio_out
-// change, logout). The session cookie is HttpOnly; the CSRF token lives only in this module's
-// memory and is re-read from /api/v2/auth/session. Nothing is stored in localStorage or the URL.
-import { buildModel, stateLines, validateCatalog, validateConfig, validateSystem } from './view.mjs';
-import {
-  audioChoices, errorText, panelMode, PANEL_TEXT, passwordProblem, restartText, validateSession,
-} from './auth.mjs';
+// VoxOne panel (M4c): login/setup, then the dark panel fed by the WebSocket state channel.
+// Session cookie HttpOnly; CSRF token and password only in memory (never localStorage,
+// sessionStorage, own cookies or the URL). Device strings reach the page only as text.
+import { panelMode, PANEL_TEXT, passwordProblem, validateSession } from './auth.mjs';
+import { el, icon, setText, show } from './dom.mjs';
+import { createHardware } from './hardware.mjs';
+import { createLive } from './live.mjs';
+import { createPilot } from './pilot.mjs';
+import { createRest } from './rest.mjs';
+import { createSettings } from './settings.mjs';
+import { createStations } from './stations.mjs';
+import { createSystem } from './system.mjs';
+import { errorText, LINK } from './texts.mjs';
 
-let csrf = null;  // memory only
-let docs = { catalog: null, config: null, system: null };
+const $ = (id) => document.getElementById(id);
+const rest = createRest();
 
-function el(tag, cls, text) {
-  const e = document.createElement(tag);
-  if (cls) e.className = cls;
-  if (text !== undefined) e.textContent = text;
-  return e;
+const NAV = [
+  ['pilot', 'Teraz gra', 'radio'],
+  ['stations', 'Moje stacje', 'list'],
+  ['audio', 'Audio', 'sliders'],
+  ['hardware', 'Sprzęt', 'chip'],
+  ['system', 'System', 'info'],
+];
+// Future sections: listed, not clickable (no mock-ups).
+const SOON = ['Wyszukaj stacje', 'Biblioteka', 'Wyświetlacz', 'Sieć', 'Home Assistant', 'Aktualizacja'];
+
+let panel = null;  // { live, pilot, stations, settings, hardware, system, current }
+let toastTimer = null;
+
+function toast(text, error = false) {
+  const t = $('toast');
+  t.textContent = text;
+  t.className = `toast${error ? ' error' : ''}`;
+  t.hidden = false;
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.hidden = true; }, error ? 7000 : 3500);
 }
 
-async function getJson(path) {
-  const r = await fetch(path, { headers: { Accept: 'application/json' }, credentials: 'same-origin' });
-  if (!r.ok) throw new Error(`${path}: HTTP ${r.status}`);
-  return r.json();
-}
-
-async function send(method, path, body) {
-  const headers = { Accept: 'application/json' };
-  if (body !== undefined) headers['Content-Type'] = 'application/json';
-  if (csrf) headers['X-CSRF-Token'] = csrf;
-  const r = await fetch(path, {
-    method, headers, credentials: 'same-origin', cache: 'no-store',
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  let data = null;
-  try { data = await r.json(); } catch { data = null; }
-  const retry = Number.parseInt(r.headers?.get?.('Retry-After') ?? '', 10);
-  return { ok: r.ok, status: r.status, data, retryAfterS: Number.isInteger(retry) ? retry : null };
-}
-
-function renderState(config, system) {
-  const box = document.getElementById('state');
-  const grid = el('div', 'state-grid');
-  for (const [k, v] of stateLines(config, system)) {
-    const row = el('div');
-    row.append(el('span', 'muted', `${k}: `), el('span', null, v));
-    grid.append(row);
-  }
-  box.replaceChildren(el('h2', null, 'Stan'), grid);
-  box.hidden = false;
-  document.getElementById('system').textContent = `${system.product} · ${system.board} · ${system.chip}`;
-}
-
-function renderCatalog(model) {
-  const root = document.getElementById('catalog');
-  root.replaceChildren(...model.map((section) => {
-    const card = el('section', 'card');
-    card.dataset.category = section.id;
-    const list = el('ul', 'items');
-    for (const it of section.items) {
-      const li = el('li', it.available ? 'available' : 'unavailable');
-      li.dataset.id = it.id;
-      li.append(el('span', 'name', it.name), el('span', 'id', it.id),
-        el('span', `badge ${it.maturity}`, it.maturityLabel));
-      for (const m of it.marks) li.append(el('span', 'badge mark', m));
-      if (it.reason) li.append(el('span', 'why', it.reason));
-      list.append(li);
-    }
-    card.append(el('h2', null, section.name), list);
-    return card;
-  }));
-}
-
-function showError(lines) {
-  const box = document.getElementById('error');
-  box.textContent = lines.join('\n');
-  box.hidden = false;
-  document.getElementById('system').textContent = 'Błąd danych z urządzenia';
-}
+// --- login / setup ------------------------------------------------------------------------
 
 function field(label, attrs) {
-  const wrap = el('label', 'field');
-  const input = el('input');
-  Object.assign(input, attrs);
-  wrap.append(el('span', null, label), input);
-  return [wrap, input];
+  const input = el('input', attrs);
+  return [el('label', { class: 'field' }, el('span', { text: label }), input), input];
 }
 
 function form(id, children, submitLabel, onSubmit) {
-  const f = el('form', 'auth-form');
-  f.id = id;
-  const button = el('button', null, submitLabel);
-  button.type = 'submit';
-  f.append(...children, button);
+  const button = el('button', { type: 'submit', class: 'primary', text: submitLabel });
+  const f = el('form', { class: 'auth-form', id }, ...children, button);
   f.addEventListener('submit', (ev) => {
     ev.preventDefault();
     button.disabled = true;
@@ -100,20 +56,10 @@ function form(id, children, submitLabel, onSubmit) {
 }
 
 function message(text, cls = 'muted') {
-  const box = document.getElementById('admin-message');
+  const box = $('admin-message');
+  if (!box) return;
   box.className = cls;
   box.textContent = text;
-}
-
-async function refreshDocs() {
-  const [catalog, config, system] = await Promise.all(
-    ['/api/v2/catalog', '/api/v2/config', '/api/v2/system'].map(getJson));
-  const errors = [...validateCatalog(catalog), ...validateConfig(config), ...validateSystem(system)];
-  if (errors.length) { showError(errors); return false; }
-  docs = { catalog, config, system };
-  renderState(config, system);
-  renderCatalog(buildModel(catalog, config));
-  return true;
 }
 
 function setupForm(session) {
@@ -130,11 +76,12 @@ function setupForm(session) {
     const problem = passwordProblem(pw.value, session.passwordPolicy);
     if (problem) { message(problem, 'error-text'); return; }
     if (pw.value !== pw2.value) { message('Hasła nie są takie same.', 'error-text'); return; }
-    const r = await send('POST', '/api/v2/auth/setup', { setupCode: code.value, password: pw.value });
-    pw.value = ''; pw2.value = '';
-    if (!r.ok) { await renderAdmin(errorText(r.status, r.data, r.retryAfterS), 'error-text'); return; }
+    const r = await rest.post('/api/v2/auth/setup', { setupCode: code.value, password: pw.value });
+    pw.value = '';
+    pw2.value = '';
+    if (!r.ok) { await start(errorText(r.status, r.data, r.retryAfterS), 'error-text'); return; }
     code.value = '';
-    await renderAdmin('Konto administratora utworzone.');
+    await start('Konto administratora utworzone.', 'ok-text');
   });
 }
 
@@ -143,90 +90,174 @@ function loginForm() {
     id: 'login-password', type: 'password', autocomplete: 'current-password', required: true,
   });
   return form('login-form', [pwRow], 'Zaloguj', async () => {
-    const r = await send('POST', '/api/v2/auth/login', { password: pw.value });
+    const r = await rest.post('/api/v2/auth/login', { password: pw.value });
     pw.value = '';
     if (!r.ok) { message(errorText(r.status, r.data, r.retryAfterS), 'error-text'); return; }
-    await renderAdmin('Zalogowano.');
+    await start();
   });
 }
 
-function adminForms() {
-  const wrap = el('label', 'field');
-  const select = el('select');
-  select.id = 'audio-out';
-  for (const c of audioChoices(docs.catalog, docs.config)) {
-    const o = el('option', null, c.name);
-    o.value = c.id;
-    o.selected = c.selected;
-    select.append(o);
-  }
-  wrap.append(el('span', null, 'Wyjście audio (audio_out)'), select);
-  const save = form('config-form', [wrap], 'Zapisz', async () => {
-    const r = await send('PUT', '/api/v2/config/hardware', { audio_out: select.value });
-    if (!r.ok) {
-      const text = errorText(r.status, r.data, r.retryAfterS);
-      if (r.status === 401 || r.status === 403) await renderAdmin(text, 'error-text');
-      else message(text, 'error-text');
-      return;
-    }
-    await refreshDocs();
-    document.getElementById('restart').textContent =
-      `Wymagany restart: ${r.data.restartRequired ? 'tak' : 'nie'}`;
-    message(restartText(r.data), 'ok-text');
-  });
-  const restart = el('p', 'muted', `Wymagany restart: ${docs.config.restartRequired ? 'tak' : 'nie'}`);
-  restart.id = 'restart';
-  const out = form('logout-form', [], 'Wyloguj', async () => {
-    await send('POST', '/api/v2/auth/logout');
-    csrf = null;
-    await renderAdmin('Wylogowano.');
-  });
-  return [save, restart, out];
-}
-
-async function renderAdmin(note = '', noteClass = 'ok-text') {
-  const box = document.getElementById('admin');
-  let session;
-  try {
-    session = await getJson('/api/v2/auth/session');
-  } catch (e) {
-    box.replaceChildren(el('h2', null, 'Administrator'), el('p', 'error-text', String(e.message || e)));
-    box.hidden = false;
-    return;
-  }
-  const errors = validateSession(session);
-  if (errors.length) { showError(errors); return; }
-  csrf = session.authenticated ? session.csrfToken : null;
+function showLogin(session, note, noteClass) {
+  const box = $('admin');
   const mode = panelMode(session);
-  if (mode === 'admin' && !docs.config.writable) {
-    box.dataset.mode = 'unavailable';
-  } else {
-    box.dataset.mode = mode;
-  }
-  const msg = el('p', 'muted');
-  msg.id = 'admin-message';
-  msg.setAttribute('role', 'status');
-  const parts = [el('h2', null, 'Administrator'), el('p', 'muted', PANEL_TEXT[box.dataset.mode])];
+  box.dataset.mode = mode;
+  const parts = [el('p', { class: 'muted', text: PANEL_TEXT[mode] })];
   if (mode === 'setup') parts.push(setupForm(session));
   if (mode === 'login') parts.push(loginForm());
-  if (box.dataset.mode === 'admin') parts.push(...adminForms());
-  if (note) {
-    msg.className = noteClass;
-    msg.textContent = note;
-  }
-  parts.push(msg);
+  parts.push(el('p', { id: 'admin-message', role: 'status', class: note ? noteClass : 'muted', text: note ?? '' }));
   box.replaceChildren(...parts);
-  box.hidden = false;
+  show($('app'), false);
+  show($('login'), true);
+  document.body.dataset.view = 'login';
+  document.getElementById(mode === 'setup' ? 'setup-code' : 'login-password')?.focus();
 }
 
-async function main() {
-  try {
-    if (!(await refreshDocs())) return;
-    await renderAdmin();
-    document.body.dataset.ready = 'true';
-  } catch (e) {
-    showError([String(e.message || e)]);
+// --- panel --------------------------------------------------------------------------------
+
+function buildNav(current) {
+  const nav = $('nav');
+  const items = NAV.map(([id, label, ic]) => el('button', {
+    type: 'button', 'data-section': id, 'aria-current': id === current ? 'page' : null,
+    onclick: () => go(id),
+  }, icon(ic), el('span', { text: label })));
+  nav.replaceChildren(...items, el('p', { class: 'soon-title', text: 'Wkrótce' }),
+    ...SOON.map((s) => el('p', { class: 'soon', 'aria-disabled': 'true' }, el('span', { text: s }), el('em', { text: 'wkrótce' }))));
+}
+
+function go(id) {
+  if (!panel) return;
+  panel.current = id;
+  for (const [sid] of NAV) show($(`sec-${sid}`), sid === id);
+  for (const b of $('nav').querySelectorAll('button[data-section]')) {
+    if (b.dataset.section === id) b.setAttribute('aria-current', 'page');
+    else b.removeAttribute('aria-current');
   }
+  document.body.dataset.section = id;
+  if (id === 'system') panel.system.load();
+  if (id === 'stations') panel.stations.load();
 }
 
-main();
+function header(status) {
+  const link = LINK[status] ?? LINK.connecting;
+  const pill = $('link');
+  pill.textContent = link.text;
+  pill.className = `pill ${link.cls}`;
+  document.body.dataset.link = status;
+  const stale = status === 'offline' || status === 'reconnecting';
+  $('app').classList.toggle('is-stale', stale && panel?.seen === true);
+  show($('stale'), stale && panel?.seen === true);
+}
+
+function renderHeader() {
+  const np = panel.pilot.header();
+  setText($('hdr-source'), np.known ? np.source : null);
+  setText($('hdr-station'), np.known ? (np.station ?? 'Nic nie gra') : null);
+  const st = $('hdr-state');
+  setText(st, np.known ? np.stateText : null);
+  st.classList.toggle('live', Boolean(np.playing));
+  setText($('foot'), panel.system.footer());
+}
+
+function onState(store) {
+  if (!panel) return;
+  panel.seen = true;
+  const s = store.state;
+  panel.pilot.update(s);
+  panel.stations.update(s);
+  panel.settings.update(s);
+  panel.hardware.update(s);
+  panel.system.update(s);
+  renderHeader();
+}
+
+async function probe() {
+  const r = await rest.get('/api/v2/auth/session');
+  if (r.status === 0) return 'offline';
+  if (!r.ok || !r.data) return 'offline';
+  if (r.data.account === 'setup_required') return 'setup_required';
+  return r.data.authenticated ? 'ok' : 'unauthenticated';
+}
+
+function enterPanel(session) {
+  rest.setCsrf(session.csrfToken);
+  const ctx = { rest, toast };
+  const p = {
+    pilot: createPilot(ctx), stations: createStations(ctx), settings: createSettings(ctx),
+    hardware: createHardware(ctx), system: createSystem(ctx), current: 'pilot', seen: false,
+  };
+  panel = p;
+  p.pilot.build($('sec-pilot'));
+  p.pilot.buildHeader($('hdr-level'));
+  p.stations.build($('sec-stations'));
+  p.settings.build($('sec-audio'));
+  p.hardware.build($('sec-hardware'));
+  p.system.build($('sec-system'));
+  buildNav('pilot');
+  show($('login'), false);
+  show($('app'), true);
+  document.body.dataset.view = 'panel';
+  header('connecting');
+  p.hardware.load();
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  p.live = createLive({
+    url: `${proto}//${location.host}/api/v2/ws`,
+    WebSocketImpl: WebSocket,
+    probe,
+    onState,
+    onStatus: (s) => {
+      if (s === 'session_ended') {
+        leave('Sesja wygasła lub została zakończona. Zaloguj się ponownie.', 'error-text');
+        return;
+      }
+      header(s);
+    },
+  });
+  go('pilot');
+}
+
+// Back to the login screen; nothing of the panel (URLs, state) stays in the DOM.
+async function leave(note, cls) {
+  const p = panel;
+  panel = null;
+  if (p) {
+    p.live?.stop();
+    p.stations.clear();
+    p.settings.clear();
+    for (const [sid] of NAV) $(`sec-${sid}`).replaceChildren();
+    $('hdr-level').replaceChildren();
+  }
+  rest.setCsrf(null);
+  await start(note, cls);
+}
+
+async function logout() {
+  $('logout').disabled = true;
+  await rest.post('/api/v2/auth/logout');
+  $('logout').disabled = false;
+  await leave('Wylogowano.', 'ok-text');
+}
+
+// --- start --------------------------------------------------------------------------------
+
+async function start(note, noteClass = 'muted') {
+  const r = await rest.get('/api/v2/auth/session');
+  show($('boot'), false);
+  if (!r.ok || validateSession(r.data).length) {
+    show($('login'), true);
+    $('admin').dataset.mode = 'error';
+    $('admin').replaceChildren(el('p', { class: 'error-text', id: 'admin-message', role: 'alert',
+      text: r.status === 0 ? 'Brak połączenia z urządzeniem.' : 'Nieoczekiwana odpowiedź urządzenia.' }),
+    el('button', { type: 'button', text: 'Spróbuj ponownie', onclick: () => start() }));
+  } else if (r.data.authenticated && r.data.account === 'ready') {
+    enterPanel(r.data);
+  } else {
+    showLogin(r.data, note, noteClass);
+  }
+  document.body.dataset.ready = 'true';
+}
+
+rest.onUnauthenticated(() => {
+  if (panel) leave('Sesja wygasła. Zaloguj się ponownie.', 'error-text');
+});
+$('logout').addEventListener('click', logout);
+start();

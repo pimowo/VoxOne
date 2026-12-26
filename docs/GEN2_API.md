@@ -135,7 +135,7 @@ innych kluczy przez sieć.
 | `DELETE /api/v2/stations/{id}` | sesja + CSRF | `200`; `409 station_in_use`, gdy stacja gra lub czeka w kolejce |
 | `POST /api/v2/playback` | sesja + CSRF | `{"action":"play"[,"stationId":N]}`, `stop`, `next`, `previous`, `browse`, `{"action":"select","stationId":N}`, `confirm`, `cancel`, `{"action":"volume","volume":0-100}`, `{"action":"mute","muted":true|false}` (sekcja „Radio”, M4a) |
 | `GET /api/v2/ws` | sesja (Origin) | WebSocket `voxone.v2`: `hello`, `snapshot`, `update` (tylko odczyt, sekcja „WebSocket”, M4b) |
-| `GET /`, `/app.mjs`, `/view.mjs`, `/auth.mjs`, `/app.css` | publiczny | strona „Sprzęt” z panelem administratora (pliki z `web/`) |
+| `GET /` (`index.html`), `/app.css`, `/favicon.svg`, `/*.mjs` (moduły panelu z `web/`) | publiczny | panel WWW v1 (M4c, [WWW_PANEL.md](WWW_PANEL.md) §8): sam kod i style, dane wyłącznie przez API po zalogowaniu; ta sama CSP |
 
 Błąd ma postać `{"error":{"code":…,"message":…[,"reason":…]}}`. Kolejność decyzji (z samego
 nagłówka, zanim ciało zostanie odczytane): nieznana ścieżka `404 not_found` (każda metoda) →
@@ -212,7 +212,9 @@ Błąd wartości ustawienia ma dodatkowo pole `field` (nazwa klucza API), np.
   serwuje zwykłe HTTP w LAN (HTTPS poza zakresem M2c), więc cookie i hasło idą w sieci lokalnej
   jawnym tekstem — ograniczenie udokumentowane, do rozwiązania osobnym zadaniem.
 - Sesje tylko w RAM (restart je unieważnia): bezczynność 15 min, czas absolutny 8 h, najwyżej 4;
-  przy braku miejsca usuwana jest najdawniej używana. Logout usuwa bieżącą, zmiana hasła i
+  przy braku miejsca usuwana jest najdawniej używana. Bezczynność odświeża żądanie REST z
+  cookie, a od M4c także ramka klienta otwartego strumienia WebSocket tej sesji (sekcja
+  „WebSocket”, „Sesja”); czasu absolutnego nic nie przedłuża. Logout usuwa bieżącą, zmiana hasła i
   reset — wszystkie. Id nie pojawia się w JSON ani w logach (logi: `session=<numer porządkowy>`).
 - Token CSRF 256 bitów na sesję, tylko w pamięci strony (z `GET /api/v2/auth/session`), w
   nagłówku `X-CSRF-Token`, porównanie w czasie stałym. Strona: bez `localStorage`, bez parametrów
@@ -528,10 +530,20 @@ prekompilowanego Arduino-ESP32): nasłuch 1 + HTTP ≤ 8 + WebSocket ≤ 4 + str
   Klient uznaje strumień za zerwany, gdy przez 2 × `pingS` (40 s) nie przyszła żadna ramka
   serwera; pierwsza ramka klienta wysłana do zrestartowanego urządzenia dostaje RST (L0: 0,33 s).
   Nowy handshake ze starym cookie: `401`, a po factory reset `503 setup_required`.
-- **Otwarty strumień nie przedłuża sesji** (ani jego ramki, ani pongi). Licznik bezczynności
-  odświeżają tylko żądania REST tej sesji. Klient, który tylko słucha, musi więc co < 15 min
-  wykonać żądanie REST z tym samym cookie (np. `GET /api/v2/auth/session`) albo po 4001
-  zalogować się ponownie.
+- **Aktywny strumień utrzymuje sesję (M4c), ale nie dłużej niż czas absolutny 8 h.** Licznik
+  bezczynności 15 min odświeża każda poprawna ramka klienta: pong protokołu WebSocket
+  (odpowiedź na ping serwera co 20 s; przeglądarka odsyła go sama), ping protokołu oraz
+  wiadomości `ping`, `resync`, `hello`. Sam ping serwera bez odpowiedzi niczego nie przedłuża;
+  ramka odrzucona (1002/1003/1007/1008/1009) też nie. Czasu absolutnego nic nie przedłuża:
+  strumień dostaje 4001 najpóźniej w 100 ms po 8 h od logowania. Odświeżenie przez strumień
+  przechodzi przez tę samą tablicę sesji co REST (`AuthService::keepAlive`, licznik tylko rośnie);
+  sesja, której już nie ma, nie zostaje wskrzeszona — strumień od razu dostaje 4001.
+  Logout, zmiana hasła, wyparcie przez limit sesji i wygaśnięcie dalej zamykają strumień
+  natychmiast (≤ 100 ms).
+- Klient integracji (VoxOneHA) musi: łączyć się ponownie po zerwaniu (z narastającym odstępem),
+  po 4001 albo `401` przy handshake'u zalogować się od nowa, a po `503 setup_required` przestać
+  próbować do czasu utworzenia konta; po każdym połączeniu zaczyna od `snapshot`u. Odpowiadanie
+  na ping serwera (pong) wystarcza do utrzymania sesji do 8 h — bez okresowego REST.
 - Id sesji nie pojawia się w strumieniu ani w logach (log: `session=<numer porządkowy>`).
 
 ### Wiadomości
@@ -573,7 +585,8 @@ licznik zmian sekcji od startu urządzenia, wspólny dla wszystkich klientów, t
 Klient może wysłać tylko: `{"type":"ping"}`, `{"type":"resync"}` (nowy `snapshot`, najwyżej raz
 na 1 s; `seq` biegnie dalej) i `{"type":"hello"}` (ignorowane). Każda inna wiadomość (polecenie,
 nieznany typ, dodatkowe pola, nie-JSON) zamyka połączenie kodem **1008 `read_only`**. Ramki
-ping/pong protokołu WebSocket działają niezależnie od tych wiadomości.
+ping/pong protokołu WebSocket działają niezależnie od tych wiadomości. Każda z dozwolonych
+wiadomości i każda ramka ping/pong klienta odświeża bezczynność sesji (sekcja „Sesja”).
 
 Model klienta: po połączeniu zastąp cały stan `snapshot`em; potem podmieniaj sekcję z każdego
 `update`. Po rozłączeniu zawsze połącz się od nowa i zacznij od nowego `snapshot`u (nie
@@ -624,9 +637,10 @@ są przy zmianie licznika zapisów, kontrolnie co 5 s.
 `WS event=open id=N session=<numer> clients=K` i `WS event=close id=N code=C reason=R updates=U
 clients=K`, nigdy cookie. Co 10 s (z `HTTPSTAT`, w obrazie bench także `VXNET1 httpstat`):
 `WSSTAT open= open_max= max= upgrades= opened= closed= refused_full= in= out= out_bytes= pings=
-proto_err= slow= idle= backlog_max= snapshots= updates= pongs= session_closed= policy_closed=
+proto_err= slow= idle= backlog_max= snapshots= updates= pongs= keepalives= session_closed= policy_closed=
 snapshot_bytes_max= refresh_us_max= tick_us_max= cpu_us= ticks= window_ms=` (`cpu_us`: czas
-feedu w ostatnim pełnym oknie `window_ms`, jeden rdzeń).
+feedu w ostatnim pełnym oknie `window_ms`, jeden rdzeń; `keepalives`: odświeżenia sesji przez
+ramki klienta, M4c).
 
 ## Wi-Fi na stanowisku (tylko `voxone-bench`)
 

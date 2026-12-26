@@ -71,7 +71,8 @@ const Session* SessionTable::find(const std::string& id, uint32_t now, bool touc
   for (Session& s : slots_) {  // every slot is compared: no early exit
     if (ctEqual(s.id, id)) hit = &s;
   }
-  if (hit != nullptr && touch) hit->lastSeenMs = now;
+  // Only forward: a clock read taken before another caller's touch must not shorten the idle time.
+  if (hit != nullptr && touch && now - hit->lastSeenMs < 0x80000000u) hit->lastSeenMs = now;
   return hit;
 }
 

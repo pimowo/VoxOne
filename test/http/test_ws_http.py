@@ -307,13 +307,44 @@ class WsHttpTest(unittest.TestCase):
         log = self.scan(s, [self.password, newpw, a[0], a[1], b[0], b[1]])
         self.assertEqual(len(re.findall(r"WS event=close id=\d+ code=4001 reason=session_ended", log)), 3)
 
-    def test_session_idle_timeout_closes_the_stream(self):
-        s = self.start("--idle-ms", "1500", "--ws-ping-ms", "300")
+    def listen(self, c, seconds, answer_ping=True):
+        """Reads for `seconds` (answering pings or not); returns the close code or None (open)."""
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            try:
+                c.recv(min(0.2, max(0.01, end - time.monotonic())), answer_ping=answer_ping)
+            except TimeoutError:
+                pass
+            except wc.Closed as e:
+                return e.code
+        return None
+
+    def test_pongs_keep_the_session_alive_until_the_absolute_age(self):
+        # M4c: idle 1.5 s, absolute 6 s, server ping every 300 ms.
+        s = self.start("--idle-ms", "1500", "--max-age-ms", "6000", "--ws-ping-ms", "300")
         auth = self.admin(s)
+        t_login = time.monotonic()
         c = self.opened(s, auth[0])
+        # Answering pings for 3.5 s (> 2x idle) without any REST request: still open.
+        self.assertIsNone(self.listen(c, 3.5))
+        self.assertGreaterEqual(c.pings, 8)
+        # Silence: pings unanswered -> the session expires about 1.5 s after the last pong.
         t0 = time.monotonic()
-        self.assertEqual(c.wait_closed(5.0), 4001)  # the stream (and its pongs) do not refresh it
-        self.assertLess(time.monotonic() - t0, 3.0)
+        self.assertEqual(self.listen(c, 4.0, answer_ping=False), 4001)
+        self.assertGreater(time.monotonic() - t0, 1.0)
+        self.assertLess(time.monotonic() - t0, 2.5)
+        self.assertEqual(self.refused(s, auth[0]).status, 401)
+        self.assertLess(time.monotonic() - t_login, 6.0)  # it was the idle limit, not the age
+        # A new session kept alive by pongs still ends at its absolute age (6 s).
+        b = self.login(s)
+        t_b = time.monotonic()
+        d = self.opened(s, b[0])
+        self.assertEqual(self.listen(d, 9.0), 4001)
+        self.assertGreater(time.monotonic() - t_b, 5.5)
+        self.assertLess(time.monotonic() - t_b, 7.5)
+        self.assertEqual(self.refused(s, b[0]).status, 401)
+        log = self.scan(s, [self.password, auth[0], auth[1], b[0], b[1]])
+        self.assertEqual(len(re.findall(r"WS event=close id=\d+ code=4001 reason=session_ended", log)), 2)
 
     # --- limits and the HTTP slots ----------------------------------------------------------
 

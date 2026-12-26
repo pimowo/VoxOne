@@ -70,6 +70,11 @@ class WsApp {
   // id); it stays in WsServer for context().
   virtual void onOpen(uint32_t id, uint32_t nowMs) = 0;
   virtual void onText(uint32_t id, const std::string& text, uint32_t nowMs) = 0;
+  // A valid ping or pong frame from the client of an open connection (M4c: session keep-alive).
+  virtual void onControl(uint32_t id, uint32_t nowMs) {
+    (void)id;
+    (void)nowMs;
+  }
   // Gone (any reason). code: the close code sent or received (0 = dropped without a frame).
   virtual void onClosed(uint32_t id, uint16_t code, const char* reason) = 0;
   // After every poll (sockets serviced): push state, check sessions.
