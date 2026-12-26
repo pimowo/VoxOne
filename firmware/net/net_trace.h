@@ -41,6 +41,11 @@ struct Counters {
   uint32_t arpReqOut = 0;
   uint32_t arpRepIn = 0;
   uint32_t maxSynToReplyMs = 0;
+  uint32_t txFrames = 0;     // every frame handed to the Wi-Fi driver (linkoutput)
+  uint32_t txErrors = 0;     // ... refused by it (err != ERR_OK, e.g. no TX buffer)
+  uint32_t txErrRunMax = 0;  // longest run of refused frames in a row
+  uint32_t txErrSpanMaxMs = 0;  // longest time from the first to the last refused frame of a run
+  int32_t txErrLast = 0;     // err_t of the last refusal
 };
 Counters counters();
 

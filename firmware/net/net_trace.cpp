@@ -4,6 +4,7 @@
 
 #include <Arduino.h>
 #include <esp_netif.h>
+#include <esp_wifi.h>
 #include <esp_netif_net_stack.h>
 #include <freertos/FreeRTOS.h>
 #include <lwip/netif.h>
@@ -61,6 +62,8 @@ Counters gC;
 netif* gNetif = nullptr;
 netif_input_fn gIn = nullptr;
 netif_linkoutput_fn gOut = nullptr;
+uint32_t gTxRun = 0;  // refused frames in a row (under gMux)
+uint32_t gTxRunStartMs = 0;
 
 using frame::be16;
 using frame::raw32;
@@ -180,13 +183,32 @@ err_t tapOut(netif* n, pbuf* p) {
   } else {
     onArp(p, true);
   }
-  return gOut(n, p);
+  const err_t e = gOut(n, p);
+  const uint32_t now = millis();
+  portENTER_CRITICAL(&gMux);
+  ++gC.txFrames;
+  if (e != ERR_OK) {
+    ++gC.txErrors;
+    gC.txErrLast = e;
+    if (gTxRun++ == 0) gTxRunStartMs = now;
+    if (gTxRun > gC.txErrRunMax) gC.txErrRunMax = gTxRun;
+    if (now - gTxRunStartMs > gC.txErrSpanMaxMs) gC.txErrSpanMaxMs = now - gTxRunStartMs;
+  } else {
+    gTxRun = 0;
+  }
+  portEXIT_CRITICAL(&gMux);
+  return e;
 }
 
 bool matches(const char* line, size_t len, const char* cmd) {
   while (len > 0 && (line[len - 1] == '\r' || line[len - 1] == ' ')) --len;
   const size_t n = std::strlen(cmd);
   return len == n && std::memcmp(line, cmd, n) == 0;
+}
+
+int rssi() {  // current signal of the access point, 0 = not associated
+  wifi_ap_record_t ap{};
+  return esp_wifi_sta_get_ap_info(&ap) == ESP_OK ? ap.rssi : 0;
 }
 
 void printCounters() {
@@ -199,7 +221,8 @@ void printCounters() {
   portEXIT_CRITICAL(&gMux);
   Serial.printf("NETTRACE installed=%d syn_in=%lu syn_rep=%lu synack=%lu bare_ack=%lu rst=%lu unanswered=%lu "
                 "max_reply_ms=%lu arp_req_in=%lu arp_rep_out=%lu arp_req_out=%lu arp_rep_in=%lu records=%lu "
-                "pending_dump=%lu peers=%u uptime_ms=%lu\n",
+                "pending_dump=%lu peers=%u tx=%lu tx_err=%lu tx_err_run_max=%lu tx_err_span_ms=%lu tx_err_last=%ld "
+                "rssi=%d uptime_ms=%lu\n",
                 gNetif != nullptr ? 1 : 0, static_cast<unsigned long>(c.synIn), static_cast<unsigned long>(c.synRepeat),
                 static_cast<unsigned long>(c.synAck), static_cast<unsigned long>(c.bareAck),
                 static_cast<unsigned long>(c.rst), static_cast<unsigned long>(c.unanswered),
@@ -207,7 +230,9 @@ void printCounters() {
                 static_cast<unsigned long>(c.arpRepOut), static_cast<unsigned long>(c.arpReqOut),
                 static_cast<unsigned long>(c.arpRepIn), static_cast<unsigned long>(written),
                 static_cast<unsigned long>(written - dumped), static_cast<unsigned>(peers),
-                static_cast<unsigned long>(now));
+                static_cast<unsigned long>(c.txFrames), static_cast<unsigned long>(c.txErrors),
+                static_cast<unsigned long>(c.txErrRunMax), static_cast<unsigned long>(c.txErrSpanMaxMs),
+                static_cast<long>(c.txErrLast), rssi(), static_cast<unsigned long>(now));
 }
 
 void dumpSyn() {
