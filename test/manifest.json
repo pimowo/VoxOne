@@ -61,6 +61,8 @@
      "skip": "HIL procedure (L0 on Wi-Fi, M4d station search on the real Radio Browser over verified TLS, listen, add): imported by the M4d HIL orchestrator, which holds the session and CSRF in memory; not part of the host run"},
     {"path": "test/hil/l0_search_chromium.mjs", "kind": "device", "gate": "hil", "area": "search",
      "skip": "HIL client (M4d station search in the panel): real Chromium over Wi-Fi against L0, run by the M4d HIL orchestrator with the password on stdin; not part of the host run"},
+    {"path": "test/hil/l0_net_load.py", "kind": "device", "gate": "hil", "area": "net",
+     "skip": "HIL procedure (VOX-GEN2-17, G2-NET-STALL): long mixed HTTP/WS/search/audio load against L0 with per-connection timing, run by the GEN2-17 HIL orchestrator; not part of the host run"},
     {"path": "test/hil/http_browser_poll.mjs", "kind": "device", "gate": "hil", "area": "net",
      "skip": "HIL client (G2-HTTP): Chromium polling the L0 page over Wi-Fi, run by the G2-HTTP HIL orchestrator; not part of the host run"}
   ],

@@ -26,6 +26,12 @@ bool wouldBlock() { return errno == EAGAIN || errno == EWOULDBLOCK || errno == E
 
 uint32_t elapsed(uint32_t now, uint32_t then) { return now - then; }
 
+void raise(std::atomic<uint32_t>& a, uint32_t v) {
+  uint32_t cur = a.load(std::memory_order_relaxed);
+  while (v > cur && !a.compare_exchange_weak(cur, v, std::memory_order_relaxed)) {
+  }
+}
+
 // Request bytes may hold a password or a session cookie: zero buffers before they are released
 // or reused.
 void wipe(void* p, size_t n) {
@@ -112,6 +118,16 @@ bool HttpServer::begin(uint16_t port, bool loopbackOnly) {
 
 size_t HttpServer::connections() const { return conns_.size(); }
 
+WindowStats HttpServer::takeWindow() {
+  WindowStats w;
+  w.pollMaxMs = winPoll_.exchange(0);
+  w.handleMaxMs = winHandle_.exchange(0);
+  w.firstByteMaxMs = winFirstByte_.exchange(0);
+  w.firstDoneMaxMs = winFirstDone_.exchange(0);
+  w.queuedMaxMs = winQueued_.exchange(0);
+  return w;
+}
+
 bool HttpServer::serving(const Conn& c) const {
   return c.fd >= 0 && c.phase != Phase::Queued && c.phase != Phase::Drain && !(c.phase == Phase::Write && c.busy);
 }
@@ -138,6 +154,7 @@ void HttpServer::acceptOne(uint32_t now) {
   c.fd = fd;
   c.peer = ntohl(peer.sin_addr.s_addr);
   c.sinceMs = now;  // the poll's time: deadlines compare against it
+  c.acceptMs = now;
   c.seq = ++seq_;
   c.phase = (inSlots < limits_.maxConnections && !waiting) ? Phase::Idle : Phase::Queued;
   if (c.phase == Phase::Queued) ++stats_.queued;
@@ -213,7 +230,9 @@ void HttpServer::finishRequest(Conn& c, uint32_t now) {
   if (c.requests > 0) ++stats_.reused;
   const bool keep = requestKeepsAlive(c.req) && c.requests + 1 < limits_.maxRequestsPerConnection;
   if (!keep && requestKeepsAlive(c.req)) ++stats_.idleClosed;  // limit of requests reached
+  const uint32_t t0 = clock_();
   HttpResponse r = handler_.handle(c.req);
+  raise(winHandle_, elapsed(clock_(), t0));
   if (r.upgrade) {
     upgrade(c, r, clock_());
     return;
@@ -303,6 +322,7 @@ void HttpServer::readRequest(Conn& c, uint32_t now) {
     }
     if (n > 0) {
       if (c.phase == Phase::Idle) {  // first byte of a request: its deadline starts now
+        if (c.requests == 0) raise(winFirstByte_, elapsed(now, c.acceptMs));
         c.phase = Phase::Head;
         c.sinceMs = now;
       }
@@ -333,6 +353,7 @@ void HttpServer::afterResponse(Conn& c, uint32_t now) {
   c.data = nullptr;
   c.dataSize = 0;
   c.sent = 0;
+  if (c.requests == 0) raise(winFirstDone_, elapsed(now, c.acceptMs));
   ++c.requests;
   if (!c.keepAlive) {
     startClose(c, now);
@@ -443,6 +464,7 @@ void HttpServer::schedule(uint32_t now) {
       startClose(*idle, now);
       --inSlots;
     }
+    raise(winQueued_, elapsed(now, next->sinceMs));
     next->phase = Phase::Idle;
     next->sinceMs = now;
     ++inSlots;
@@ -467,6 +489,8 @@ void HttpServer::poll(uint32_t waitMs) {
   if (conns_.size() < limits_.maxSockets) {
     FD_SET(listenFd_, &rd);
     maxFd = listenFd_;
+  } else {
+    ++stats_.fullPolls;
   }
   if (ws_ != nullptr) ws_->fill(rd, wr, maxFd);
   for (const Conn& c : conns_) {
@@ -509,6 +533,7 @@ void HttpServer::poll(uint32_t waitMs) {
   stats_.servingNow = inSlots;
   stats_.queuedNow = waiting;
   if (stats_.openNow > stats_.openMax) stats_.openMax = stats_.openNow;
+  raise(winPoll_, elapsed(clock_(), now));
 }
 
 }  // namespace voxone::net

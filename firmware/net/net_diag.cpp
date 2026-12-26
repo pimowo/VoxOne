@@ -1,6 +1,7 @@
 #include "net/net_diag.h"
 
 #include <fcntl.h>
+#include <lwip/memp.h>
 #include <lwip/opt.h>
 #include <lwip/priv/tcp_priv.h>
 #include <lwip/sockets.h>
@@ -42,11 +43,30 @@ LwipCounts lwipCounts() {
       case SYN_RCVD:
         ++c.synRcvd;
         break;
+      case SYN_SENT:
+        ++c.synSent;
+        break;
       default:
         break;
     }
   }
   for (const tcp_pcb* p = tcp_tw_pcbs; p != nullptr; p = p->next) ++c.timeWait;
+  for (const tcp_pcb* p = tcp_bound_pcbs; p != nullptr; p = p->next) ++c.bound;
+  for (const tcp_pcb_listen* l = tcp_listen_pcbs.listen_pcbs; l != nullptr; l = l->next) {
+    if (l->local_port == 80) {
+      c.listenBacklog = l->backlog;
+      c.listenPending = l->accepts_pending;
+    }
+  }
+  void* taken[MEMP_NUM_TCP_PCB];
+  uint16_t n = 0;
+  while (n < MEMP_NUM_TCP_PCB) {
+    void* b = memp_malloc(MEMP_TCP_PCB);
+    if (b == nullptr) break;
+    taken[n++] = b;
+  }
+  c.pcbFree = n;
+  while (n > 0) memp_free(MEMP_TCP_PCB, taken[--n]);
   UNLOCK_TCPIP_CORE();
   return c;
 }

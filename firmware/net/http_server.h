@@ -28,6 +28,7 @@
 // The server never logs requests or their contents.
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -83,6 +84,17 @@ struct ServerStats {
   uint32_t queuedNow = 0;
   uint32_t openMax = 0;
   uint32_t upgrades = 0;  // connections handed to the WebSocket table (M4b)
+  uint32_t fullPolls = 0;  // polls that did not watch the listen socket (maxSockets reached)
+};
+
+// Maxima since the previous takeWindow() (VOX-GEN2-17 diagnostics). The server task writes them,
+// another task may take them; every field is one atomic word.
+struct WindowStats {
+  uint32_t pollMaxMs = 0;       // one poll() after select: every connection advanced once
+  uint32_t handleMaxMs = 0;     // one handler call (router, under the API lock)
+  uint32_t firstByteMaxMs = 0;  // accept -> first request byte read (includes the queue wait)
+  uint32_t firstDoneMaxMs = 0;  // accept -> first response fully sent
+  uint32_t queuedMaxMs = 0;     // accepted connection waiting for a slot
 };
 
 class HttpServer {
@@ -103,6 +115,7 @@ class HttpServer {
   size_t connections() const;
   const ServerStats& stats() const { return stats_; }
   const ServerLimits& limits() const { return limits_; }
+  WindowStats takeWindow();
 
  private:
   // Queued: accepted, not read. Idle: in a slot, no byte of the next request yet. Head/Body:
@@ -114,6 +127,7 @@ class HttpServer {
     uint32_t peer = 0;
     uint32_t sinceMs = 0;  // start of the current phase (its deadline)
     uint32_t seq = 0;      // accept order (queue fairness)
+    uint32_t acceptMs = 0;  // accept time (window statistics)
     Phase phase = Phase::Idle;
     bool keepAlive = false;  // the response being sent keeps the connection
     bool busy = false;       // a 503 to a connection that never got a slot
@@ -151,6 +165,7 @@ class HttpServer {
   std::vector<Conn> conns_;
   ServerStats stats_;
   WsServer* ws_ = nullptr;
+  std::atomic<uint32_t> winPoll_{0}, winHandle_{0}, winFirstByte_{0}, winFirstDone_{0}, winQueued_{0};
 };
 
 // Connection decision for a fully read request: HTTP/1.1 keeps unless "Connection: close";

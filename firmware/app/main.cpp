@@ -61,6 +61,7 @@
 #include "radio/radio_player.h"
 #include "radio/station_store.h"
 #include "net/net_diag.h"
+#include "net/net_trace.h"
 #include "search/search_esp.h"
 #include "search/search_service.h"
 #include "storage/data_partition.h"
@@ -236,10 +237,12 @@ void printHttpStat() {
   if (gHttp == nullptr) return;
   const voxone::net::ServerStats& st = gHttp->stats();
   const voxone::net::LwipCounts lw = voxone::net::lwipCounts();
+  const voxone::net::WindowStats win = gHttp->takeWindow();
   Serial.printf("HTTPSTAT accepted=%lu served=%lu rejected=%lu timeouts=%lu malformed=%lu stack_free=%lu "
                 "accept_err=%lu accept_errno=%d select_err=%lu reused=%lu queued=%lu busy=%lu evicted=%lu "
                 "idle_closed=%lu peer_closed=%lu conns=%lu serving=%lu waiting=%lu conns_max=%lu sockets=%u/%u tcp=%u est=%u fin=%u fin1=%u fin2=%u lastack=%u cw=%u syn=%u "
-                "tw=%u pcb_max=%u\n",
+                "tw=%u pcb_max=%u synsent=%u bound=%u pcb_free=%u lpend=%u lbacklog=%u full_polls=%lu "
+                "win_poll_ms=%lu win_handle_ms=%lu win_first_byte_ms=%lu win_first_done_ms=%lu win_queued_ms=%lu\n",
                 static_cast<unsigned long>(st.accepted), static_cast<unsigned long>(st.served),
                 static_cast<unsigned long>(st.rejected), static_cast<unsigned long>(st.timeouts),
                 static_cast<unsigned long>(st.malformed),
@@ -252,7 +255,10 @@ void printHttpStat() {
                 static_cast<unsigned long>(st.servingNow), static_cast<unsigned long>(st.queuedNow),
                 static_cast<unsigned long>(st.openMax), lw.sockets, lw.maxSockets, lw.active, lw.established,
                 lw.finWait, lw.finWait1, lw.finWait2, lw.lastAck, lw.closeWait, lw.synRcvd, lw.timeWait,
-                lw.maxPcbs);
+                lw.maxPcbs, lw.synSent, lw.bound, lw.pcbFree, lw.listenPending, lw.listenBacklog,
+                static_cast<unsigned long>(st.fullPolls), static_cast<unsigned long>(win.pollMaxMs),
+                static_cast<unsigned long>(win.handleMaxMs), static_cast<unsigned long>(win.firstByteMaxMs),
+                static_cast<unsigned long>(win.firstDoneMaxMs), static_cast<unsigned long>(win.queuedMaxMs));
   if (gWs != nullptr && gFeed != nullptr) {
     const voxone::net::WsStats& w = gWs->stats();
     const voxone::api::FeedStats& f = gFeed->stats();
@@ -525,6 +531,7 @@ bool benchHttpStatCommand(const char* line, size_t len) {
 bool benchOtherCommand(const char* line, size_t len) {
   if (factoryResetCommand(line, len)) return true;
   if (benchHttpStatCommand(line, len)) return true;
+  if (voxone::net::trace::benchCommand(line, len)) return true;
   if (voxone::search::esp::benchCommand(line, len)) return true;
   if (benchFaultCommand(line, len)) return true;
 #if VOXONE_BENCH_AUDIO_CONTROL
@@ -807,6 +814,10 @@ void loop() {
   if (static_cast<int32_t>(now - gNextStatusMs) >= 0) {
     voxone::reportStatus(gFrame);
     printHttpStat();
+#if VOXONE_BENCH_PROVISIONING
+    if (wifi == voxone::net::WifiState::Connected) voxone::net::trace::ensureInstalled();
+    voxone::net::trace::printSummary();
+#endif
     if (voxone::audio::started()) {
       const voxone::audio::Snapshot a = voxone::audio::snapshot();
       Serial.printf("AUDIOSTAT state=%s error=%s cause=%s class=%s retries=%u/%u session=%lu attempts=%lu "
