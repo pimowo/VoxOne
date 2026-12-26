@@ -112,9 +112,12 @@ struct SearchOutcome {
 SearchOutcome runSearch(Transport& t, const Query& q, const ClientConfig& cfg, const std::function<uint32_t()>& clock);
 
 // Console / log line of a finished search: ids, timings, sizes and counters only - never the
-// query text, result names or URLs. "SEARCH done id=7 result=ok mirror=de1 ms=412 attempts=de1:ok:412
-// bytes=26510 records=20 kept=18 broken=1 invalid=0 local=1 duplicate=0".
+// query text, result names or URLs. Each line stays below the 255-character console limit (worst
+// case pinned by test_search). "SEARCH done id=7 result=ok mirror=de1 ms=412 attempts=de1:ok:412
+// bytes=26510" and "SEARCH parse id=7 records=20 kept=18 broken=1 invalid=0 local=1 duplicate=0
+// overflow=0".
 std::string summaryLine(uint32_t id, const SearchOutcome& o);
+std::string parseLine(uint32_t id, const SearchOutcome& o);
 
 // The exact request bytes (tests check them).
 std::string requestText(const Mirror& m, const std::string& path, const std::string& userAgent);

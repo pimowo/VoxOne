@@ -110,6 +110,7 @@ voxone::audio::LevelControl* gLevels = nullptr;
 voxone::radio::RadioPlayer* gPlayer = nullptr;
 voxone::search::SearchService* gSearch = nullptr;
 bool gClockReported = false;
+bool gSntpReported = false;
 uint32_t gNextHousekeepingMs = 0;
 voxone::api::ServiceStates gServices{"absent", "absent", "absent", "absent"};
 voxone::api::Sources* gApi = nullptr;
@@ -788,7 +789,12 @@ void loop() {
   if (wifi == voxone::net::WifiState::Connected) voxone::search::esp::startClock();  // once
   if (!gClockReported && voxone::search::esp::clockValid()) {
     gClockReported = true;
-    Serial.printf("TIME synced=1 uptime_ms=%lu\n", static_cast<unsigned long>(now));
+    Serial.printf("TIME valid=1 source=%s uptime_ms=%lu\n", voxone::search::esp::sntpSyncs() > 0 ? "sntp" : "rtc",
+                  static_cast<unsigned long>(now));
+  }
+  if (!gSntpReported && voxone::search::esp::sntpSyncs() > 0) {
+    gSntpReported = true;
+    Serial.printf("TIME sntp=synced uptime_ms=%lu\n", static_cast<unsigned long>(now));
   }
   if (!gHttpUp && wifi == voxone::net::WifiState::Connected) {
     issueSetupCode(now);  // RF is up: esp_fill_random is backed by true entropy now

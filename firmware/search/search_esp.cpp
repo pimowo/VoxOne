@@ -2,6 +2,7 @@
 
 #include <Arduino.h>
 #include <esp_heap_caps.h>
+#include <esp_sntp.h>
 #include <esp_tls.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
@@ -10,6 +11,7 @@
 #include <mbedtls/x509_crt.h>
 #include <sys/time.h>
 
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -29,6 +31,9 @@ std::function<void(const char*)> gLog;
 std::mutex gFigLock;
 Figures gFig;
 bool gClockStarted = false;
+std::atomic<uint32_t> gSntpSyncs{0};  // SNTP updates of the clock (lwIP callback)
+
+void onTimeSync(struct timeval*) { gSntpSyncs.fetch_add(1); }
 
 #if VOXONE_BENCH_PROVISIONING
 // Bench override: one mirror (connect address + name); empty = the fixed list.
@@ -278,17 +283,18 @@ void workerTask(void*) {
       if (gFig.stackFreeMin == 0 || stackFree < gFig.stackFreeMin) gFig.stackFreeMin = stackFree;
       f = gFig;
     }
-    std::string line = summaryLine(id, o);
-    char tail[200];
-    std::snprintf(tail, sizeof(tail),
-                  " override=%d stack=%lu stack_free=%lu heap_before=%lu heap_free_min=%lu tls_heap_max=%lu "
-                  "handshake_ms_max=%lu verify_ms_max=%lu tls_last=%s",
-                  c.mirrors != kMirrors ? 1 : 0, static_cast<unsigned long>(kStackBytes),
+    // Two lines: the console prints at most 255 characters per line (app printLine).
+    log(summaryLine(id, o).c_str());
+    log(parseLine(id, o).c_str());
+    char cost[240];  // worst case ~225 characters, below the 255 console limit
+    std::snprintf(cost, sizeof(cost),
+                  "SEARCH cost id=%lu override=%d stack=%lu stack_free=%lu heap_before=%lu heap_free_min=%lu "
+                  "tls_heap_max=%lu handshake_ms_max=%lu verify_ms_max=%lu tls_last=%s",
+                  static_cast<unsigned long>(id), c.mirrors != kMirrors ? 1 : 0, static_cast<unsigned long>(kStackBytes),
                   static_cast<unsigned long>(stackFree), static_cast<unsigned long>(heapBefore),
                   static_cast<unsigned long>(f.heapFreeMin), static_cast<unsigned long>(f.tlsHeapMax),
                   static_cast<unsigned long>(f.handshakeMsMax), static_cast<unsigned long>(f.verifyMsMax), f.lastTls);
-    line += tail;
-    log(line.c_str());
+    log(cost);
     gService->finish(id, std::move(o), millis());
   }
   vTaskDelete(nullptr);
@@ -311,11 +317,14 @@ bool wakeWorker() {
 void startClock() {
   if (gClockStarted) return;
   gClockStarted = true;
+  sntp_set_time_sync_notification_cb(onTimeSync);
   configTime(0, 0, "pool.ntp.org", "time.cloudflare.com", "time.google.com");
   log("TIME sntp=started servers=3");
 }
 
 bool clockValid() { return nowEpoch() >= kMinPlausibleEpoch; }
+
+uint32_t sntpSyncs() { return gSntpSyncs.load(); }
 
 Figures figures() {
   std::lock_guard<std::mutex> g(gFigLock);
@@ -332,9 +341,10 @@ bool benchCommand(const char* line, size_t len) {
     const Figures f = figures();
     const ServiceStats s = gService != nullptr ? gService->stats() : ServiceStats{};
     std::snprintf(out, sizeof(out),
-                  "SEARCHSTAT clock=%s epoch=%lld searches=%lu started=%lu done=%lu failed=%lu busy=%lu expired=%lu "
+                  "SEARCHSTAT clock=%s sntp=%lu epoch=%lld searches=%lu started=%lu done=%lu failed=%lu busy=%lu expired=%lu "
                   "max_ms=%lu stack_free_min=%lu tls_heap_max=%lu handshake_ms_max=%lu",
-                  clockValid() ? "valid" : "unset", static_cast<long long>(nowEpoch()),
+                  clockValid() ? "valid" : "unset", static_cast<unsigned long>(sntpSyncs()),
+                  static_cast<long long>(nowEpoch()),
                   static_cast<unsigned long>(f.searches), static_cast<unsigned long>(s.started),
                   static_cast<unsigned long>(s.done), static_cast<unsigned long>(s.failed),
                   static_cast<unsigned long>(s.busy), static_cast<unsigned long>(s.expired),

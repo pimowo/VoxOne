@@ -95,11 +95,15 @@ std::string summaryLine(uint32_t id, const SearchOutcome& o) {
     if (a.httpStatus != 0 && a.httpStatus != 200) l += ":" + std::to_string(a.httpStatus);
   }
   if (o.attemptCount == 0) l += "-";
-  l += " bytes=" + std::to_string(o.bodyBytes) + " records=" + std::to_string(o.stats.records) +
-       " kept=" + std::to_string(o.stats.kept) + " broken=" + std::to_string(o.stats.broken) +
-       " invalid=" + std::to_string(o.stats.invalid) + " local=" + std::to_string(o.stats.local) +
-       " duplicate=" + std::to_string(o.stats.duplicate);
+  l += " bytes=" + std::to_string(o.bodyBytes);
   return l;
+}
+
+std::string parseLine(uint32_t id, const SearchOutcome& o) {
+  return "SEARCH parse id=" + std::to_string(id) + " records=" + std::to_string(o.stats.records) +
+         " kept=" + std::to_string(o.stats.kept) + " broken=" + std::to_string(o.stats.broken) +
+         " invalid=" + std::to_string(o.stats.invalid) + " local=" + std::to_string(o.stats.local) +
+         " duplicate=" + std::to_string(o.stats.duplicate) + " overflow=" + std::to_string(o.stats.overflow);
 }
 
 namespace {

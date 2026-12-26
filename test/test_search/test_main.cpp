@@ -447,6 +447,18 @@ void test_client_request_and_failover() {
   TEST_ASSERT_TRUE(line.find("attempts=de1:tls:") != std::string::npos);
   TEST_ASSERT_TRUE(line.find("jazz") == std::string::npos);
   TEST_ASSERT_TRUE(line.find("a.example") == std::string::npos);
+  // Console lines stay below 255 characters (printLine) even in the worst case.
+  SearchOutcome worst;
+  worst.failure = Failure::TimeUnavailable;
+  worst.mirror = "bench";
+  worst.elapsedMs = 4294967295u;
+  worst.bodyBytes = 4294967295u;
+  worst.attemptCount = kMaxAttempts;
+  for (Attempt& a : worst.attempts) a = Attempt{"bench", Failure::HttpStatus, 599, 4294967295u, 0};
+  worst.stats = ParseStats{4294967295u, 4294967295u, 4294967295u, 4294967295u, 4294967295u, 4294967295u, 4294967295u};
+  TEST_ASSERT_TRUE(summaryLine(4294967295u, worst).size() < 255);
+  TEST_ASSERT_TRUE(parseLine(4294967295u, worst).size() < 255);
+  TEST_ASSERT_TRUE(parseLine(7, o).find("SEARCH parse id=7 records=") == 0);
   // Every mirror refused / bad: the most telling failure wins.
   struct Case {
     std::vector<Script> s;

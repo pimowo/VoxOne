@@ -268,7 +268,8 @@ int main(int argc, char** argv) {
       voxone::search::Query q;
       while (search.takeJob(id, q)) {
         voxone::search::SearchOutcome o = voxone::search::runSearch(transport, q, scfg, nowMs);
-        std::fprintf(stderr, "%s\n", voxone::search::summaryLine(id, o).c_str());
+        std::fprintf(stderr, "%s\n%s\n", voxone::search::summaryLine(id, o).c_str(),
+                     voxone::search::parseLine(id, o).c_str());
         search.finish(id, std::move(o), nowMs());
       }
     }

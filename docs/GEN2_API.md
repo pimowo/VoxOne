@@ -412,9 +412,12 @@ Wyszukiwarka jest tylko w panelu WWW, menu lokalne jej nie ma (UXD-035).
   następne lustro z tą samą weryfikacją. Nie ma `setInsecure`, trybu bez weryfikacji ani
   przejścia na HTTP (pilnuje tego `test_search_tls_policy.py`).
 - Czas: SNTP (`pool.ntp.org`, `time.cloudflare.com`, `time.google.com`) startuje po pierwszym
-  połączeniu Wi-Fi (`TIME sntp=started`, potem jednorazowo `TIME synced=1`). Zegar przed
-  2026-12-01 (brak synchronizacji) blokuje wyszukiwanie: worker czeka na czas najwyżej 3 s, potem
-  `time_unavailable` (`503`), bez próby połączenia.
+  połączeniu Wi-Fi (`TIME sntp=started`, po pierwszej synchronizacji `TIME sntp=synced`). Zegar
+  przed 2026-12-01 blokuje wyszukiwanie: worker czeka na czas najwyżej 3 s, potem
+  `time_unavailable` (`503`), bez próby połączenia. RTC ESP32 liczy dalej przez restart
+  programowy, więc po resecie zegar bywa ważny jeszcze przed SNTP (wartość z wcześniejszej
+  synchronizacji): `TIME valid=1 source=rtc|sntp` mówi, skąd była pierwsza ważna wartość; SNTP
+  i tak ją potem poprawia. Po zaniku zasilania zegar startuje od 1970 i czeka na SNTP.
 - Pamięć: przed każdą próbą TLS sprawdzana jest sterta wewnętrzna (wolne ≥ 48 KiB, największy
   blok ≥ 20 KiB); za mało → `no_memory` (`503 insufficient_memory`), bez połączenia. Bufory
   mbedTLS 16 KiB we/wy (konfiguracja SDK).
@@ -518,14 +521,18 @@ Bez treści zapytania, nazw i URL wyników:
 - start: `SEARCH service=ready mirrors=3 roots=isrg_x1,isrg_x2 stack=10240 clock_wait_ms=3000
   tls_heap_min=…`;
 - `SEARCH start id=N q_bytes=N country=CC|ALL`, `SEARCH start result=busy|too_soon`;
-- `SEARCH done id=N result=ok|<błąd> mirror=… ms=N attempts=de1:ok:N[,…] bytes=N records=N kept=N
-  broken=N invalid=N local=N duplicate=N override=0 stack=… stack_free=… heap_before=…
-  heap_free_min=… tls_heap_max=… handshake_ms_max=… verify_ms_max=… tls_last=…`;
+- po każdym wyszukiwaniu trzy linie (każda < 255 znaków — limit linii konsoli):
+  `SEARCH done id=N result=ok|<błąd> mirror=… ms=N attempts=de1:ok:N[,…] bytes=N`,
+  `SEARCH parse id=N records=N kept=N broken=N invalid=N local=N duplicate=N overflow=N`,
+  `SEARCH cost id=N override=0|1 stack=10240 stack_free=… heap_before=… heap_free_min=…
+  tls_heap_max=… handshake_ms_max=… verify_ms_max=… tls_last=<untrusted|name_mismatch|cert_expired|…|->`
+  (wartości `*_max`/`heap_free_min`/`tls_last` od startu);
+- `TIME sntp=started servers=3`, `TIME sntp=synced uptime_ms=N`, `TIME valid=1 source=rtc|sntp uptime_ms=N`;
 - `RADIO playback action=play_result search=N index=N station=<id|temporary> result=…`,
   `RADIO station action=add_result id=N result=changed count=N [adopted=1]`.
 
 Stanowisko (tylko `voxone-bench`, `VOXONE_BENCH_PROVISIONING=1`; w obrazie kontrolnym brak):
-`VXSEARCH1 status` (`SEARCHSTAT …`), `VXSEARCH1 mirror <ipv4>:<port> <nazwa>` (jedno lustro
+`VXSEARCH1 status` (`SEARCHSTAT clock=valid|unset sntp=<liczba synchronizacji> epoch=… …`), `VXSEARCH1 mirror <ipv4>:<port> <nazwa>` (jedno lustro
 testowe pod podanym adresem z weryfikacją tej nazwy — do testów negatywnych TLS; ten sam
 łańcuch CA, bez wyłączania weryfikacji), `VXSEARCH1 mirror default`, `VXSEARCH1 clock <epoch>`
 (ustawia zegar, np. wygasły certyfikat), `VXSEARCH1 clock sync` (ponowne SNTP).

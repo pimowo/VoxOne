@@ -38,8 +38,9 @@ i HA są w [docs/TODO.md](docs/TODO.md) (G2-UX).
 - Panel: sekcja „Stacje” z zakładkami „Moje stacje” i „Wyszukaj” (pole z etykietą, filtr kraju,
   Enter, anulowanie, osobne komunikaty stanów, „Odtwórz”/„Dodaj”, znacznik „Zapisana”,
   klawiatura i `aria`, telefon bez poziomego przewijania).
-- Konsola: `SEARCH service=…`, `SEARCH start …`, `SEARCH done …` (lustra, czasy, liczniki,
-  stos, sterta TLS, czasy handshake/weryfikacji; bez zapytania i URL), `TIME …`. Stanowisko:
+- Konsola: `SEARCH service=…`, `SEARCH start …`, `SEARCH done|parse|cost …` (lustra, czasy,
+  liczniki, stos, sterta TLS, czasy handshake/weryfikacji, powód odmowy TLS; bez zapytania i URL),
+  `TIME sntp=…`, `TIME valid=1 source=rtc|sntp`. Stanowisko:
   `VXSEARCH1` (status, lustro testowe do testów negatywnych TLS, zegar) — tylko `voxone-bench`.
 
 ### Changed

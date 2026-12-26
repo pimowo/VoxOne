@@ -9,14 +9,15 @@
 //     the same anchors and the mirror name, with a callback that checks every certificate of the
 //     verified chain against the SNTP clock (certValidity): this SDK's mbedTLS has no
 //     MBEDTLS_HAVE_TIME_DATE and would accept expired certificates otherwise;
-//   - no clock (SNTP not synced within kClockWaitMs) = time_unavailable, no connection at all;
+//   - no clock (not plausible within kClockWaitMs: before SNTP, or not kept by the RTC) =
+//     time_unavailable, no connection at all;
 //   - not enough internal heap for a TLS session (kTlsHeapMin / kTlsBlockMin) = no_memory.
 // There is no plain-HTTP path and no option to weaken the checks (test/py/test_search_tls_policy).
 //
 // Worker: a FreeRTOS task created on demand by SearchService (kStackBytes, core 1, priority 1 -
-// below the audio tasks), deleted when no search is pending. Each search prints one
-// "SEARCH done ..." line (search::summaryLine) plus the TLS / stack / heap figures; never the
-// query, names or URLs.
+// below the audio tasks), deleted when no search is pending. Each search prints "SEARCH done ..."
+// (search::summaryLine), "SEARCH parse ..." (parseLine) and "SEARCH cost ..." (TLS / stack / heap
+// figures, last TLS refusal reason); never the query, names or URLs.
 #pragma once
 
 #include <cstddef>
@@ -49,7 +50,10 @@ void begin(SearchService& service, std::string userAgent, std::function<void(con
 bool wakeWorker();
 // SNTP (pool.ntp.org, time.cloudflare.com, time.google.com); call once the network is up.
 void startClock();
+// The clock is plausible (>= kMinPlausibleEpoch): set by SNTP, or kept by the RTC across a reset
+// (the RTC keeps counting through software resets; the value then comes from an earlier sync).
 bool clockValid();
+uint32_t sntpSyncs();  // SNTP updates since boot (0 = the clock, if valid, is the RTC carry-over)
 Figures figures();
 
 #if VOXONE_BENCH_PROVISIONING
