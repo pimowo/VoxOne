@@ -34,7 +34,8 @@ ten kod nie istnieje. Wersjonowanie i checkpointy: [gen2/VERSIONING.md](gen2/VER
   - zrzut 10 s: ok. 12,8 s ciszy (ponowne skojarzenie Wi‑Fi + łączenie); bez zmian, chyba że
     architekt uzna inaczej;
   - migawka stanu audio stoi, gdy biblioteka blokuje `audioCtl` (start strumienia: do ok.
-    0,9 s; HLS: patrz wyżej) — publiczny status może się chwilowo spóźniać;
+    0,9 s, dalekie stacje z wyszukiwarki M4d do 1,27 s; HLS: patrz wyżej) — publiczny status
+    może się chwilowo spóźniać;
   - docelowy UI radia. MAX98357A mono pozostaje `planned`.
   Dowody wcześniejsze: M3a `VOXONE-GEN2-07-M3A-20261224T120333Z`; M3b-1
   `VOXONE-GEN2-08-M3B1-20261224T132344Z`.
@@ -71,7 +72,9 @@ ten kod nie istnieje. Wersjonowanie i checkpointy: [gen2/VERSIONING.md](gen2/VER
   odsłuch wyniku jako stacja tymczasowa w RAM, „Dodaj” przez CRUD. Z M4d zostaje: odsłuch
   i ocena wizualna wyszukiwarki przez OWNERA (telefon i komputer); wymiana kotwic CA bez nowego
   obrazu (dziś zmiana CA katalogu = nowy firmware); stacja tymczasowa po SOFT_STANDBY razem
-  z wdrożeniem standby.
+  z wdrożeniem standby; pojedyncze utracone połączenia HTTP pod obciążeniem (L0 M4d: jedno
+  żądanie bez odpowiedzi przez 15 s przy działającym WS i audio, wcześniej jedno `503` w
+  `ws_load`; nie powtórzyło się w ponownym przebiegu) — zbadać w przyszłym soaku HTTP/WS.
   VoxOneHA (osobne repo) dostosować według `docs/gen2/SUPPLEMENT_AUDIT.md` §2.4; przed Stable
   obowiązkowy test z prawdziwym HA.
 - [ ] <a id="g2-upstream"></a> **G2-UPSTREAM** Przy każdej aktualizacji ESP32-audioI2S sprawdzić
