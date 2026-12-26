@@ -46,8 +46,8 @@ ten kod nie istnieje. Wersjonowanie i checkpointy: [gen2/VERSIONING.md](gen2/VER
 - [ ] <a id="g2-ux"></a> **G2-UX** Wdrożyć normę UX GEN2 z `docs/gen2/` (UX_CONTRACT, UI_CORE,
   DISPLAY_LAYOUTS, WWW_PANEL; decyzje UXD-001…061). Pytań produktowych do OWNERA brak (stan
   po VOX-UX-04). Otwarte tylko wartości techniczne z UX_CONTRACT §15.2: debounce z pomiaru,
-  fade, czasy komunikatów, kody błędów API poza zakresem M4a, schemat transportu do HA i wykrycie TTS,
-  paczka CA i źródło czasu dla TLS wyszukiwarki. Dokumenty nie zamykają zadania: wdrożenie, testy i HIL.
+  fade, czasy komunikatów, kody błędów API poza zakresem M4a, schemat transportu do HA i wykrycie TTS.
+  Dokumenty nie zamykają zadania: wdrożenie, testy i HIL.
   Zrobione w 2.0.1 (M4a, host + HIL L0): model ustawień `user.cfg`, wspólna nastawa „Maksymalna
   głośność” / „Poziom LINE”, MUTE, LINE i sesja wyboru stacji w API (`docs/GEN2_API.md`). Z M4a
   zostaje: odsłuch OWNERA na L0 (poziom, brak trzasku przy MUTE i wejściu/wyjściu z LINE);
@@ -60,13 +60,18 @@ ten kod nie istnieje. Wersjonowanie i checkpointy: [gen2/VERSIONING.md](gen2/VER
   tylko bezczynność, 8 h bez zmian; L0: 16,5 min bez REST w Chromium i w kliencie z samymi
   pongami); panel WWW v1 (pełny przepływ w Chromium po Wi-Fi na L0) — Teraz gra, Moje stacje, Audio, Sprzęt,
   System (`docs/gen2/WWW_PANEL.md` §8). Z panelu zostaje: odbiór wyglądu i obsługi przez OWNERA
-  (komputer i telefon, prawdziwe stacje i odsłuch), wyszukiwarka stacji (WWW-031, §4),
-  import/eksport i „Artysta - Tytuł” (WWW-032/033), biblioteka (WWW-040), wyświetlacz
+  (komputer i telefon, prawdziwe stacje i odsłuch), import/eksport i „Artysta - Tytuł” (WWW-032/033), biblioteka (WWW-040), wyświetlacz
   (WWW-060), Wi-Fi/RTC/OTA/restart (WWW-080…083), HA w panelu, źródła inne niż radio; pomiar
   8 h sesji tylko na zegarze hosta. VoxOneHA: ponowne łączenie, 4001/`401` → logowanie,
   `503 setup_required` → wstrzymanie (`docs/GEN2_API.md`, WebSocket → Sesja). Dalej:
   UI Core, wejścia, wyświetlacze, standby, mDNS, przejęcie przez HA z powrotem
-  (UX_CONTRACT §7a), katalog stacji na bezpiecznym backendzie — każde z HIL i odbiorem OWNERA.
+  (UX_CONTRACT §7a) — każde z HIL i odbiorem OWNERA.
+  Zrobione w 2.0.4 (M4d, host + HIL L0): wyszukiwarka stacji Radio Browser w panelu (WWW-031,
+  WWW-100…106; `docs/GEN2_API.md` „Wyszukiwarka stacji”) — HTTPS z weryfikacją ISRG X1/X2 i SNTP,
+  odsłuch wyniku jako stacja tymczasowa w RAM, „Dodaj” przez CRUD. Z M4d zostaje: odsłuch
+  i ocena wizualna wyszukiwarki przez OWNERA (telefon i komputer); wymiana kotwic CA bez nowego
+  obrazu (dziś zmiana CA katalogu = nowy firmware); stacja tymczasowa po SOFT_STANDBY razem
+  z wdrożeniem standby.
   VoxOneHA (osobne repo) dostosować według `docs/gen2/SUPPLEMENT_AUDIT.md` §2.4; przed Stable
   obowiązkowy test z prawdziwym HA.
 - [ ] <a id="g2-upstream"></a> **G2-UPSTREAM** Przy każdej aktualizacji ESP32-audioI2S sprawdzić

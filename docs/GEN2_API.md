@@ -120,7 +120,7 @@ innych kluczy przez sieć.
 | `GET /api/v2/catalog` | publiczny | kategorie, pozycje ze stanem dostępności i powodem, `capabilities` |
 | `GET /api/v2/config` | publiczny | `format`, `load`, `stored`, `effective`, `default`, `issues`, `restartRequired`, `services`, `writable` (czy obraz ma API zapisu), `writableKeys` (`["audio_out"]`); nigdy poświadczenia |
 | `GET /api/v2/system` | publiczny | produkt, firmware, build, płyta, chip, pamięć, magazyn, stan sieci (bez sekretów) |
-| `GET /api/v2/audio` | publiczny | stan usługi audio (jak w M3b-1) + `radio{stationId,stationName}` i `requests{accepted,applied}` (M3b-2); M4a: `activeSource`, `lastStationId`, `level{…}`, `selection{…}` (sekcja „Ustawienia użytkownika i poziom”); bez URL; tylko gdy usługa audio wystartowała |
+| `GET /api/v2/audio` | publiczny | stan usługi audio (jak w M3b-1) + `radio{stationId,stationName}` i `requests{accepted,applied}` (M3b-2); M4a: `activeSource`, `lastStationId`, `level{…}`, `selection{…}` (sekcja „Ustawienia użytkownika i poziom”); M4d: `radio.temporary`, `resumable` (sekcja „Wyszukiwarka stacji”); bez URL; tylko gdy usługa audio wystartowała |
 | `GET /api/v2/settings` | publiczny | ustawienia użytkownika: `format`, `load`, `settings`, `default`, `effective`, `limits`, `restartRequired` (zawsze `false`), `writable`, `writableKeys` |
 | `PATCH /api/v2/settings` | sesja + CSRF | dowolny niepusty podzbiór `{"maxVolume","startupMode","startupVolume","outputMode","encoderMode","returnTimeoutS"}` → `200` `changed`/`unchanged`, `ticket` (poziom wyjścia) albo `null`, `settings` (pełny dokument GET); zapis atomowy z CRC tylko przy zmianie; działa od razu |
 | `GET /api/v2/auth/session` | publiczny | `account` (`setup_required`/`ready`/`corrupt`/`storage_unavailable`), `authenticated`, `csrfToken` (tylko zalogowany, inaczej `null`), `idleLeftS`, `ageLeftS`, `idleTimeoutS`, `maxAgeS`, `setup{available,validS,channel}`, `passwordPolicy{minChars,maxBytes}`; nigdy id sesji |
@@ -130,10 +130,11 @@ innych kluczy przez sieć.
 | `POST /api/v2/auth/password` | sesja + CSRF | `{"currentPassword","newPassword"}` → unieważnia wszystkie sesje, czyści cookie |
 | `PUT`/`PATCH /api/v2/config/hardware` | sesja + CSRF | `{"audio_out":"pcm5102a"|"audio_none"}` (identyfikator z katalogu, tylko dostępny); odpowiedź `result` (`changed`/`unchanged`), `changed`, `restartRequired`, `config` (pełny dokument `GET /api/v2/config`); zapis atomowy z CRC tylko przy zmianie; urządzenie nie restartuje się samo |
 | `GET /api/v2/stations` | sesja | lista stacji z URL, limity, `load`, `activeStationId`, `playback` (sekcja „Radio”) |
-| `POST /api/v2/stations` | sesja + CSRF | `{"name","url"}` → `201`, nowa lista |
+| `POST /api/v2/stations` | sesja + CSRF | `{"name","url"}` albo wynik wyszukiwania `{"searchId","result"}` (M4d) → `201`, nowa lista |
+| `GET /api/v2/stations/search` | sesja | `?q=…[&country=CC]` start, `?id=N` odczyt; do 20 wyników z katalogu Radio Browser przez HTTPS z weryfikacją CA (sekcja „Wyszukiwarka stacji”, M4d) |
 | `PATCH /api/v2/stations/{id}` | sesja + CSRF | dowolny podzbiór `{"name","url","position"}` → `200` `changed`/`unchanged` |
 | `DELETE /api/v2/stations/{id}` | sesja + CSRF | `200`; `409 station_in_use`, gdy stacja gra lub czeka w kolejce |
-| `POST /api/v2/playback` | sesja + CSRF | `{"action":"play"[,"stationId":N]}`, `stop`, `next`, `previous`, `browse`, `{"action":"select","stationId":N}`, `confirm`, `cancel`, `{"action":"volume","volume":0-100}`, `{"action":"mute","muted":true|false}` (sekcja „Radio”, M4a) |
+| `POST /api/v2/playback` | sesja + CSRF | `{"action":"play"[,"stationId":N]}`, `{"action":"play","searchId":N,"result":I}` (odsłuch wyniku bez zapisu, M4d), `stop`, `next`, `previous`, `browse`, `{"action":"select","stationId":N}`, `confirm`, `cancel`, `{"action":"volume","volume":0-100}`, `{"action":"mute","muted":true|false}` (sekcja „Radio”, M4a) |
 | `GET /api/v2/ws` | sesja (Origin) | WebSocket `voxone.v2`: `hello`, `snapshot`, `update` (tylko odczyt, sekcja „WebSocket”, M4b) |
 | `GET /` (`index.html`), `/app.css`, `/favicon.svg`, `/*.mjs` (moduły panelu z `web/`) | publiczny | panel WWW v1 (M4c, [WWW_PANEL.md](WWW_PANEL.md) §8): sam kod i style, dane wyłącznie przez API po zalogowaniu; ta sama CSP |
 
@@ -385,6 +386,150 @@ reason=<confirmed|cancelled|timeout|list_changed|source_changed>`, `SETTINGS wri
 `scheme://host[:port]`. Start: `RADIO stations load=… reason=… count=N max=64 playback=ready|off`;
 `AUDIOSTAT` zawiera `station=<id>` i `req=<applied>/<accepted>`.
 
+## Wyszukiwarka stacji (M4d)
+
+`firmware/search/` (czysty C++, testy `test/test_search`, `test/http/test_search_http.py`,
+`test/py/test_search_tls_policy.py`, `test/web/search_chromium.test.mjs`; połączenie TLS tylko
+w `search_esp.cpp`). Katalog Radio Browser przez proxy w urządzeniu (WWW-100…106, UXD-052/053).
+Wyszukiwarka jest tylko w panelu WWW, menu lokalne jej nie ma (UXD-035).
+
+### Źródło i TLS (W-03, WWW-102)
+
+- Wyłącznie HTTPS na stałą listę luster (`search_client.cpp`, `kMirrors`), po kolei:
+  `de1.api.radio-browser.info`, `fi1.api.radio-browser.info`, `at1.api.radio-browser.info`, port
+  443. Klient nie przekazuje hosta, URL ani ścieżki: urządzenie samo buduje
+  `/json/stations/search?name=<q>&limit=20&hidebroken=true&order=clickcount&reverse=true[&countrycode=CC]`.
+  Wyszukiwanie nie łączy się z hostami z wyników (to robi dopiero silnik audio po „Odtwórz”).
+- Kotwice zaufania wbudowane w obraz (`search/ca_roots.h`): ISRG Root X1 (RSA 4096, do 2035)
+  i ISRG Root X2 (ECDSA P-384, do 2040), z odciskami SHA-256 w pliku, ok. 2,7 KB PEM. Łańcuch
+  katalogu (pomiar 2026-12-26): certyfikat `*.radio-browser.info` ← Let's Encrypt YR1/YR2 ← ISRG
+  Root YR (krzyżowo podpisany przez X1). Inny CA niż X1/X2 = błąd TLS. Zmiana CA katalogu
+  wymaga nowego obrazu.
+- Weryfikacja: `esp_tls` z `cacert_buf`, SNI i sprawdzaniem nazwy (`skip_common_name=false`),
+  potem drugie, jawne `mbedtls_x509_crt_verify` łańcucha z tą samą nazwą i z kontrolą dat
+  (mbedTLS w SDK nie zna czasu, więc daty `notBefore`/`notAfter` sprawdza VoxOne). Każdy błąd
+  (nieznany CA, zła nazwa, certyfikat wygasły/jeszcze nieważny) = `tls` na tym lustrze, potem
+  następne lustro z tą samą weryfikacją. Nie ma `setInsecure`, trybu bez weryfikacji ani
+  przejścia na HTTP (pilnuje tego `test_search_tls_policy.py`).
+- Czas: SNTP (`pool.ntp.org`, `time.cloudflare.com`, `time.google.com`) startuje po pierwszym
+  połączeniu Wi-Fi (`TIME sntp=started`, potem jednorazowo `TIME synced=1`). Zegar przed
+  2026-12-01 (brak synchronizacji) blokuje wyszukiwanie: worker czeka na czas najwyżej 3 s, potem
+  `time_unavailable` (`503`), bez próby połączenia.
+- Pamięć: przed każdą próbą TLS sprawdzana jest sterta wewnętrzna (wolne ≥ 48 KiB, największy
+  blok ≥ 20 KiB); za mało → `no_memory` (`503 insufficient_memory`), bez połączenia. Bufory
+  mbedTLS 16 KiB we/wy (konfiguracja SDK).
+- Czasy i limity: połączenie + handshake ≤ 4 s, jedna próba ≤ 6 s, całe wyszukiwanie ≤ 12 s
+  (kolejne lustro tylko, gdy zostało ≥ 1 s), odczyt w krokach 250 ms; nagłówki ≤ 4 KiB, treść
+  ≤ 64 KiB (więcej = `too_large`, bez parsowania). Odpowiedź tylko `200`, `identity`
+  (`Content-Length`, `chunked` albo do zamknięcia); inne kodowanie, zły nagłówek, ucięta treść
+  = `bad_response`, kod inny niż 200 = `http_status`. Żądanie: `GET`, `Host`, `User-Agent:
+  VoxOne/<wersja>`, `Accept: application/json`, `Accept-Encoding: identity`, `Connection: close`.
+- Worker: zadanie FreeRTOS (stos 10 240 B, rdzeń 1, priorytet 1) tworzone przy starcie
+  wyszukiwania i usuwane po nim. Pętla serwera HTTP i audio nie czekają na katalog.
+
+### Endpoint
+
+`GET /api/v2/stations/search` — tylko zalogowany administrator (cookie sesji; `401` bez
+sesji, `503 setup_required` przed utworzeniem konta), bez CSRF (GET nic nie zapisuje). Brak
+trasy (`404`) w obrazie bez usługi wyszukiwania.
+
+- `?q=<tekst>[&country=CC]` — start. `q`: 1–80 bajtów UTF-8 po normalizacji (tabulator =
+  spacja, spacje zwinięte i obcięte), bez znaków sterujących; `country`: dwie litery (wielkość
+  bez znaczenia), brak = wszystkie kraje; tylko parametry `q`, `country`, `id`, każdy raz, surowe
+  zapytanie ≤ 512 B. Błąd → `400 invalid_query` z `reason` `missing`/`empty`/`too_long`/
+  `bad_utf8`/`bad_country`/`bad_syntax`.
+  - nic nie trwa → nowe wyszukiwanie (nowe `id`), `202` z `state: running`;
+  - to samo zapytanie już trwa → jego `id` (`202`), bez drugiego żądania do katalogu;
+  - inne zapytanie trwa → `429 search_busy`; mniej niż 1 s od poprzedniego startu →
+    `429 search_rate_limited`; oba z `Retry-After`.
+- `?id=<n>` — odczyt: `202` (`running`, `pollMs: 400`), `200` (`done`) albo błąd katalogu
+  z nagłówkiem `X-Search-Id`; nieznane, zastąpione albo wygasłe `id` → `404 search_not_found`.
+
+Błędy katalogu (`reason` = szczegół z workera): `502 upstream_tls` (`tls`), `503
+time_unavailable`, `503 insufficient_memory` (`no_memory`), `502 upstream_too_large`
+(`too_large`), `502 upstream_bad_response` (`bad_response`, `http_status`), `504
+upstream_timeout` (`timeout`), `503 upstream_unavailable` (`dns`, `connect`: żadne lustro nie
+odpowiada). Przy kilku błędach luster liczy się najpoważniejszy: `tls` > `time_unavailable` >
+`no_memory` > `too_large` > `bad_response`/`http_status` > `timeout` > `dns`/`connect`.
+
+Odpowiedź: `search{id, state (running|done|failed), query, country (null = wszystkie),
+elapsedMs, mirror (de1|fi1|at1|null), attempts, error, count}`, `limits{maxResults: 20,
+queryMaxBytes: 80}`, `pollMs` (tylko `running`), `results[]`: `index`, `name`, `url`, `uuid`,
+`country`, `countryCode`, `codec`, `bitrate`, `hls`, `tags` (brak = `null`), `stationId`
+(zapisana stacja z tym samym URL, liczone przy każdym odczycie; `null` = niezapisana). Najwyżej
+20 wyników, bez paginacji.
+
+Mapowanie i sanityzacja (`results.cpp`, WWW-104): URL = `url_resolved`, inaczej `url`, przez ten
+sam walidator co stacje (`radio::checkUrl`: http/https, bez danych logowania, ≤ 256 znaków);
+nazwa przez `radio::checkName` po oczyszczeniu tekstu (znaki sterujące → spacja, znaki
+zerowej szerokości i sterujące kierunkiem pisma usunięte, spacje zwinięte, cięcie do 64 B na
+granicy znaku UTF-8); kraj/kodek/tagi tak samo czyszczone i przycinane. Pomijane: `lastcheckok`
+= 0, zły URL lub nazwa, adresy lokalne i prywatne (`localhost`, `.local`/`.lan`/`.home.arpa`/
+`.internal`, IPv4 prywatne/loopback/link-local/CGNAT/multicast i ich zapisy liczbowe, IPv6
+`::1`/`fc00::/7`/`fe80::/10`/`::ffff:…`), duplikaty URL. JSON z błędnym UTF-8, zbyt głęboki lub
+nie tablica = `bad_response`. Pusta tablica = `200`, `count: 0`.
+
+### Odsłuch i dodanie (W-07, WWW-105)
+
+Wynik wskazuje się tokenem `{"searchId": n, "result": i}` (indeks z `results`). API nie
+przyjmuje URL z wyszukiwania: urządzenie bierze swoją kopię zwalidowanego wyniku, a silnik audio
+sprawdza ją ponownie (`checkUrl`).
+
+- `POST /api/v2/playback` `{"action":"play","searchId":n,"result":i}` (sesja + CSRF):
+  - wynik zapisany (URL jak w „Moich stacjach”) → odtwarza tę stację jak `play` z jej
+    `stationId` (stałe ID, „GRA” na liście, bez duplikatu);
+  - wynik niezapisany → **stacja tymczasowa**: bieżące radio z nazwą wyniku, `station: null`,
+    `temporary: {name}`; nazwa i URL tylko w RAM (nigdy `stations.bin` ani `user.cfg`);
+  - odpowiedzi jak `play` (`202` + `ticket`, `200 unchanged` dla tego samego, żywego wyniku,
+    `429 busy`, `503 audio_unavailable`); token: `409 search_running`, `404 result_not_found`,
+    `404 search_not_found`.
+- `POST /api/v2/stations` `{"searchId":n,"result":i}` („Dodaj”, sesja + CSRF): ten sam zapis co
+  ręczne dodanie (walidacja, `409 duplicate_url`, `409 stations_full` przy 64, zapis atomowy
+  z CRC) → `201` z nowym stałym `id`. Gdy właśnie gra ta stacja tymczasowa (ten sam URL, także
+  przy ręcznym dodaniu tego URL), staje się zapisaną stacją bez restartu strumienia
+  (`temporaryAdopted: true`; od tej chwili `stationId`/`lastStationId` = nowe id). Grająca
+  wcześniej zapisana stacja nie jest usuwana ani zmieniana.
+
+Stan w `GET /api/v2/audio` i w sekcji WS `audio`: `radio{stationId, stationName, temporary}` —
+dla stacji tymczasowej `stationId: null`, `stationName` = nazwa wyniku, `temporary: true`
+(nigdy URL); `resumable` (czy `play` bez stacji ma cel). `lastStationId` i `activeStationId`
+podają tylko zapisane id: stacja tymczasowa nie tworzy fałszywego `lastStationId`. Wyniki
+wyszukiwania nie trafiają do publicznego `GET /api/v2/audio` ani do WebSocket.
+
+Cykl życia:
+- nowe wyszukiwanie zastępuje poprzednie: stare tokeny → `404 search_not_found`; grająca
+  stacja tymczasowa gra dalej (ma własną kopię), a PLAY po STOP dalej ją wznawia;
+- odsłuch innego wyniku albo `play` zapisanej stacji zastępuje stację tymczasową (poprzednia
+  znika z RAM); STOP jej nie usuwa: `play` bez stacji (zdalne PLAY) wznawia ją (`resumable:
+  true`), a nie stację graną przed nią — STOP nigdy nie wraca do poprzedniej stacji;
+- wyniki żyją w RAM do następnego wyszukiwania, restartu albo 10 min od ich nadejścia, potem
+  `404 search_not_found`; nic nie jest zapisywane do pliku, przeglądarka też nie trzyma cache;
+- dodanie odtwarzanego wyniku: patrz `temporaryAdopted` wyżej;
+- wybór stacji (`next`/`previous`/`browse`) przy stacji tymczasowej zaczyna od pierwszej
+  zapisanej stacji (tymczasowa nie jest na liście); jej czas powrotu działa jak dotąd;
+- restart (i zimny start): stacja tymczasowa i wyniki znikają, `lastStationId: null`,
+  `resumable: false`, nic nie startuje samo. SOFT_STANDBY nie istnieje jeszcze w GEN2; gdy
+  powstanie, po standby wraca co najwyżej zapisana stacja, nigdy tymczasowy URL (nie ma go
+  w `user.cfg`).
+
+### Konsola i logi
+
+Bez treści zapytania, nazw i URL wyników:
+- start: `SEARCH service=ready mirrors=3 roots=isrg_x1,isrg_x2 stack=10240 clock_wait_ms=3000
+  tls_heap_min=…`;
+- `SEARCH start id=N q_bytes=N country=CC|ALL`, `SEARCH start result=busy|too_soon`;
+- `SEARCH done id=N result=ok|<błąd> mirror=… ms=N attempts=de1:ok:N[,…] bytes=N records=N kept=N
+  broken=N invalid=N local=N duplicate=N override=0 stack=… stack_free=… heap_before=…
+  heap_free_min=… tls_heap_max=… handshake_ms_max=… verify_ms_max=… tls_last=…`;
+- `RADIO playback action=play_result search=N index=N station=<id|temporary> result=…`,
+  `RADIO station action=add_result id=N result=changed count=N [adopted=1]`.
+
+Stanowisko (tylko `voxone-bench`, `VOXONE_BENCH_PROVISIONING=1`; w obrazie kontrolnym brak):
+`VXSEARCH1 status` (`SEARCHSTAT …`), `VXSEARCH1 mirror <ipv4>:<port> <nazwa>` (jedno lustro
+testowe pod podanym adresem z weryfikacją tej nazwy — do testów negatywnych TLS; ten sam
+łańcuch CA, bez wyłączania weryfikacji), `VXSEARCH1 mirror default`, `VXSEARCH1 clock <epoch>`
+(ustawia zegar, np. wygasły certyfikat), `VXSEARCH1 clock sync` (ponowne SNTP).
+
 ## Ustawienia użytkownika i poziom (M4a)
 
 `firmware/config/user_settings` (model, plik), `firmware/audio/level_control` (stan i jedyne
@@ -596,7 +741,7 @@ wznawia się od numeru). `rev` pozwala odrzucić stare dane, `seq` wykryć zgubi
 
 | Sekcja | Treść | Kiedy `update` |
 |---|---|---|
-| `audio` | `state`, `error`, `cause`, `errorClass`, `httpStatus`, `retries`, `maxRetries`, `session`, `attempts`, `recoveries`, `netStalls`, `source`, `hls`, `codec`, `sampleRate`, `channels`, `bitsPerSample`, `streamStation`, `title` (metadane ICY), `activeSource`, `stationId`, `stationName` (zapisana nazwa), `lastStationId`, `requests{accepted,applied}`, `retryInMs` | każda zmiana stanu usługi audio, stacji, metadanych, liczników; sam upływ `retryInMs` nie jest zmianą (wartość aktualna w chwili zmiany) |
+| `audio` | `state`, `error`, `cause`, `errorClass`, `httpStatus`, `retries`, `maxRetries`, `session`, `attempts`, `recoveries`, `netStalls`, `source`, `hls`, `codec`, `sampleRate`, `channels`, `bitsPerSample`, `streamStation`, `title` (metadane ICY), `activeSource`, `stationId`, `stationName` (zapisana nazwa albo nazwa stacji tymczasowej), `temporary`, `resumable` (M4d), `lastStationId`, `requests{accepted,applied}`, `retryInMs` | każda zmiana stanu usługi audio, stacji, metadanych, liczników; sam upływ `retryInMs` nie jest zmianą (wartość aktualna w chwili zmiany) |
 | `meter` | `bitrate`, `vu{left,right}` (0–255) | zmiana, najwyżej raz na 1 s |
 | `level` | jak `level` w `GET /api/v2/audio` + `applied` (= `volume` z `GET /api/v2/audio`: poziom ustawiony w usłudze audio) | każda zmiana (głośność, MUTE, limit, LINE, przejście trybu, zastosowanie poziomu) |
 | `selection` | jak `selection` w `GET /api/v2/audio` | otwarcie, ruch, zatwierdzenie, anulowanie, czas powrotu, zmiana listy; sam upływ `leftMs` nie jest zmianą |

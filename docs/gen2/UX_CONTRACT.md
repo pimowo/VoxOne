@@ -481,10 +481,13 @@ pomiarem tam, gdzie zaznaczono):
 - debounce EC11 i przycisków Buttons3/KEY — z pomiaru na sprzęcie (UX-INP-004);
 - schemat poleceń transportu VoxOne → HA i potwierdzeń (UX-HA-013), sposób rozpoznania
   materiału bez pauzy (TTS) oraz pozostałe schematy protokołu WebSocket/REST dla HA;
-- implementacja weryfikacji TLS wyszukiwarki: paczka CA, źródło czasu, zachowanie przy braku
-  zegara ([WWW_PANEL.md](WWW_PANEL.md), WWW-102);
 - pozostałe parametry z [UI_CORE.md](UI_CORE.md) i [DISPLAY_LAYOUTS.md](DISPLAY_LAYOUTS.md)
   oznaczone „DO USTALENIA” albo „DO ZAPROJEKTOWANIA”.
+
+Ustalone w 2.0.4 (M4d, VOX-GEN2-16): weryfikacja TLS wyszukiwarki (WWW-102) — kotwice ISRG Root
+X1 i X2 wbudowane w obraz, czas z SNTP po połączeniu Wi-Fi, przy braku zegara (przed
+2026-12-01) wyszukiwanie zablokowane z `503 time_unavailable`, bez połączenia
+([../GEN2_API.md](../GEN2_API.md), „Wyszukiwarka stacji”).
 
 ### 15.3. Rozstrzygnięte (2026-12-25)
 

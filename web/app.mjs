@@ -7,6 +7,7 @@ import { createHardware } from './hardware.mjs';
 import { createLive } from './live.mjs';
 import { createPilot } from './pilot.mjs';
 import { createRest } from './rest.mjs';
+import { createSearch } from './search.mjs';
 import { createSettings } from './settings.mjs';
 import { createStations } from './stations.mjs';
 import { createSystem } from './system.mjs';
@@ -17,15 +18,15 @@ const rest = createRest();
 
 const NAV = [
   ['pilot', 'Teraz gra', 'radio'],
-  ['stations', 'Moje stacje', 'list'],
+  ['stations', 'Stacje', 'list'],
   ['audio', 'Audio', 'sliders'],
   ['hardware', 'Sprzęt', 'chip'],
   ['system', 'System', 'info'],
 ];
 // Future sections: listed, not clickable (no mock-ups).
-const SOON = ['Wyszukaj stacje', 'Biblioteka', 'Wyświetlacz', 'Sieć', 'Home Assistant', 'Aktualizacja'];
+const SOON = ['Biblioteka', 'Wyświetlacz', 'Sieć', 'Home Assistant', 'Aktualizacja'];
 
-let panel = null;  // { live, pilot, stations, settings, hardware, system, current }
+let panel = null;  // { live, pilot, stations, search, settings, hardware, system, current, tab }
 let toastTimer = null;
 
 function toast(text, error = false) {
@@ -114,6 +115,49 @@ function showLogin(session, note, noteClass) {
 
 // --- panel --------------------------------------------------------------------------------
 
+// Section "Stacje" (M4d): tabs "Moje stacje" and "Wyszukaj" (WAI-ARIA tabs, arrow keys).
+const TABS = [['mine', 'Moje stacje'], ['search', 'Wyszukaj']];
+
+function buildStationsSection(section, p) {
+  const tabs = TABS.map(([id, label]) => el('button', {
+    type: 'button', role: 'tab', id: `tab-${id}`, 'aria-controls': `panel-${id}`, text: label,
+    'aria-selected': id === 'mine' ? 'true' : 'false', tabIndex: id === 'mine' ? 0 : -1,
+    onclick: () => selectTab(id, false),
+  }));
+  const list = el('div', { role: 'tablist', class: 'tabs', 'aria-label': 'Stacje' }, ...tabs);
+  list.addEventListener('keydown', (ev) => {
+    const i = TABS.findIndex(([id]) => id === panel?.tab);
+    let n = null;
+    if (ev.key === 'ArrowRight') n = (i + 1) % TABS.length;
+    else if (ev.key === 'ArrowLeft') n = (i + TABS.length - 1) % TABS.length;
+    else if (ev.key === 'Home') n = 0;
+    else if (ev.key === 'End') n = TABS.length - 1;
+    if (n === null) return;
+    ev.preventDefault();
+    selectTab(TABS[n][0], true);
+  });
+  const mine = el('div', { role: 'tabpanel', id: 'panel-mine', 'aria-labelledby': 'tab-mine' });
+  const search = el('div', { role: 'tabpanel', id: 'panel-search', 'aria-labelledby': 'tab-search', hidden: true });
+  section.replaceChildren(el('div', { class: 'section-head' }, el('h2', { id: 'h-stations', text: 'Stacje' })), list, mine, search);
+  p.stations.build(mine);
+  p.search.build(search);
+}
+
+function selectTab(id, focus) {
+  if (!panel) return;
+  panel.tab = id;
+  for (const [tid] of TABS) {
+    const b = $(`tab-${tid}`);
+    const on = tid === id;
+    b.setAttribute('aria-selected', on ? 'true' : 'false');
+    b.tabIndex = on ? 0 : -1;
+    show($(`panel-${tid}`), on);
+  }
+  document.body.dataset.tab = id;
+  if (focus) $(`tab-${id}`).focus();
+  if (id === 'mine') panel.stations.load();
+}
+
 function buildNav(current) {
   const nav = $('nav');
   const items = NAV.map(([id, label, ic]) => el('button', {
@@ -134,7 +178,7 @@ function go(id) {
   }
   document.body.dataset.section = id;
   if (id === 'system') panel.system.load();
-  if (id === 'stations') panel.stations.load();
+  if (id === 'stations') selectTab(panel.tab, false);
 }
 
 function header(status) {
@@ -164,6 +208,7 @@ function onState(store) {
   const s = store.state;
   panel.pilot.update(s);
   panel.stations.update(s);
+  panel.search.update(s);
   panel.settings.update(s);
   panel.hardware.update(s);
   panel.system.update(s);
@@ -182,13 +227,13 @@ function enterPanel(session) {
   rest.setCsrf(session.csrfToken);
   const ctx = { rest, toast };
   const p = {
-    pilot: createPilot(ctx), stations: createStations(ctx), settings: createSettings(ctx),
-    hardware: createHardware(ctx), system: createSystem(ctx), current: 'pilot', seen: false,
+    pilot: createPilot(ctx), stations: createStations(ctx), search: createSearch(ctx), settings: createSettings(ctx),
+    hardware: createHardware(ctx), system: createSystem(ctx), current: 'pilot', seen: false, tab: 'mine',
   };
   panel = p;
   p.pilot.build($('sec-pilot'));
   p.pilot.buildHeader($('hdr-level'));
-  p.stations.build($('sec-stations'));
+  buildStationsSection($('sec-stations'), p);
   p.settings.build($('sec-audio'));
   p.hardware.build($('sec-hardware'));
   p.system.build($('sec-system'));
@@ -222,6 +267,7 @@ async function leave(note, cls) {
   if (p) {
     p.live?.stop();
     p.stations.clear();
+    p.search.clear();
     p.settings.clear();
     for (const [sid] of NAV) $(`sec-${sid}`).replaceChildren();
     $('hdr-level').replaceChildren();

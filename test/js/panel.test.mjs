@@ -2,17 +2,19 @@
 // link (backoff, liveness, session end, offline), forms (settings PATCH, conflicts, station
 // validation, field errors), view models (no optimistic state, LINE), texts and the REST client.
 // Plus a source scan: no markup sinks or eval anywhere in web/.
+// M4d: search field validation, result rows (saved / temporary GRA), result host, search error
+// texts, the temporary station in "now playing" and PLAY after STOP of a result (resumable).
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
 import {
-  displayUrl, readSettingsForm, remoteChanges, settingsConflicts, settingsError, settingsHints, settingsPatch,
-  stationError, validateSettings, validateStation,
+  displayUrl, readSettingsForm, remoteChanges, searchQueryProblem, settingsConflicts, settingsError, settingsHints,
+  settingsPatch, stationError, urlHost, validateSettings, validateStation,
 } from '../../web/forms.mjs';
 import { backoffMs, createLive } from '../../web/live.mjs';
-import { isPending, levelView, nowPlaying, selectionView, stationRows, vuView } from '../../web/model.mjs';
+import { isPending, levelView, nowPlaying, searchRows, selectionView, stationRows, vuView } from '../../web/model.mjs';
 import { createRest } from '../../web/rest.mjs';
 import { apply, emptyStore, SECTIONS } from '../../web/store.mjs';
 import {
@@ -328,6 +330,50 @@ test('texts: every M4a/M4c error code the panel can meet has Polish text', () =>
   assert.equal(errorText(0, null), NETWORK_ERROR);
   assert.equal(bitrateText(0), '');
   assert.equal(uptimeText(3725), '1 h 2 min');
+});
+
+test('search: query check mirrors the device; result rows; host only; error texts', () => {
+  assert.equal(searchQueryProblem('  '), 'Wpisz nazwę stacji.');
+  assert.equal(searchQueryProblem('a\u0001'), 'Bez znaków sterujących.');
+  assert.equal(searchQueryProblem('ż'.repeat(40)), null);   // 80 bytes
+  assert.match(searchQueryProblem('ż'.repeat(41)), /80 bajtów/);
+  assert.equal(searchQueryProblem('  Radio   Złote  '), null);
+  assert.equal(urlHost('https://Ice.Example:8443/live?token=secret'), 'ice.example:8443');
+  assert.equal(urlHost('javascript:alert(1)'), '');
+  const results = [
+    { index: 0, name: 'A', url: 'http://a.example/', country: 'Poland', codec: 'MP3', bitrate: 128, hls: false, stationId: null },
+    { index: 1, name: 'B', url: 'http://b.example/', country: null, codec: null, bitrate: 0, hls: true, stationId: 7 },
+  ];
+  const temp = { audio: { ...audio, stationId: null, stationName: 'A', temporary: true } };
+  let rows = searchRows(results, temp, 0);
+  assert.equal(rows[0].meta, 'Poland · MP3 · 128 kb/s');
+  assert.equal(rows[1].meta, '');
+  assert.deepEqual(rows.map((r) => [r.playing, r.savedId, r.hls]), [[true, null, false], [false, 7, true]]);
+  rows = searchRows(results, temp, null);  // another page played it: no GRA from a guess
+  assert.equal(rows[0].playing, false);
+  rows = searchRows(results, { audio: { ...audio, stationId: 7, stationName: 'B', temporary: false } }, 0);
+  assert.deepEqual(rows.map((r) => r.playing), [false, true]);
+  rows = searchRows(results, { audio: { ...audio, state: 'connecting', stationId: 7 } }, null);
+  assert.deepEqual(rows.map((r) => [r.playing, r.starting]), [[false, false], [false, true]]);
+  for (const code of ['invalid_query', 'search_busy', 'search_rate_limited', 'search_not_found', 'search_running',
+    'result_not_found', 'upstream_tls', 'time_unavailable', 'insufficient_memory', 'upstream_too_large',
+    'upstream_bad_response', 'upstream_timeout', 'upstream_unavailable']) {
+    assert.doesNotMatch(errorText(502, { error: { code } }), /HTTP/, code);
+  }
+  assert.match(errorText(429, { error: { code: 'search_busy' } }, 2), /2 s/);
+  assert.match(errorText(502, { error: { code: 'upstream_tls' } }), /certyfikat/);
+});
+
+test('now playing: a temporary result and PLAY after its STOP', () => {
+  const np = nowPlaying({ audio: { ...audio, stationId: null, stationName: 'Wynik', temporary: true, lastStationId: null } });
+  assert.equal(np.station, 'Wynik');
+  assert.equal(np.temporary, true);
+  const stopped = nowPlaying({ audio: { ...audio, state: 'idle', stationId: null, stationName: null, temporary: false,
+    lastStationId: null, resumable: true } });
+  assert.equal(stopped.canResume, true);
+  assert.equal(stopped.temporary, false);
+  const cold = nowPlaying({ audio: { ...audio, state: 'idle', stationId: null, lastStationId: null, resumable: false } });
+  assert.equal(cold.canResume, false);
 });
 
 test('rest: CSRF only in memory and only on writes; network failure = status 0; 401 reported', async () => {

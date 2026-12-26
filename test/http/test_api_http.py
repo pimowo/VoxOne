@@ -182,9 +182,9 @@ class ApiHttpTest(unittest.TestCase):
             "api", "state", "error", "cause", "errorClass", "httpStatus", "retries", "maxRetries", "retryInMs",
             "session", "attempts", "recoveries", "netStalls", "volume", "source", "hls", "codec", "bitrate", "sampleRate",
             "channels", "bitsPerSample", "pcmFrames", "libraryReconnects", "vu", "station", "title",
-            "radio", "requests", "activeSource", "lastStationId", "level", "selection"})  # M4a
+            "radio", "requests", "activeSource", "lastStationId", "resumable", "level", "selection"})  # M4a, M4d
         # M3b-2: the saved station (id + name only) and request progress; nothing requested yet.
-        self.assertEqual(audio["radio"], {"stationId": None, "stationName": None})
+        self.assertEqual(audio["radio"], {"stationId": None, "stationName": None, "temporary": False})
         self.assertEqual(audio["requests"], {"accepted": 0, "applied": 0})
         text = body.decode("utf-8").lower()
         for word in ("url", "http:", "https:", "://", "host", "token"):

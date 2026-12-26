@@ -6,6 +6,48 @@ kodu jest w pliku [VERSION](VERSION); każdy wpis ma tag git o tej samej nazwie.
 
 ## [Unreleased]
 
+## [2.0.4] - 2026-12-26
+
+Wersja rozwojowa (VOX-GEN2-16, M4d): wyszukiwarka stacji Radio Browser w ciemnym panelu WWW na
+nowym backendzie GEN2, z weryfikowanym TLS. Nadal etap rozwojowy, nie wydanie Stable; odsłuch
+i ocena wizualna wyszukiwarki przez OWNERA, import/eksport, wyświetlacz, sieć/OTA, biblioteka
+i HA są w [docs/TODO.md](docs/TODO.md) (G2-UX).
+
+### Added
+
+- `GET /api/v2/stations/search?q=…[&country=CC]` / `?id=N` (tylko zalogowany administrator,
+  bez CSRF): jedno wyszukiwanie naraz w osobnym zadaniu, do 20 wyników bez paginacji, wyniki
+  tylko w RAM (10 min, do następnego wyszukiwania albo restartu). Walidacja `q` (1–80 B UTF-8,
+  bez znaków sterujących), `400 invalid_query`, `429 search_busy`/`search_rate_limited`
+  z `Retry-After`, błędy katalogu `502`/`503`/`504` z osobnymi kodami
+  ([docs/GEN2_API.md](docs/GEN2_API.md), „Wyszukiwarka stacji”).
+- Katalog wyłącznie przez HTTPS na stałą listę luster (`de1`, `fi1`, `at1`
+  `.api.radio-browser.info`) z failoverem: kotwice ISRG Root X1/X2 w obrazie, SNI i sprawdzenie
+  nazwy, jawna kontrola łańcucha i dat certyfikatu, czas z SNTP (brak czasu =
+  `503 time_unavailable`, bez połączenia), sprawdzenie sterty przed TLS, limity czasu
+  (4 s połączenie, 6 s próba, 12 s całość) i rozmiaru (64 KiB). Brak `setInsecure`, trybu bez
+  weryfikacji i przejścia na HTTP. Klient nie podaje hosta ani URL.
+- Wyniki mapowane i oczyszczane (nazwa, URL z `url_resolved` przez walidator stacji, kraj,
+  kodek, bitrate, HLS, tagi); pomijane niedziałające, adresy lokalne/prywatne i duplikaty.
+- Odsłuch wyniku bez zapisu: `POST /api/v2/playback` `{"action":"play","searchId","result"}`
+  — stacja tymczasowa tylko w RAM (`radio.temporary`, bez fałszywego `lastStationId`, nic
+  w `stations.bin`/`user.cfg`); wynik już zapisany gra jako ta stacja. „Dodaj”:
+  `POST /api/v2/stations` `{"searchId","result"}` przez zwykły zapis (limit 64, unikalność URL);
+  dodanie odtwarzanego wyniku zamienia stację tymczasową w zapisaną bez restartu strumienia.
+  STOP nie wraca do poprzedniej stacji; PLAY wznawia bieżącą (`resumable`).
+- Panel: sekcja „Stacje” z zakładkami „Moje stacje” i „Wyszukaj” (pole z etykietą, filtr kraju,
+  Enter, anulowanie, osobne komunikaty stanów, „Odtwórz”/„Dodaj”, znacznik „Zapisana”,
+  klawiatura i `aria`, telefon bez poziomego przewijania).
+- Konsola: `SEARCH service=…`, `SEARCH start …`, `SEARCH done …` (lustra, czasy, liczniki,
+  stos, sterta TLS, czasy handshake/weryfikacji; bez zapytania i URL), `TIME …`. Stanowisko:
+  `VXSEARCH1` (status, lustro testowe do testów negatywnych TLS, zegar) — tylko `voxone-bench`.
+
+### Changed
+
+- `GET /api/v2/audio` i sekcja WS `audio`: `radio.temporary` oraz `resumable`; dla stacji
+  tymczasowej `stationId: null` i nazwa wyniku (nigdy URL).
+- Nawigacja panelu: „Stacje” zamiast „Moje stacje”; „Wyszukaj stacje” nie jest już „wkrótce”.
+
 ## [2.0.3] - 2026-12-26
 
 Wersja rozwojowa (VOX-GEN2-15, M4c): pierwszy docelowy, ciemny panel WWW v1 na kanale
@@ -162,7 +204,9 @@ HIL na stanowisku L0; brakujące warstwy (UI Core, wejścia, menu, BT, DLNA, HA)
   stanowiska (adresy MAC, adresy LAN, numery seryjne USB); dokumentacja używa wartości syntetycznych
   (D062, [docs/HISTORY.md](docs/HISTORY.md#rel02-sanitizacja)).
 
-[Unreleased]: https://github.com/pimowo/VoxOne/compare/2.0.2...main
+[Unreleased]: https://github.com/pimowo/VoxOne/compare/2.0.4...main
+[2.0.4]: https://github.com/pimowo/VoxOne/compare/2.0.3...2.0.4
+[2.0.3]: https://github.com/pimowo/VoxOne/compare/2.0.2...2.0.3
 [2.0.2]: https://github.com/pimowo/VoxOne/compare/2.0.1...2.0.2
 [2.0.1]: https://github.com/pimowo/VoxOne/compare/2.0.0...2.0.1
 [2.0.0]: https://github.com/pimowo/VoxOne/releases/tag/2.0.0

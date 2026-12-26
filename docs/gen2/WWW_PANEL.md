@@ -131,7 +131,8 @@ certyfikatu (`setInsecure()`). Przycisk „Dodaj”, bez odsłuchu. Brak dowodu 
   zaufanego CA, bez `setInsecure()` i bez innego wyłączania weryfikacji. Gdy weryfikacja jest
   niemożliwa (np. brak paczki CA albo czasu), funkcja jest zablokowana z jasnym komunikatem;
   nie ma przejścia na połączenie bez weryfikacji. Paczka CA, źródło czasu i zachowanie przy
-  braku zegara: wartości techniczne do ustalenia ([UX_CONTRACT.md](UX_CONTRACT.md) §15.2).
+  braku zegara: ustalone w 2.0.4 — ISRG Root X1/X2, SNTP, brak zegara = blokada
+  ([../GEN2_API.md](../GEN2_API.md), „Wyszukiwarka stacji”).
   *Test:* serwer z certyfikatem spoza zaufanych CA: błąd TLS, brak wyników, brak drugiej
   próby bez weryfikacji.
 - **WWW-106** Zapytanie wykonuje urządzenie (proxy), z przełączaniem luster Radio Browser przy
@@ -173,8 +174,8 @@ certyfikatu (`setInsecure()`). Przycisk „Dodaj”, bez odsłuchu. Brak dowodu 
 
 ## 7. Kwestie otwarte
 
-Brak otwartych kwestii produktowych (stan po VOX-UX-04). Wartości techniczne, w tym
-implementacja TLS wyszukiwarki: [UX_CONTRACT.md](UX_CONTRACT.md) §15.2.
+Brak otwartych kwestii produktowych (stan po VOX-UX-04). Wartości techniczne:
+[UX_CONTRACT.md](UX_CONTRACT.md) §15.2 (TLS wyszukiwarki ustalony w 2.0.4).
 
 Rozstrzygnięte 2026-12-25: W-01 (treść decyzji WWW, UXD-028); W-02 (UXD-051, WWW-081…083);
 W-03 (UXD-053, WWW-102, WWW-106); W-04 (import/eksport opcjonalnie, WWW-032; `ovol`
@@ -183,7 +184,8 @@ WWW-122); W-06 (UXD-055, WWW-006); W-07 (UXD-052, WWW-105).
 
 ## 8. Stan obecny GEN2
 
-Panel WWW v1 (2.0.3, M4c, VOX-GEN2-15): pierwszy docelowy panel, jeszcze nie Stable.
+Panel WWW v1 (2.0.3, M4c, VOX-GEN2-15) z wyszukiwarką stacji (2.0.4, M4d, VOX-GEN2-16):
+pierwszy docelowy panel, jeszcze nie Stable.
 
 - [F] `GET /` serwuje panel: `index.html`, `app.css`, `favicon.svg` i moduły `*.mjs` z `web/`
   (wbudowane w firmware, bez CDN i bibliotek). CSP bez `unsafe-*`; style tylko z pliku i przez
@@ -208,17 +210,28 @@ Panel WWW v1 (2.0.3, M4c, VOX-GEN2-15): pierwszy docelowy panel, jeszcze nie Sta
   MUTE. Polecenie jest „w toku” do potwierdzenia przez urządzenie (`requests.applied`), bez
   stanu optymistycznego (WWW-004). W LINE kontrolki głośności i MUTE są ukryte i pokazany jest
   „LINE — stały poziom”.
+- [F] Sekcja „Stacje” z zakładkami „Moje stacje” i „Wyszukaj” (`role=tablist`, strzałki,
+  Home/End).
 - [F] Moje stacje (WWW-030): lista, odtwórz, dodaj, edytuj, usuń (z `409 station_in_use`),
   kolejność strzałkami (`PATCH position`). URL wyświetlany bez części zapytania. Znacznik GRA
   tylko przy stacji faktycznie odtwarzanej.
+- [F] Wyszukaj (WWW-031, WWW-100…106, 2.0.4): pole „Nazwa stacji” z etykietą, filtr „Wszystkie
+  kraje / Polska”, „Szukaj” i Enter, „Anuluj” (przestaje czekać na wynik; zapytanie w
+  urządzeniu kończy się samo). Stany: wyszukiwanie, brak wyników, błąd sieci, TLS, brak czasu,
+  pamięci, limit rozmiaru, zajęte/za często (z czasem z `Retry-After`), błędna odpowiedź,
+  timeout — każdy z osobnym komunikatem. Wynik: nazwa, kraj, kodek, bitrate, HLS, sam host URL;
+  „Odtwórz” (odsłuch bez zapisu: nagłówek i Teraz gra pokazują „Z wyszukiwania — niezapisana”)
+  i „Dodaj” („Dodawanie…” → „Zapisana”); wynik już zapisany ma znacznik „Zapisana”, odtwarza się
+  jako ta stacja (GRA). Wyniki tylko w pamięci karty, kasowane przy wylogowaniu; ponowne
+  wyszukiwanie po odświeżeniu strony. Dane z katalogu wyłącznie przez `textContent`.
 - [F] Audio (WWW-050): „Maksymalna głośność” / „Poziom LINE”, tryb wyjścia, głośność po
   starcie, tryb enkodera — jednym `PATCH` tylko zmienionych pól, z błędem przy polu i
   ostrzeżeniem, gdy inne okno zmieniło te same ustawienia (bez cichego nadpisania).
 - [F] Sprzęt (WWW-070): katalog z dostępnością i wybór `audio_out` z jawnym `restartRequired`.
 - [F] System (część WWW-080): firmware, build, płyta, adres IP, czas pracy, pamięć, stan sieci.
-- [F] Nieaktywne pozycje „wkrótce” w nawigacji: Wyszukaj stacje, Biblioteka, Wyświetlacz,
-  Sieć, Home Assistant, Aktualizacja — bez kontrolek.
-- Brakuje do Stable: wyszukiwarka stacji (WWW-031, §4), import/eksport i zamiana
+- [F] Nieaktywne pozycje „wkrótce” w nawigacji: Biblioteka, Wyświetlacz, Sieć, Home
+  Assistant, Aktualizacja — bez kontrolek.
+- Brakuje do Stable: import/eksport i zamiana
   „Artysta - Tytuł” (WWW-032, WWW-033), biblioteka SD/DLNA (WWW-040), wyświetlacz (WWW-060),
   Wi-Fi, RTC, OTA i restart z panelu (WWW-080…083), HA (§6), źródła inne niż radio w pilocie,
   odbiór wyglądu i obsługi przez OWNERA. HTTP bez TLS w LAN.

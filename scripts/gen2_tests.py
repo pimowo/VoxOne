@@ -40,7 +40,9 @@ HOST_SOURCES = [
     "firmware/auth/crypto.cpp", "firmware/auth/rate_limit.cpp", "firmware/auth/sessions.cpp",
     "firmware/auth/setup_code.cpp", "firmware/net/http_parser.cpp", "firmware/net/http_server.cpp",
     "firmware/net/ws_frame.cpp", "firmware/net/ws_server.cpp", "firmware/api/ws_feed.cpp",
-    "firmware/board/voxone_bench.cpp", "test/support/host_api_server.cpp",
+    "firmware/board/voxone_bench.cpp", "firmware/search/search_query.cpp", "firmware/search/http_reader.cpp",
+    "firmware/search/results.cpp", "firmware/search/search_client.cpp", "firmware/search/search_service.cpp",
+    "test/support/host_api_server.cpp",
 ]
 ABI_FLAGS = {"native": [], "native-uchar": ["-funsigned-char"]}
 HOST_FLAGS = ["-std=gnu++20", "-Ifirmware", "-Itest", "-Wall", "-Wextra", "-Werror", "-g",

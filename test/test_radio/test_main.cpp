@@ -411,7 +411,7 @@ void test_play_is_accepted_then_confirmed_by_the_audio_state() {
   TEST_ASSERT_EQUAL_STRING(kUrlB, r.a.be.lastUrl.c_str());
   // The public JSON names the station but never its URL.
   const std::string j = api::audioJson(s, "Beta");
-  TEST_ASSERT_TRUE(j.find("\"radio\":{\"stationId\":2,\"stationName\":\"Beta\"}") != std::string::npos);
+  TEST_ASSERT_TRUE(j.find("\"radio\":{\"stationId\":2,\"stationName\":\"Beta\",\"temporary\":false}") != std::string::npos);
   TEST_ASSERT_TRUE(j.find("b.example") == std::string::npos);
 }
 
@@ -847,7 +847,7 @@ void test_api_station_crud_validation_and_privacy() {
   const api::Response pub = r.call("GET", "/api/v2/audio");
   TEST_ASSERT_EQUAL(200, pub.status);
   TEST_ASSERT_TRUE(pub.body.find("\"state\":\"playing\"") != std::string::npos);
-  TEST_ASSERT_TRUE(pub.body.find("\"radio\":{\"stationId\":1,\"stationName\":\"Prywatna\"}") != std::string::npos);
+  TEST_ASSERT_TRUE(pub.body.find("\"radio\":{\"stationId\":1,\"stationName\":\"Prywatna\",\"temporary\":false}") != std::string::npos);
   TEST_ASSERT_TRUE(pub.body.find("\"requests\":{\"accepted\":1,\"applied\":1}") != std::string::npos);
   for (const char* secret : {"radio.example", "token", "s3cr3t", "two.example"}) {
     TEST_ASSERT_TRUE_MESSAGE(pub.body.find(secret) == std::string::npos, secret);

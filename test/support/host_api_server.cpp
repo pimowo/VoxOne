@@ -19,6 +19,13 @@
 //   [--ws-low-water N] [--ws-close-ms N] [--ws-meter-ms N] [--ws-system-ms N] [--ws-static-ms N]
 // The simulated VU follows the PCM frames while "playing" (meter section changes). WS events go
 // to stderr ("WS event=..."), the counters at exit ("WS stats ...").
+// M4d: station search (search/search_service + search_client) in a worker thread, over plain TCP
+// to local test upstreams (support/host_search.h, host only: the device uses verified HTTPS):
+//   [--search-upstream PORT[,PORT[,PORT]]] (mirrors a, b, c on 127.0.0.1; none = a closed port;
+//                                           "tls" = a mirror whose certificate is refused)
+//   [--search-connect-ms N] [--search-attempt-ms N] [--search-total-ms N] [--search-body-max N]
+//   [--search-interval-ms N] [--search-ttl-ms N]
+// "SEARCH ..." lines go to stderr (ids, timings and counters, never the query or URLs).
 #include <chrono>
 #include <csignal>
 #include <cstdio>
@@ -27,8 +34,11 @@
 #include <fstream>
 #include <random>
 #include <atomic>
+#include <condition_variable>
+#include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "api/api_v2.h"
 #include "audio/audio_control.h"
@@ -47,7 +57,9 @@
 #include "net/http_server.h"
 #include "net/ws_server.h"
 #include "support/pbkdf2_ref.h"
+#include "support/host_search.h"
 #include "support/posix_fs.h"
+#include "search/search_service.h"
 
 #ifndef VOXONE_VERSION
 #error "VOXONE_VERSION (from VERSION) is passed by scripts/gen2_tests.py"
@@ -205,6 +217,62 @@ int main(int argc, char** argv) {
   wsLimits.outLowWater = argValue(argc, argv, "--ws-low-water", static_cast<uint32_t>(wsLimits.outLowWater));
   wsLimits.closeMs = argValue(argc, argv, "--ws-close-ms", wsLimits.closeMs);
   voxone::net::WsServer ws(wsLimits, nowMs);
+
+  // Station search: mirrors on 127.0.0.1 (test upstreams), one worker thread.
+  std::vector<std::string> connects;
+  {
+    const std::string ports = argText(argc, argv, "--search-upstream", "1");
+    size_t b = 0;
+    while (b <= ports.size() && connects.size() < 3) {
+      size_t e = ports.find(',', b);
+      if (e == std::string::npos) e = ports.size();
+      connects.push_back("127.0.0.1:" + ports.substr(b, e - b));
+      b = e + 1;
+    }
+  }
+  static const char* const kNames[] = {"mirror-a.test", "mirror-b.test", "mirror-c.test"};
+  static const char* const kLabels[] = {"a", "b", "c"};
+  std::vector<voxone::search::Mirror> mirrors;
+  for (size_t i = 0; i < connects.size(); ++i) mirrors.push_back({kNames[i], 443, kLabels[i], connects[i].c_str()});
+  voxone::search::ClientConfig scfg;
+  scfg.mirrors = mirrors.data();
+  scfg.mirrorCount = mirrors.size();
+  scfg.connectTimeoutMs = argValue(argc, argv, "--search-connect-ms", scfg.connectTimeoutMs);
+  scfg.attemptMs = argValue(argc, argv, "--search-attempt-ms", scfg.attemptMs);
+  scfg.totalMs = argValue(argc, argv, "--search-total-ms", scfg.totalMs);
+  scfg.bodyMax = argValue(argc, argv, "--search-body-max", static_cast<uint32_t>(scfg.bodyMax));
+  scfg.userAgent = std::string("VoxOne/") + VOXONE_VERSION;
+  voxone::search::ServiceConfig svcCfg;
+  svcCfg.minIntervalMs = argValue(argc, argv, "--search-interval-ms", svcCfg.minIntervalMs);
+  svcCfg.resultTtlMs = argValue(argc, argv, "--search-ttl-ms", svcCfg.resultTtlMs);
+  std::mutex wakeLock;
+  std::condition_variable wakeCv;
+  bool wakePending = false;
+  bool workerStop = false;
+  voxone::search::SearchService search(svcCfg, [&] {
+    std::lock_guard<std::mutex> g(wakeLock);
+    wakePending = true;
+    wakeCv.notify_one();
+    return true;
+  });
+  std::thread searchWorker([&] {
+    voxone::test::TcpTransport transport;
+    for (;;) {
+      {
+        std::unique_lock<std::mutex> g(wakeLock);
+        wakeCv.wait(g, [&] { return wakePending || workerStop; });
+        if (workerStop) return;
+        wakePending = false;
+      }
+      uint32_t id = 0;
+      voxone::search::Query q;
+      while (search.takeJob(id, q)) {
+        voxone::search::SearchOutcome o = voxone::search::runSearch(transport, q, scfg, nowMs);
+        std::fprintf(stderr, "%s\n", voxone::search::summaryLine(id, o).c_str());
+        search.finish(id, std::move(o), nowMs());
+      }
+    }
+  });
   const voxone::api::ServiceStates services{"absent", "ready", "absent", "absent"};
   const voxone::api::Sources src{ctx,
                                  settings,
@@ -229,7 +297,8 @@ int main(int argc, char** argv) {
                                  &player,
                                  &levels,
                                  [source] { return source; },
-                                 &ws};
+                                 &ws,
+                                 &search};
   voxone::api::FeedConfig feedCfg;
   feedCfg.meterMs = argValue(argc, argv, "--ws-meter-ms", feedCfg.meterMs);
   feedCfg.systemMs = argValue(argc, argv, "--ws-system-ms", feedCfg.systemMs);
@@ -270,9 +339,16 @@ int main(int argc, char** argv) {
     if (player.tick(source, now, levels.returnTimeoutMs(), &why)) {
       std::fprintf(stderr, "RADIO selection closed reason=%s\n", voxone::core::closeReasonId(why));
     }
+    search.tick(now);
   }
   audioStop = true;
   audioOwner.join();
+  {
+    std::lock_guard<std::mutex> g(wakeLock);
+    workerStop = true;
+    wakeCv.notify_one();
+  }
+  searchWorker.join();
   const voxone::net::ServerStats& st = server.stats();
   std::fprintf(stderr,
                "HTTP stats accepted=%u served=%u rejected=%u timeouts=%u malformed=%u reused=%u queued=%u busy=%u "

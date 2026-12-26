@@ -25,12 +25,28 @@
 //   activeStation the station of the requested/active stream: the pending request until the
 //                 Controller applied it, then the published sourceTag (0 = none or a stream not
 //                 started by the radio, e.g. the bench console).
-// Stations are only played from the validated list: there is no way to play an arbitrary URL.
-// Thread-safe (one mutex); the station list itself is read under the caller's API lock.
+//   playTemporary M4d (VOX-GEN2-16): listen to a station search result without saving it. The
+//                 URL is the server-side copy of a validated result (never a URL from a client)
+//                 and passes checkUrl again. A URL already in the list plays that station (its
+//                 stable id, as play(id)). Otherwise the stream gets the reserved tag
+//                 kTemporaryTag (the list never hands out 0xFFFFFFFF) and the name/URL stay in
+//                 RAM only (never stations.bin or user.cfg). It is the current radio: PLAY after
+//                 STOP resumes it, it is the selection's fallback anchor only as "none" (a
+//                 selection starts at the first saved station). STOP never returns to the
+//                 station played before it. Gone at restart (cold start: nothing to resume).
+//   adopt(id,url) after a station was added: if it has the temporary URL, the temporary entry
+//                 becomes that saved station (activeStation/cursor report the new id; the stream
+//                 is not restarted).
+//   activeStation / cursor report saved ids only (0 for a temporary stream): lastStationId is
+//                 never a fake id. nowPlaying() gives the name for the status (temporary: yes).
+// Stations are only played from the validated list or a validated search result: there is no
+// way to play a URL given by a client. Thread-safe (one mutex); the station list itself is read
+// under the caller's API lock.
 #pragma once
 
 #include <cstdint>
 #include <mutex>
+#include <string>
 
 #include "audio/audio_control.h"
 #include "audio/audio_engine.h"
@@ -117,6 +133,16 @@ struct SelectionView {
   uint32_t lastEventMs = 0;  // last open/move/select (timeout restart); not part of the JSON
 };
 
+// Audio source tag of a temporary (search result) stream; never a saved station id.
+constexpr uint32_t kTemporaryTag = 0xFFFFFFFFu;
+
+// The radio station of a stream as the status shows it (no URL).
+struct NowPlaying {
+  uint32_t stationId = 0;  // saved station (0 = none or temporary)
+  bool temporary = false;  // a search result that is not in the list
+  std::string name;        // saved or result name ("" = unknown)
+};
+
 struct SelectOutcome {
   SelectStatus status = SelectStatus::Unavailable;
   SelectionView selection;
@@ -131,7 +157,13 @@ class RadioPlayer {
   PlayOutcome resume();
   PlayOutcome stop();
   uint32_t activeStation();
-  uint32_t cursor();  // station played last (0 = none since boot)
+  uint32_t cursor();  // saved station played last (0 = none since boot, or the temporary one)
+  // M4d: a search result (name and URL already validated by search/results).
+  PlayOutcome playTemporary(const std::string& name, const std::string& url);
+  bool adopt(uint32_t id, const std::string& url);
+  NowPlaying nowPlaying(const audio::Snapshot& snap, const StationList& list);
+  bool temporaryActive();
+  bool resumable();  // PLAY without a station has a target (saved or temporary)
 
   // Selection: `source` is the active source, timeoutMs the "Czas powrotu" (0 = none).
   SelectOutcome browse(core::Source source, uint32_t nowMs, uint32_t timeoutMs);
@@ -148,6 +180,8 @@ class RadioPlayer {
  private:
   PlayOutcome start(const Station& s);
   uint32_t activeLocked(const audio::Snapshot& snap) const;
+  uint32_t logical(uint32_t tag) const { return tag == kTemporaryTag ? adopted_ : tag; }
+  void dropTemporary();
   bool pending(const audio::Snapshot& snap) const;
   uint32_t anchorLocked();
   SelectionView viewLocked(uint32_t nowMs, uint32_t timeoutMs) const;
@@ -161,6 +195,10 @@ class RadioPlayer {
   uint32_t cursor_ = 0;          // last station the radio played (resume, selection anchor)
   uint32_t pendingStation_ = 0;  // station of the last radio play (0 after a radio stop)
   uint32_t pendingTicket_ = 0;   // ticket of that play/stop (0 = none yet)
+  // M4d: the temporary station (cursor_ / pendingStation_ = kTemporaryTag while it is current).
+  std::string tempName_;
+  std::string tempUrl_;
+  uint32_t adopted_ = 0;  // saved id the temporary stream became (adopt), 0 = none
 };
 
 }  // namespace voxone::radio

@@ -30,7 +30,9 @@ export function nowPlaying(state) {
     errorText: audioErrorText(a) || null,
     live,
     playing: a.state === 'playing',
-    canResume: Number.isInteger(a.lastStationId),
+    canResume: Number.isInteger(a.lastStationId) || a.resumable === true,
+    // M4d: a search result played without saving it (name only, no id).
+    temporary: a.temporary === true && (live || a.state === 'error'),
   };
 }
 
@@ -94,6 +96,31 @@ export function stationRows(list, state) {
       starting: Boolean(current && ['connecting', 'retrying', 'waiting_network'].includes(a.state)),
       failed: Boolean(current && a.state === 'error'),
       selected: sel.open && sel.stationId === s.id,
+    };
+  });
+}
+
+// M4d: rows of the search results + device state. "GRA" only for state=playing of that
+// station: a saved result by its id, the temporary one by the played token and its name.
+export function searchRows(results, state, played) {
+  const a = isObj(state.audio) ? state.audio : null;
+  const list = Array.isArray(results) ? results : [];
+  return list.map((r) => {
+    const saved = Number.isInteger(r.stationId) ? r.stationId : null;
+    const current = Boolean(a && (saved !== null ? a.stationId === saved
+      : a.temporary === true && played === r.index && a.stationName === r.name));
+    const meta = [text(r.country), text(r.codec), Number.isInteger(r.bitrate) && r.bitrate > 0 ? `${r.bitrate} kb/s` : null]
+      .filter(Boolean).join(' · ');
+    return {
+      index: r.index,
+      name: typeof r.name === 'string' ? r.name : '',
+      url: typeof r.url === 'string' ? r.url : '',
+      meta,
+      hls: r.hls === true,
+      savedId: saved,
+      playing: Boolean(current && a.state === 'playing'),
+      starting: Boolean(current && ['connecting', 'retrying', 'waiting_network'].includes(a.state)),
+      failed: Boolean(current && a.state === 'error'),
     };
   });
 }

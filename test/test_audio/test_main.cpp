@@ -1001,7 +1001,7 @@ void test_audio_json_is_read_only_state_without_url() {
       "\"recoveries\":0,\"netStalls\":0,\"volume\":40,\"source\":true,\"hls\":false,\"codec\":\"MP3\",\"bitrate\":128000,"
       "\"sampleRate\":44100,\"channels\":2,\"bitsPerSample\":16,\"pcmFrames\":1152,\"libraryReconnects\":0,"
       "\"vu\":{\"left\":120,\"right\":110},\"station\":null,\"title\":\"T \\\"q\\\"\","
-      "\"radio\":{\"stationId\":null,\"stationName\":null},\"requests\":{\"accepted\":0,\"applied\":0}}",
+      "\"radio\":{\"stationId\":null,\"stationName\":null,\"temporary\":false},\"requests\":{\"accepted\":0,\"applied\":0}}",
       j.c_str());
   assertNoSecrets(j);
   TEST_ASSERT_TRUE(j.find("radio.example") == std::string::npos);

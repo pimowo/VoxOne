@@ -198,8 +198,8 @@ export function createPilot({ rest, toast }) {
     ui.state.classList.toggle('live', Boolean(np.playing));
     setText(ui.error, np.errorText ?? '');
     show(ui.error, Boolean(np.errorText));
-    ui.meta.replaceChildren(...[np.codec, np.bitrate, np.sampleRate, np.hls ? 'HLS' : null]
-      .filter(Boolean).map((t) => el('span', { class: 'tag', text: t })));
+    ui.meta.replaceChildren(...[np.temporary ? 'Z wyszukiwania — niezapisana' : null, np.codec, np.bitrate, np.sampleRate,
+      np.hls ? 'HLS' : null].filter(Boolean).map((t) => el('span', { class: 'tag', text: t })));
     show(ui.meta, ui.meta.childElementCount > 0);
     const vu = vuView(state);
     show(ui.vu, vu !== null);

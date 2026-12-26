@@ -134,6 +134,20 @@ const ERRORS = {
   invalid_action: 'Nieznane polecenie.',
   payload_too_large: 'Za dużo danych w żądaniu.',
   not_found: 'Nie znaleziono.',
+  // M4d: station search (GEN2_API.md "Wyszukiwarka stacji").
+  invalid_query: 'Wpisz nazwę stacji: 1–80 bajtów tekstu, bez znaków sterujących.',
+  search_busy: 'Trwa poprzednie wyszukiwanie — poczekaj na jego wynik.',
+  search_rate_limited: 'Za często — odczekaj chwilę przed kolejnym wyszukiwaniem.',
+  search_not_found: 'Wyniki już wygasły (nowe wyszukiwanie, restart lub upływ czasu). Wyszukaj ponownie.',
+  search_running: 'Wyszukiwanie jeszcze trwa.',
+  result_not_found: 'Tego wyniku już nie ma. Wyszukaj ponownie.',
+  upstream_tls: 'Nie udało się bezpiecznie połączyć z katalogiem stacji: certyfikat TLS nie przeszedł weryfikacji. Połączenie odrzucone.',
+  time_unavailable: 'Urządzenie nie ma jeszcze aktualnego czasu (SNTP), więc nie może sprawdzić certyfikatu. Wyszukiwanie jest zablokowane — spróbuj za chwilę.',
+  insufficient_memory: 'Urządzenie ma teraz za mało pamięci na bezpieczne połączenie. Spróbuj później.',
+  upstream_too_large: 'Odpowiedź katalogu stacji jest za duża. Zawęź wyszukiwanie.',
+  upstream_bad_response: 'Katalog stacji odpowiedział niepoprawnie. Spróbuj ponownie.',
+  upstream_timeout: 'Katalog stacji nie odpowiedział na czas. Spróbuj ponownie.',
+  upstream_unavailable: 'Katalog stacji jest nieosiągalny (sprawdź dostęp urządzenia do internetu).',
 };
 
 export const NETWORK_ERROR = 'Brak połączenia z urządzeniem. Sprawdź sieć i spróbuj ponownie.';
@@ -146,7 +160,8 @@ export function errorText(status, body, retryAfterS = null) {
   if (status === 0) return NETWORK_ERROR;
   const code = errorCode(body);
   let text = (code && ERRORS[code]) || `Błąd urządzenia (HTTP ${status}).`;
-  if ((code === 'rate_limited' || code === 'busy') && isInt(retryAfterS) && retryAfterS > 0) {
+  if (['rate_limited', 'busy', 'search_busy', 'search_rate_limited'].includes(code) && isInt(retryAfterS) &&
+      retryAfterS > 0) {
     text += ` Odczekaj ${retryAfterS} s.`;
   }
   return text;

@@ -151,13 +151,23 @@ void StateFeed::build(Section s, uint32_t now, std::string& key, std::string& da
           .field("streamStation", m.station[0] ? m.station : nullptr)
           .field("title", m.title[0] ? m.title : nullptr);
       w.field("activeSource", core::sourceId(activeSourceOf(src_)));
+      // M4d: a temporary station (search result) has no id; its name only, never a URL.
+      radio::NowPlaying np;
+      if (src_.radio != nullptr && src_.stations != nullptr) {
+        np = src_.radio->nowPlaying(snap, src_.stations->list());
+      } else if (snap.sourceTag != radio::kTemporaryTag) {
+        np.stationId = snap.sourceTag;
+        const char* name = stationNameOf(src_, snap.sourceTag);
+        if (name != nullptr) np.name = name;
+      }
       w.key("stationId");
-      if (snap.sourceTag != 0) {
-        w.value(snap.sourceTag);
+      if (np.stationId != 0) {
+        w.value(np.stationId);
       } else {
         w.null();
       }
-      w.field("stationName", stationNameOf(src_, snap.sourceTag));
+      w.field("stationName", np.name.empty() ? nullptr : np.name.c_str());
+      w.field("temporary", np.temporary);
       const uint32_t last = src_.radio != nullptr ? src_.radio->cursor() : 0;
       w.key("lastStationId");
       if (last != 0) {
@@ -165,6 +175,7 @@ void StateFeed::build(Section s, uint32_t now, std::string& key, std::string& da
       } else {
         w.null();
       }
+      w.field("resumable", src_.radio != nullptr && src_.radio->resumable());
       w.key("requests").beginObject().field("accepted", snap.requestsAccepted).field("applied", snap.requestsApplied);
       w.endObject();
       // Last: excluded from the key (a countdown, valid at the moment of the change).

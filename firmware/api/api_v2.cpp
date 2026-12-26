@@ -275,13 +275,17 @@ std::string audioJson(const audio::Snapshot& s, const char* stationName, const A
   w.field("right", static_cast<uint32_t>(m.vuRight)).endObject();
   w.field("station", m.station[0] ? m.station : nullptr).field("title", m.title[0] ? m.title : nullptr);
   // M3b-2: the saved station of the stream (id + name only, never its URL) and request progress.
+  // M4d: a temporary station (search result) has no id; its name is shown, never its URL.
+  const radio::NowPlaying* np = extra != nullptr ? extra->now : nullptr;
+  const uint32_t sid = np != nullptr ? np->stationId : s.sourceTag != radio::kTemporaryTag ? s.sourceTag : 0;
+  const char* sname = np != nullptr ? (np->name.empty() ? nullptr : np->name.c_str()) : sid != 0 ? stationName : nullptr;
   w.key("radio").beginObject().key("stationId");
-  if (s.sourceTag != 0) {
-    w.value(s.sourceTag);
+  if (sid != 0) {
+    w.value(sid);
   } else {
     w.null();
   }
-  w.field("stationName", s.sourceTag != 0 ? stationName : nullptr).endObject();
+  w.field("stationName", sname).field("temporary", np != nullptr && np->temporary).endObject();
   w.key("requests").beginObject().field("accepted", s.requestsAccepted).field("applied", s.requestsApplied);
   w.endObject();
   if (extra != nullptr) {
@@ -292,6 +296,7 @@ std::string audioJson(const audio::Snapshot& s, const char* stationName, const A
     } else {
       w.null();
     }
+    w.field("resumable", extra->resumable);
     if (extra->level != nullptr) levelObject(w, *extra->level, s.levelTransition);
     if (extra->selection != nullptr) selectionObject(w, *extra->selection, extra->selectionName);
   }
@@ -394,6 +399,62 @@ std::string stationsJson(const Sources& src) {
   return w.str();
 }
 
+// M4d: one search. Results carry their URL (administrator only) and the id of the saved station
+// with the same URL (null = not saved), looked up now: an add shows up in the next poll.
+std::string searchJson(const Sources& src, const search::SearchSnapshot& s) {
+  JsonWriter w;
+  w.beginObject().field("api", kApi);
+  w.key("search").beginObject().field("id", s.id).field("state", search::searchStateId(s.state));
+  w.field("query", s.query.text);
+  w.key("country");
+  if (s.query.country.empty()) {
+    w.null();
+  } else {
+    w.value(s.query.country);
+  }
+  w.field("elapsedMs", s.elapsedMs).field("mirror", s.mirror).field("attempts", s.attempts);
+  w.key("error");
+  if (s.state == search::SearchState::Failed) {
+    w.value(search::failureId(s.failure));
+  } else {
+    w.null();
+  }
+  w.field("count", static_cast<uint32_t>(s.results.size()));
+  w.endObject();
+  w.key("limits").beginObject().field("maxResults", search::kMaxResults);
+  w.field("queryMaxBytes", static_cast<uint32_t>(search::kQueryMaxBytes)).endObject();
+  if (s.state == search::SearchState::Running) w.field("pollMs", static_cast<uint32_t>(400));
+  w.key("results").beginArray();
+  uint32_t index = 0;
+  for (const search::Result& r : s.results) {
+    uint32_t saved = 0;
+    if (src.stations != nullptr) {
+      for (const radio::Station& st : src.stations->list().items()) {
+        if (st.url == r.url) {
+          saved = st.id;
+          break;
+        }
+      }
+    }
+    w.beginObject().field("index", index++).field("name", r.name).field("url", r.url);
+    w.field("uuid", r.uuid.empty() ? nullptr : r.uuid.c_str());
+    w.field("country", r.country.empty() ? nullptr : r.country.c_str());
+    w.field("countryCode", r.countryCode.empty() ? nullptr : r.countryCode.c_str());
+    w.field("codec", r.codec.empty() ? nullptr : r.codec.c_str());
+    w.field("bitrate", r.bitrate).field("hls", r.hls);
+    w.field("tags", r.tags.empty() ? nullptr : r.tags.c_str());
+    w.key("stationId");
+    if (saved != 0) {
+      w.value(saved);
+    } else {
+      w.null();
+    }
+    w.endObject();
+  }
+  w.endArray().endObject();
+  return w.str();
+}
+
 std::string sessionJson(const Sources& src, const auth::SessionView& v) {
   JsonWriter w;
   w.beginObject().field("api", kApi).field("account", auth::accountStateId(v.account));
@@ -446,6 +507,7 @@ constexpr Route kRoutes[] = {
     {"/api/v2/auth/password", "POST", Access::Admin, Body::Json, kAuthBodyMax},
     {"/api/v2/config/hardware", "PUT, PATCH", Access::Admin, Body::Json, kConfigBodyMax},
     {"/api/v2/stations", "GET, POST", Access::Admin, Body::Json, kStationBodyMax},
+    {"/api/v2/stations/search", "GET", Access::Admin, Body::None, 0},  // M4d
     {"/api/v2/stations/", "PATCH, DELETE", Access::Admin, Body::Json, kStationBodyMax, true},
     {"/api/v2/playback", "POST", Access::Admin, Body::Json, kPlaybackBodyMax},
     {"/api/v2/settings", "GET, PATCH", Access::Admin, Body::Json, kSettingsBodyMax, false, true},
@@ -478,6 +540,7 @@ uint32_t parseStationId(const std::string& s) {
 
 constexpr const char* kStationPrefix = "/api/v2/stations/";
 constexpr const char* kWsRoute = "/api/v2/ws";
+constexpr const char* kSearchRoute = "/api/v2/stations/search";
 
 bool radioRoute(const std::string& path) {
   return path == "/api/v2/stations" || path == "/api/v2/playback" || path.rfind(kStationPrefix, 0) == 0;
@@ -492,6 +555,7 @@ const Route* findRoute(const Sources& src, const std::string& path) {
       if (radioRoute(path) && src.stations == nullptr) return nullptr;
       if (path == "/api/v2/settings" && src.levels == nullptr) return nullptr;
       if (path == kWsRoute && src.ws == nullptr) return nullptr;
+      if (path == kSearchRoute && src.search == nullptr) return nullptr;
       return &r;
     }
   }
@@ -708,11 +772,46 @@ void radioEvent(const Sources& src, const std::string& line) {
 }
 
 // Body: stations JSON plus the result of this change.
-Response stationResult(const Sources& src, int status, const char* result, uint32_t id, bool appliesOnNextPlay) {
+Response stationResult(const Sources& src, int status, const char* result, uint32_t id, bool appliesOnNextPlay,
+                       bool adopted = false) {
   std::string body = std::string("{\"api\":\"") + kApi + "\",\"result\":\"" + result + "\",\"id\":" +
                      std::to_string(id) + ",\"appliesOnNextPlay\":" + (appliesOnNextPlay ? "true" : "false") +
-                     ",\"list\":" + stationsJson(src) + "}";
+                     ",\"temporaryAdopted\":" + (adopted ? "true" : "false") + ",\"list\":" + stationsJson(src) + "}";
   return json(status, std::move(body));
+}
+
+// M4d: a search result picked by its token (search id + index); the copy is the validated one.
+Response pickFailure(search::Pick p) {
+  switch (p) {
+    case search::Pick::NotReady:
+      return fail(409, "search_running", "Wyszukiwanie jeszcze trwa");
+    case search::Pick::NoResult:
+      return fail(404, "result_not_found", "Nie ma takiego wyniku w tym wyszukiwaniu");
+    default:
+      break;
+  }
+  return fail(404, "search_not_found",
+              "Wyniki tego wyszukiwania już nie istnieją (nowe wyszukiwanie, restart lub upływ czasu): wyszukaj ponownie");
+}
+
+// {"searchId": n, "result": i} -> the result, or the error answer.
+bool pickResult(const Sources& src, const JsonField* sid, const JsonField* idx, search::Result& out, Response& err) {
+  if (src.search == nullptr) {
+    err = pickFailure(search::Pick::NotFound);
+    return false;
+  }
+  const int64_t id = sid->integer;
+  const int64_t i = idx->integer;
+  if (id < 1 || id > 0xFFFFFFFFll || i < 0 || i >= static_cast<int64_t>(search::kMaxResults)) {
+    err = pickFailure(id < 1 || id > 0xFFFFFFFFll ? search::Pick::NotFound : search::Pick::NoResult);
+    return false;
+  }
+  const search::Pick p = src.search->result(static_cast<uint32_t>(id), static_cast<uint32_t>(i), now(src), out);
+  if (p != search::Pick::Ok) {
+    err = pickFailure(p);
+    return false;
+  }
+  return true;
 }
 
 // POST /api/v2/stations {"name","url"}; PATCH /api/v2/stations/<id> {"name"?,"url"?,"position"?};
@@ -722,15 +821,38 @@ Response stationWrite(const Sources& src, const std::string& method, const std::
   radio::StationStore& st = *src.stations;
   if (method == "POST") {
     static const char* const kKeys[] = {"name", "url", nullptr};
-    const JsonField* f[2] = {nullptr, nullptr};
-    if (!stringFields(o, kKeys, f)) return fail(400, "invalid_request", "Wymagane pola tekstowe: name, url");
-    const radio::StoreOutcome r = st.add(f[0]->str, f[1]->str);
-    radioEvent(src, "station action=add id=" + std::to_string(r.id) + " result=" +
+    static const char* const kResultKeys[] = {"searchId", "result", nullptr};
+    const JsonField* sid = o.find("searchId");
+    const JsonField* idx = o.find("result");
+    std::string name;
+    std::string url;
+    const bool byResult = sid != nullptr || idx != nullptr;
+    if (byResult) {  // M4d: "Dodaj" on a search result, through the same validation and store
+      if (!o.onlyKeys(kResultKeys) || sid == nullptr || idx == nullptr || sid->type != JsonField::Type::Integer ||
+          idx->type != JsonField::Type::Integer) {
+        return fail(400, "invalid_request", "Wymagane pola: name i url (tekst) albo searchId i result (liczby całkowite)");
+      }
+      search::Result res;
+      Response err;
+      if (!pickResult(src, sid, idx, res, err)) return err;
+      name = std::move(res.name);
+      url = std::move(res.url);
+    } else {
+      const JsonField* f[2] = {nullptr, nullptr};
+      if (!stringFields(o, kKeys, f)) return fail(400, "invalid_request", "Wymagane pola tekstowe: name, url");
+      name = f[0]->str;
+      url = f[1]->str;
+    }
+    const radio::StoreOutcome r = st.add(name, url);
+    // The temporary station with this URL (a result being listened to) becomes the saved one.
+    const bool adopted = r.result == radio::StoreResult::Changed && src.radio != nullptr && src.radio->adopt(r.id, url);
+    radioEvent(src, "station action=add" + std::string(byResult ? "_result" : "") + " id=" + std::to_string(r.id) +
+                        " result=" +
                         (r.result == radio::StoreResult::Invalid ? radio::stationErrorId(r.error)
                                                                  : radio::storeResultId(r.result)) +
-                        " count=" + std::to_string(st.list().size()));
+                        " count=" + std::to_string(st.list().size()) + (adopted ? " adopted=1" : ""));
     if (r.result != radio::StoreResult::Changed) return stationFailure(r);
-    return stationResult(src, 201, "created", r.id, false);
+    return stationResult(src, 201, "created", r.id, false, adopted);
   }
   const uint32_t id = parseStationId(path.substr(std::strlen(kStationPrefix)));
   if (method == "DELETE") {
@@ -829,7 +951,8 @@ Response playFailure(radio::PlayStatus st) {
 }
 
 // Accepted (202 + ticket) or unchanged (200) answer of play/stop/confirm.
-Response playResult(const Sources& src, const std::string& action, const radio::PlayOutcome& r) {
+Response playResult(const Sources& src, const std::string& action, const radio::PlayOutcome& r,
+                    const std::string* temporaryName = nullptr) {
   const bool accepted = r.status == radio::PlayStatus::Accepted;
   const uint32_t now = src.nowMs ? src.nowMs() : 0;
   const radio::SelectionView sel = src.radio->selection(activeSource(src), now, returnTimeoutMs(src));
@@ -842,6 +965,13 @@ Response playResult(const Sources& src, const std::string& action, const radio::
     w.null();
   }
   stationObject(w, src, r.stationId);
+  // M4d: a search result that is not saved plays as a temporary station (name only, no id).
+  w.key("temporary");
+  if (temporaryName != nullptr && r.stationId == 0) {
+    w.beginObject().field("name", *temporaryName).endObject();
+  } else {
+    w.null();
+  }
   selectionObject(w, sel, stationName(src, sel.stationId));
   // Accepted means queued: the outcome is the audio state (GET /api/v2/audio, requests.applied).
   w.field("status", "/api/v2/audio").endObject();
@@ -915,15 +1045,22 @@ Response playback(const Sources& src, const JsonObject& o) {
   }
   const std::string& a = action->str;
   static const char* const kStationKeys[] = {"action", "stationId", nullptr};
+  static const char* const kResultKeys[] = {"action", "searchId", "result", nullptr};
   static const char* const kVolumeKeys[] = {"action", "volume", nullptr};
   static const char* const kMuteKeys[] = {"action", "muted", nullptr};
   static const char* const kBareKeys[] = {"action", nullptr};
   const JsonField* station = o.find("stationId");
   const JsonField* volume = o.find("volume");
   const JsonField* muted = o.find("muted");
+  const JsonField* searchId = o.find("searchId");
+  const JsonField* result = o.find("result");
+  const bool byResult = a == "play" && (searchId != nullptr || result != nullptr);
   const bool list = a == "next" || a == "previous" || a == "browse" || a == "select" || a == "confirm" || a == "cancel";
   bool ok;
-  if (a == "play") {
+  if (byResult) {
+    ok = o.onlyKeys(kResultKeys) && searchId != nullptr && result != nullptr &&
+         searchId->type == JsonField::Type::Integer && result->type == JsonField::Type::Integer;
+  } else if (a == "play") {
     ok = o.onlyKeys(kStationKeys) && (station == nullptr || station->type == JsonField::Type::Integer);
   } else if (a == "select") {
     ok = o.onlyKeys(kStationKeys) && station != nullptr && station->type == JsonField::Type::Integer;
@@ -939,7 +1076,8 @@ Response playback(const Sources& src, const JsonObject& o) {
   }
   if (!ok) {
     return fail(400, "invalid_request",
-                "play: opcjonalnie stationId (liczba całkowita); select: stationId; volume: volume (0-100); "
+                "play: opcjonalnie stationId (liczba całkowita) albo searchId i result (wynik wyszukiwania); "
+                "select: stationId; volume: volume (0-100); "
                 "mute: muted (true/false); inne akcje bez dodatkowych pól");
   }
   if (src.radio == nullptr || !src.radio->available() ||
@@ -977,6 +1115,24 @@ Response playback(const Sources& src, const JsonObject& o) {
     radioEvent(src, "playback action=" + a + " result=" + radio::selectStatusId(r.status) +
                         " selection=" + (r.selection.open ? std::to_string(r.selection.stationId) : std::string("closed")));
     return selectResult(src, a, r);
+  }
+  if (byResult) {  // M4d: listen to a search result without saving it
+    search::Result res;
+    Response err;
+    if (!pickResult(src, searchId, result, res, err)) {
+      radioEvent(src, "playback action=play_result result=" + std::string(err.status == 409 ? "search_running" : "not_found"));
+      return err;
+    }
+    const radio::PlayOutcome r = src.radio->playTemporary(res.name, res.url);
+    radioEvent(src, "playback action=play_result search=" + std::to_string(searchId->integer) + " index=" +
+                        std::to_string(result->integer) + " station=" +
+                        (r.stationId != 0 ? std::to_string(r.stationId) : std::string("temporary")) +
+                        " result=" + radio::playStatusId(r.status) + " ticket=" + std::to_string(r.ticket));
+    if (r.status == radio::PlayStatus::Accepted || r.status == radio::PlayStatus::Unchanged) {
+      return playResult(src, a, r, &res.name);
+    }
+    if (r.status == radio::PlayStatus::NotFound) return pickFailure(search::Pick::NoResult);
+    return playFailure(r.status);
   }
   radio::PlayOutcome r;
   if (a == "play" && station != nullptr) {
@@ -1064,6 +1220,72 @@ Response settingsWrite(const Sources& src, const JsonObject& o) {
       break;
   }
   return fail(500, "internal", "Błąd wewnętrzny");
+}
+
+// M4d: GET /api/v2/stations/search?q=<text>[&country=CC] starts a search (202), ?id=<n> polls it.
+Response searchFailure(search::Failure f) {
+  switch (f) {
+    case search::Failure::Tls:
+      return fail(502, "upstream_tls",
+                  "Katalog stacji nie przeszedł weryfikacji TLS (certyfikat, nazwa lub data): połączenie odrzucone",
+                  search::failureId(f));
+    case search::Failure::TimeUnavailable:
+      return fail(503, "time_unavailable",
+                  "Brak aktualnego czasu (SNTP): certyfikatów nie da się sprawdzić, wyszukiwanie jest zablokowane",
+                  search::failureId(f));
+    case search::Failure::NoMemory:
+      return fail(503, "insufficient_memory", "Za mało pamięci na bezpieczne połączenie: spróbuj później",
+                  search::failureId(f));
+    case search::Failure::TooLarge:
+      return fail(502, "upstream_too_large", "Odpowiedź katalogu stacji przekracza limit rozmiaru", search::failureId(f));
+    case search::Failure::HttpStatus:
+    case search::Failure::BadResponse:
+      return fail(502, "upstream_bad_response", "Katalog stacji odpowiedział niepoprawnie", search::failureId(f));
+    case search::Failure::Timeout:
+      return fail(504, "upstream_timeout", "Katalog stacji nie odpowiedział w wyznaczonym czasie", search::failureId(f));
+    default:
+      break;
+  }
+  return fail(503, "upstream_unavailable", "Katalog stacji jest nieosiągalny (żadne z luster nie odpowiada)",
+              search::failureId(f));
+}
+
+Response searchGet(const Sources& src, const net::HttpRequest& q) {
+  search::SearchRequest req;
+  const search::QueryError qe = search::parseSearchRequest(q.query, req);
+  if (qe != search::QueryError::None) {
+    return fail(400, "invalid_query",
+                "Zapytanie: q = 1-80 bajtów tekstu UTF-8 bez znaków sterujących; country = dwuliterowy kod kraju "
+                "(opcjonalnie); id = numer wyszukiwania",
+                search::queryErrorId(qe));
+  }
+  const uint32_t t = now(src);
+  uint32_t id = req.id;
+  if (!req.poll) {
+    const search::StartOutcome so = src.search->start(req.query, t);
+    if (so.status == search::StartStatus::Busy || so.status == search::StartStatus::TooSoon) {
+      if (src.event) src.event(std::string("SEARCH start result=") + (so.status == search::StartStatus::Busy ? "busy" : "too_soon"));
+      Response e = so.status == search::StartStatus::Busy
+                       ? fail(429, "search_busy", "Trwa inne wyszukiwanie: poczekaj na jego wynik")
+                       : fail(429, "search_rate_limited", "Za często: odczekaj chwilę przed kolejnym wyszukiwaniem");
+      e.headers.emplace_back("Retry-After", std::to_string((so.retryAfterMs + 999) / 1000));
+      return e;
+    }
+    id = so.id;
+    if (src.event && so.status == search::StartStatus::Started) {
+      // Never the query text: its length and the country filter only.
+      src.event("SEARCH start id=" + std::to_string(id) + " q_bytes=" + std::to_string(req.query.text.size()) +
+                " country=" + (req.query.country.empty() ? std::string("ALL") : req.query.country));
+    }
+  }
+  search::SearchSnapshot snap;
+  if (!src.search->snapshot(id, t, snap)) return pickFailure(search::Pick::NotFound);
+  if (snap.state == search::SearchState::Failed) {
+    Response e = searchFailure(snap.failure);
+    e.headers.emplace_back("X-Search-Id", std::to_string(snap.id));
+    return e;
+  }
+  return json(snap.state == search::SearchState::Running ? 202 : 200, searchJson(src, snap));
 }
 
 }  // namespace
@@ -1159,11 +1381,15 @@ Response Router::handle(net::HttpRequest& q) {
       extra.level = &level;
     }
     radio::SelectionView sel;
+    radio::NowPlaying np;
     if (src_.radio != nullptr && src_.stations != nullptr) {
       sel = src_.radio->selection(extra.source, now(src_), returnTimeoutMs(src_));
       extra.selection = &sel;
       extra.selectionName = stationName(src_, sel.stationId);
       extra.lastStationId = src_.radio->cursor();
+      np = src_.radio->nowPlaying(snap, src_.stations->list());
+      extra.now = &np;
+      extra.resumable = src_.radio->resumable();
     }
     return json(200, audioJson(snap, st != nullptr ? st->name.c_str() : nullptr, &extra));
   }
@@ -1187,6 +1413,7 @@ Response Router::handle(net::HttpRequest& q) {
     return r;
   }
   if (path == "/api/v2/stations" && q.method == "GET") return json(200, stationsJson(src_));
+  if (path == kSearchRoute) return searchGet(src_, q);
   if (path == "/api/v2/auth/session") {
     auth::SessionView v;
     if (src_.auth != nullptr) {

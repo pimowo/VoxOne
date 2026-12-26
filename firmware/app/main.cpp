@@ -16,6 +16,10 @@
 // M4b (VOX-GEN2-14): read-only WebSocket state channel GET /api/v2/ws on the HTTP port, in the
 // http task (net/ws_server + api/ws_feed); own table of kWsMaxClients, never an HTTP slot.
 //
+// M4d (VOX-GEN2-16): station search over CA-verified HTTPS to the Radio Browser mirrors in a
+// worker task created on demand (search/search_esp), SNTP for the certificate dates (started when
+// the network is up), playing a result as a temporary station (radio/radio_player).
+//
 // PIO_UNIT_TESTING: on-target test images (test/device/*) provide their own setup()/loop().
 #ifndef PIO_UNIT_TESTING
 
@@ -57,6 +61,8 @@
 #include "radio/radio_player.h"
 #include "radio/station_store.h"
 #include "net/net_diag.h"
+#include "search/search_esp.h"
+#include "search/search_service.h"
 #include "storage/data_partition.h"
 #include "storage/littlefs_file_system.h"
 
@@ -102,6 +108,8 @@ voxone::radio::StationStore* gStations = nullptr;
 voxone::config::UserSettingsStore* gUserSettings = nullptr;
 voxone::audio::LevelControl* gLevels = nullptr;
 voxone::radio::RadioPlayer* gPlayer = nullptr;
+voxone::search::SearchService* gSearch = nullptr;
+bool gClockReported = false;
 uint32_t gNextHousekeepingMs = 0;
 voxone::api::ServiceStates gServices{"absent", "absent", "absent", "absent"};
 voxone::api::Sources* gApi = nullptr;
@@ -516,6 +524,7 @@ bool benchHttpStatCommand(const char* line, size_t len) {
 bool benchOtherCommand(const char* line, size_t len) {
   if (factoryResetCommand(line, len)) return true;
   if (benchHttpStatCommand(line, len)) return true;
+  if (voxone::search::esp::benchCommand(line, len)) return true;
   if (benchFaultCommand(line, len)) return true;
 #if VOXONE_BENCH_AUDIO_CONTROL
   if (benchAudioCommand(line, len)) return true;
@@ -694,6 +703,15 @@ void setup() {
                 static_cast<unsigned>(voxone::radio::kMaxStations), audioUp ? "ready" : "off");
   static voxone::net::WsServer ws(wsLimits(), [] { return static_cast<uint32_t>(millis()); });
   gWs = &ws;
+  // Station search (M4d): results in RAM only, one search at a time in its own task.
+  static voxone::search::SearchService search(voxone::search::ServiceConfig{}, voxone::search::esp::wakeWorker);
+  gSearch = &search;
+  voxone::search::esp::begin(search, std::string("VoxOne/") + voxone::kFirmwareVersion, printLine);
+  Serial.printf("SEARCH service=ready mirrors=%u roots=isrg_x1,isrg_x2 stack=%lu clock_wait_ms=%lu tls_heap_min=%lu\n",
+                static_cast<unsigned>(voxone::search::kMirrorCount),
+                static_cast<unsigned long>(voxone::search::esp::kStackBytes),
+                static_cast<unsigned long>(voxone::search::esp::kClockWaitMs),
+                static_cast<unsigned long>(voxone::search::esp::kTlsHeapMin));
   static voxone::api::Sources api{gCtx,
                                   settings,
                                   gBoard.name,
@@ -709,7 +727,8 @@ void setup() {
                                   &player,
                                   &levels,
                                   [] { return voxone::core::Source::Radio; },
-                                  gAuth != nullptr ? &ws : nullptr};  // the stream needs a session
+                                  gAuth != nullptr ? &ws : nullptr,  // the stream needs a session
+                                  &search};
   gApi = &api;
 #if VOXONE_BENCH_PROVISIONING
   Serial.println("NET wifi=off reason=awaiting-console-provisioning");
@@ -738,6 +757,7 @@ void housekeeping(uint32_t now) {
   ApiLock lock(pdMS_TO_TICKS(20));
   if (!lock.held()) return;
   gLevels->tick(now);
+  if (gSearch != nullptr) gSearch->tick(now);  // drops expired results
   voxone::core::CloseReason why = voxone::core::CloseReason::None;
   if (gPlayer != nullptr && gPlayer->tick(voxone::core::Source::Radio, now, gLevels->returnTimeoutMs(), &why)) {
     char line[64];
@@ -764,6 +784,11 @@ void loop() {
   if (wifi != lastWifi) {  // transitions with a time stamp (reconnect timing in HIL logs)
     Serial.printf("NET wifi=%s uptime_ms=%lu\n", voxone::net::wifiStateId(wifi), static_cast<unsigned long>(now));
     lastWifi = wifi;
+  }
+  if (wifi == voxone::net::WifiState::Connected) voxone::search::esp::startClock();  // once
+  if (!gClockReported && voxone::search::esp::clockValid()) {
+    gClockReported = true;
+    Serial.printf("TIME synced=1 uptime_ms=%lu\n", static_cast<unsigned long>(now));
   }
   if (!gHttpUp && wifi == voxone::net::WifiState::Connected) {
     issueSetupCode(now);  // RF is up: esp_fill_random is backed by true entropy now

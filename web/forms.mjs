@@ -132,6 +132,24 @@ export function stationError(status, body, retryAfterS) {
 
 // A URL shown to the administrator: scheme, host and path; the query (it may carry a token) is
 // replaced by "?…". The full address is only in the edit form.
+// M4d: the search field, checked like the device does (search/search_query.h).
+export const SEARCH_QUERY_MAX_BYTES = 80;
+export function searchQueryProblem(q) {
+  const t = typeof q === 'string' ? q.replace(/\s+/g, ' ').trim() : '';
+  if (!t) return 'Wpisz nazwę stacji.';
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u0008\u000a-\u001f\u007f-\u009f]/.test(q)) return 'Bez znaków sterujących.';
+  if (new TextEncoder().encode(t).length > SEARCH_QUERY_MAX_BYTES) return 'Najwyżej 80 bajtów (krótsza nazwa).';
+  return null;
+}
+
+// Host (and port) of a result URL for display only - never a link.
+export function urlHost(url) {
+  if (typeof url !== 'string') return '';
+  const m = /^https?:\/\/([^/?#]+)/i.exec(url);
+  return m ? m[1].toLowerCase() : '';
+}
+
 export function displayUrl(url) {
   if (typeof url !== 'string') return '';
   const q = url.search(/[?#]/);

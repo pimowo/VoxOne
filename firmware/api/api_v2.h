@@ -9,7 +9,10 @@
 // (GET /api/v2/settings public, PATCH with session + CSRF), playback volume/MUTE through
 // audio/level_control (limit, LINE: unsupported_in_output_mode), the station selection
 // (browse/next/previous/select/confirm/cancel: only confirm plays) and PLAY without a station
-// (no_media). See docs/GEN2_API.md.
+// (no_media). VOX-GEN2-16 (M4d): station search GET /api/v2/stations/search (administrator,
+// search/search_service: one search at a time in a worker, results in RAM), playing a result
+// without saving it (playback "play" with searchId + result: a temporary station, radio_player)
+// and adding a result (POST /api/v2/stations with searchId + result). See docs/GEN2_API.md.
 #pragma once
 
 #include <cstddef>
@@ -29,6 +32,7 @@
 #include "net/http_server.h"
 #include "radio/radio_player.h"
 #include "radio/station_store.h"
+#include "search/search_service.h"
 
 namespace voxone::api {
 
@@ -86,6 +90,9 @@ struct Sources {
   // M4b: WebSocket table of the HTTP server (nullptr = no /api/v2/ws). The router checks its
   // limit before answering 101; the state itself comes from api/ws_feed (StateFeed).
   net::WsServer* ws = nullptr;
+  // M4d: station search (nullptr = no /api/v2/stations/search; playback / add by result answer
+  // 404 search_not_found).
+  search::SearchService* search = nullptr;
 };
 
 using Response = net::HttpResponse;
@@ -123,6 +130,10 @@ struct AudioExtras {
   const char* selectionName = nullptr;  // saved name of selection->stationId
   core::Source source = core::Source::Radio;
   uint32_t lastStationId = 0;  // station played last (resume target), 0 = none
+  // M4d: the station of the stream (saved id + name, or a temporary search result's name);
+  // nullptr = derived from s.sourceTag and stationName.
+  const radio::NowPlaying* now = nullptr;
+  bool resumable = false;  // PLAY without a station has a target (also a temporary one)
 };
 // Never contains the source URL; stationName = saved name of s.sourceTag (nullptr = unknown).
 std::string audioJson(const audio::Snapshot& s, const char* stationName = nullptr, const AudioExtras* extra = nullptr);
@@ -134,5 +145,7 @@ void writeLevel(JsonWriter& w, const audio::LevelView& l, bool transition, const
 void writeSelection(JsonWriter& w, const radio::SelectionView& v, const char* name);
 // Administrator only (contains the URLs).
 std::string stationsJson(const Sources& src);
+// M4d: a search as the poll answers it (administrator only: result URLs).
+std::string searchJson(const Sources& src, const search::SearchSnapshot& s);
 
 }  // namespace voxone::api

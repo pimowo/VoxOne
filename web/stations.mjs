@@ -1,4 +1,4 @@
-// "Moje stacje" (M4c): the saved list from GET /api/v2/stations (administrator only: URLs),
+// "Moje stacje" (M4c; M4d: a tab of the "Stacje" section): the saved list from GET /api/v2/stations (administrator only: URLs),
 // add / edit / delete / move up-down (PATCH position) / play. Marks come from device state
 // (GRA only for state=playing, WYBÓR = the device's pending selection). Nothing disappears
 // before the device confirms (409 station_in_use keeps the row).
@@ -160,7 +160,7 @@ export function createStations({ rest, toast }) {
     ui.empty = el('p', { class: 'muted', id: 'stations-empty', text: 'Lista jest pusta. Dodaj pierwszą stację przyciskiem „Dodaj stację”.' });
     ui.msg = el('p', { class: 'form-msg error-text', role: 'alert' });
     section.replaceChildren(
-      el('div', { class: 'section-head' }, el('h2', { id: 'h-stations', text: 'Moje stacje' }), ui.count, ui.add),
+      el('div', { class: 'section-head' }, el('h3', { id: 'h-mine', text: 'Moje stacje' }), ui.count, ui.add),
       ui.form,
       el('div', { class: 'card' }, ui.list, ui.empty, ui.msg,
         el('p', { class: 'hint', text: '„Odtwórz” to jawny wybór stacji: przełącza od razu. Kolejność zmienisz strzałkami.' })));

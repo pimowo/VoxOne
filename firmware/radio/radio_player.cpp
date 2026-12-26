@@ -81,19 +81,37 @@ uint32_t RadioPlayer::activeLocked(const audio::Snapshot& snap) const {
 uint32_t RadioPlayer::activeStation() {
   if (audio_ == nullptr) return 0;
   std::lock_guard<std::mutex> g(lock_);
-  return activeLocked(audio_->snapshot());
+  return logical(activeLocked(audio_->snapshot()));
 }
 
 uint32_t RadioPlayer::cursor() {
   std::lock_guard<std::mutex> g(lock_);
-  return cursor_;
+  return logical(cursor_);
+}
+
+bool RadioPlayer::temporaryActive() {
+  if (audio_ == nullptr) return false;
+  std::lock_guard<std::mutex> g(lock_);
+  return activeLocked(audio_->snapshot()) == kTemporaryTag && adopted_ == 0;
+}
+
+bool RadioPlayer::resumable() {
+  std::lock_guard<std::mutex> g(lock_);
+  if (cursor_ == kTemporaryTag) return !tempUrl_.empty();
+  return cursor_ != 0 && stations_.list().find(cursor_) != nullptr;
+}
+
+void RadioPlayer::dropTemporary() {
+  tempName_.clear();
+  tempUrl_.clear();
+  adopted_ = 0;
 }
 
 PlayOutcome RadioPlayer::start(const Station& s) {
   PlayOutcome o;
   o.stationId = s.id;
   const audio::Snapshot snap = audio_->snapshot();
-  if (activeLocked(snap) == s.id && (pending(snap) || live(snap.state))) {
+  if (logical(activeLocked(snap)) == s.id && (pending(snap) || live(snap.state))) {
     cursor_ = s.id;
     o.status = PlayStatus::Unchanged;
     return o;
@@ -103,8 +121,72 @@ PlayOutcome RadioPlayer::start(const Station& s) {
     cursor_ = s.id;
     pendingStation_ = s.id;
     pendingTicket_ = o.ticket;
+    dropTemporary();  // a saved station replaced the temporary stream
   }
   return o;
+}
+
+PlayOutcome RadioPlayer::playTemporary(const std::string& name, const std::string& url) {
+  if (audio_ == nullptr) return {};
+  std::lock_guard<std::mutex> g(lock_);
+  if (checkName(name) != StationError::None || checkUrl(url) != StationError::None) {
+    return {PlayStatus::NotFound, 0, 0};
+  }
+  PlayOutcome o;
+  for (const Station& st : stations_.list().items()) {
+    if (st.url != url) continue;
+    o = start(st);  // already saved: its stable id, never a second entry
+    if (o.status == PlayStatus::Accepted || o.status == PlayStatus::Unchanged) {
+      session_.close(core::CloseReason::Confirmed);
+    }
+    return o;
+  }
+  const audio::Snapshot snap = audio_->snapshot();
+  if (activeLocked(snap) == kTemporaryTag && adopted_ == 0 && tempUrl_ == url && (pending(snap) || live(snap.state))) {
+    cursor_ = kTemporaryTag;
+    o.status = PlayStatus::Unchanged;
+    session_.close(core::CloseReason::Confirmed);
+    return o;
+  }
+  o.status = fromAudio(audio_->play(url.c_str(), kTemporaryTag, &o.ticket));
+  if (o.status == PlayStatus::Accepted) {
+    tempName_ = name;
+    tempUrl_ = url;
+    adopted_ = 0;
+    cursor_ = kTemporaryTag;
+    pendingStation_ = kTemporaryTag;
+    pendingTicket_ = o.ticket;
+    session_.close(core::CloseReason::Confirmed);
+  }
+  return o;
+}
+
+bool RadioPlayer::adopt(uint32_t id, const std::string& url) {
+  std::lock_guard<std::mutex> g(lock_);
+  if (id == 0 || id == kTemporaryTag || tempUrl_.empty() || tempUrl_ != url || adopted_ != 0) return false;
+  adopted_ = id;
+  if (cursor_ == kTemporaryTag) cursor_ = id;
+  return true;
+}
+
+NowPlaying RadioPlayer::nowPlaying(const audio::Snapshot& snap, const StationList& list) {
+  std::lock_guard<std::mutex> g(lock_);
+  NowPlaying n;
+  uint32_t id = snap.sourceTag;
+  if (id == kTemporaryTag) {
+    if (adopted_ == 0) {
+      n.temporary = !tempName_.empty();
+      n.name = tempName_;
+      return n;
+    }
+    id = adopted_;
+  }
+  const Station* st = id != 0 ? list.find(id) : nullptr;
+  if (st != nullptr) {
+    n.stationId = id;
+    n.name = st->name;
+  }
+  return n;
 }
 
 PlayOutcome RadioPlayer::play(uint32_t id) {
@@ -122,6 +204,21 @@ PlayOutcome RadioPlayer::play(uint32_t id) {
 PlayOutcome RadioPlayer::resume() {
   if (audio_ == nullptr) return {};
   std::lock_guard<std::mutex> g(lock_);
+  if (cursor_ == kTemporaryTag) {  // the temporary station is the current radio (M4d)
+    if (tempUrl_.empty()) return {PlayStatus::NoMedia, 0, 0};
+    const audio::Snapshot snap = audio_->snapshot();
+    PlayOutcome o;
+    if (activeLocked(snap) == kTemporaryTag && (pending(snap) || live(snap.state))) {
+      o.status = PlayStatus::Unchanged;
+      return o;
+    }
+    o.status = fromAudio(audio_->play(tempUrl_.c_str(), kTemporaryTag, &o.ticket));
+    if (o.status == PlayStatus::Accepted) {
+      pendingStation_ = kTemporaryTag;
+      pendingTicket_ = o.ticket;
+    }
+    return o;
+  }
   const Station* s = cursor_ != 0 ? stations_.list().find(cursor_) : nullptr;
   if (s == nullptr) return {PlayStatus::NoMedia, 0, 0};
   return start(*s);
@@ -147,8 +244,8 @@ PlayOutcome RadioPlayer::stop() {
 // ---- selection: never an audio request except in confirm ----
 
 uint32_t RadioPlayer::anchorLocked() {
-  const uint32_t active = activeLocked(audio_->snapshot());
-  return active != 0 ? active : cursor_;
+  const uint32_t active = logical(activeLocked(audio_->snapshot()));
+  return active != 0 ? active : logical(cursor_);
 }
 
 void RadioPlayer::refreshLocked(core::Source source, uint32_t nowMs, uint32_t timeoutMs) {

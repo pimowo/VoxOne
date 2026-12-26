@@ -543,7 +543,7 @@ void test_api_selection_contract() {
   TEST_ASSERT_EQUAL(connects, r.a.be.connects);
   // The public audio state shows the playing station and the pending selection separately.
   const api::Response au = r.call("GET", "/api/v2/audio");
-  TEST_ASSERT_TRUE(has(au, "\"radio\":{\"stationId\":2,\"stationName\":\"Stacja 2\"}"));
+  TEST_ASSERT_TRUE(has(au, "\"radio\":{\"stationId\":2,\"stationName\":\"Stacja 2\",\"temporary\":false}"));
   TEST_ASSERT_TRUE(has(au, "\"selection\":{\"open\":true,\"source\":\"radio\",\"stationId\":1"));
   TEST_ASSERT_TRUE(has(au, "\"activeSource\":\"radio\",\"lastStationId\":2"));
   // confirm: station 1 plays (202 + ticket); the selection is closed.

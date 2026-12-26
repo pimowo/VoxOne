@@ -92,7 +92,7 @@ class RadioHttpTest(unittest.TestCase):
         self.assertEqual(p["result"], "accepted")
         self.assertEqual(p["station"], {"id": 1, "name": "Prywatna"})
         a = self.wait_audio(s, p["ticket"], "playing", 1)
-        self.assertEqual(a["radio"], {"stationId": 1, "stationName": "Prywatna"})
+        self.assertEqual(a["radio"], {"stationId": 1, "stationName": "Prywatna", "temporary": False})
         status, _, again = self.call(s, auth, "POST", "/api/v2/playback", {"action": "play", "stationId": 1})
         self.assertEqual((status, again["result"]), (200, "unchanged"))
         status, _, d = self.call(s, auth, "DELETE", "/api/v2/stations/1")
@@ -134,7 +134,7 @@ class RadioHttpTest(unittest.TestCase):
 
         _, _, st = self.call(s, auth, "POST", "/api/v2/playback", {"action": "stop"})
         a = self.wait_audio(s, st["ticket"], "idle")
-        self.assertEqual(a["radio"], {"stationId": None, "stationName": None})
+        self.assertEqual(a["radio"], {"stationId": None, "stationName": None, "temporary": False})
         status, _, _ = self.call(s, auth, "DELETE", f"/api/v2/stations/{bad['id']}")
         self.assertEqual(status, 200)
         status, _, mv = self.call(s, auth, "PATCH", "/api/v2/stations/3", {"position": 0, "name": "Trzecia FM"})

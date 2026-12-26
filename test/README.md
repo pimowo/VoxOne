@@ -101,5 +101,18 @@ logowaniem, zasoby z tego samego źródła, CSP. Zrzuty trafiają do `artifacts_
 `test/hil/l0_panel_chromium.mjs` (prawdziwy Chromium po Wi-Fi: pełny przepływ na prawdziwym radiu
 oraz tryb `idle` — karta panelu tylko słucha > 15 min bez REST; hasło na stdin od orkiestratora).
 
+M4d (VOX-GEN2-16, wyszukiwarka stacji): `test_search` — zapytanie (UTF-8, normalizacja, ścieżka
+katalogu), czytnik HTTP (ramkowanie, limity nagłówków i treści), mapowanie i sanityzacja wyników
+(adresy lokalne, duplikaty, zły JSON), daty certyfikatów, failover i terminy klienta na sztucznym
+transporcie i zegarze, cykl życia usługi, stacja tymczasowa w `radio_player`, zarezerwowany tag.
+`http/test_search_http.py` — serwer hosta ze sztucznymi lustrami (zwykły TCP tylko na hoście):
+dostęp i walidacja, failover i błędy, zajętość i responsywność, limit częstotliwości, złośliwe
+wyniki, prywatność logów, odsłuch bez zapisu (sumy `stations.bin`/`user.cfg`), dodanie z CRC
+i restart, STOP bez powrotu, limit 64 i TTL. `py/test_search_tls_policy.py` — skan źródeł:
+brak trybów bez weryfikacji i HTTP, przypięte kotwice, stałe lustra, transport TCP tylko na
+hoście. `web/search_chromium.test.mjs` — zakładki, stany, wyniki jako tekst, odsłuch, dodanie,
+układ na telefonie i komputerze, odmowa TLS. Na L0: `test/hil/l0_search_flow.py` (prawdziwy
+Radio Browser przez TLS) i `test/hil/l0_search_chromium.mjs` (panel w Chromium po Wi-Fi).
+
 Testy GEN1 (125) i bramka G1–G7 pozostają na tagu `gen1-r11c-hw07`. Manifest przyjmie je
 później jako kolejne wpisy z własnym `area`.
