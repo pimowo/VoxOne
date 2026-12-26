@@ -56,8 +56,9 @@ ten kod nie istnieje. Wersjonowanie i checkpointy: [gen2/VERSIONING.md](gen2/VER
   Zrobione w 2.0.2 (M4b, host + HIL L0): kanał stanu WebSocket `GET /api/v2/ws` tylko do odczytu
   (`docs/GEN2_API.md`). Z M4b zostaje: schemat transportu do HA na tym kanale i test
   z prawdziwym HA; ewentualne komendy przez WS (dziś 1008).
-  Zrobione w 2.0.3 (M4c, host; HIL L0 w toku): aktywny strumień WS utrzymuje sesję (pong odświeża
-  tylko bezczynność, 8 h bez zmian); panel WWW v1 — Teraz gra, Moje stacje, Audio, Sprzęt,
+  Zrobione w 2.0.3 (M4c, host + HIL L0): aktywny strumień WS utrzymuje sesję (pong odświeża
+  tylko bezczynność, 8 h bez zmian; L0: 16,5 min bez REST w Chromium i w kliencie z samymi
+  pongami); panel WWW v1 (pełny przepływ w Chromium po Wi-Fi na L0) — Teraz gra, Moje stacje, Audio, Sprzęt,
   System (`docs/gen2/WWW_PANEL.md` §8). Z panelu zostaje: odbiór wyglądu i obsługi przez OWNERA
   (komputer i telefon, prawdziwe stacje i odsłuch), wyszukiwarka stacji (WWW-031, §4),
   import/eksport i „Artysta - Tytuł” (WWW-032/033), biblioteka (WWW-040), wyświetlacz
@@ -65,8 +66,9 @@ ten kod nie istnieje. Wersjonowanie i checkpointy: [gen2/VERSIONING.md](gen2/VER
   8 h sesji tylko na zegarze hosta. VoxOneHA: ponowne łączenie, 4001/`401` → logowanie,
   `503 setup_required` → wstrzymanie (`docs/GEN2_API.md`, WebSocket → Sesja). Dalej:
   UI Core, wejścia, wyświetlacze, standby, mDNS, przejęcie przez HA z powrotem
-  (UX_CONTRACT §7a), katalog stacji na bezpiecznym backendzie — każde z HIL i odbiorem OWNERA. VoxOneHA (osobne repo) dostosować według
-  `docs/gen2/SUPPLEMENT_AUDIT.md` §2.4; przed Stable obowiązkowy test z prawdziwym HA.
+  (UX_CONTRACT §7a), katalog stacji na bezpiecznym backendzie — każde z HIL i odbiorem OWNERA.
+  VoxOneHA (osobne repo) dostosować według `docs/gen2/SUPPLEMENT_AUDIT.md` §2.4; przed Stable
+  obowiązkowy test z prawdziwym HA.
 - [ ] <a id="g2-upstream"></a> **G2-UPSTREAM** Przy każdej aktualizacji ESP32-audioI2S sprawdzić
   kryteria usunięcia P0–P10 z [rejestru](../third_party/UPSTREAM-AUDIO.md); defekty P2, P4, P5,
   P7, P8 są nadal w upstream master 60148c1. Zgłoszenia upstream tylko po decyzji OWNER.
