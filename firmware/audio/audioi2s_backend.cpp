@@ -8,19 +8,15 @@
 #include <cstring>
 
 #include "audio/audio_engine.h"
+#include "audio/i2s_underrun.h"
 
 namespace voxone::audio {
 
 // Decoded PCM frames (progress signal); incremented by the raw-sample hook in pcm_hook.cpp.
 std::atomic<uint32_t> gPcmFrames{0};
-// I2S underrun accounting (pcm_hook.cpp, P11). Raw overflows count every DMA buffer sent without
-// new data (also while idle); underrun buffers/gaps only those inside the playback of a source.
-// connect() and stop() disarm, the first PCM of the next source re-arms and drops the pending.
-std::atomic<uint32_t> gI2sOverflows{0};
-std::atomic<uint32_t> gI2sOverflowsPending{0};
-std::atomic<bool> gI2sArmed{false};
-std::atomic<uint32_t> gI2sUnderrunBuffers{0};
-std::atomic<uint32_t> gI2sUnderrunGaps{0};
+// I2S underrun accounting (i2s_underrun.h; hooks in pcm_hook.cpp, P11). connect() and stop()
+// disarm it; the first PCM of the next source re-arms it.
+I2sUnderrun gI2sUnderrun;
 
 namespace {
 
@@ -156,7 +152,7 @@ bool AudioI2sBackend::connect(const char* url) {
   // attributed to the new source after the hints are cleared below.
   gAudio->stopSong();
   gAudio->loop();
-  gI2sArmed.store(false, std::memory_order_release);
+  gI2sUnderrun.disarm();
   portENTER_CRITICAL(&gMux);
   gShared.httpStatus = 0;
   gShared.unsupportedContent = false;
@@ -170,7 +166,7 @@ bool AudioI2sBackend::connect(const char* url) {
 
 void AudioI2sBackend::stop() {
   if (gAudio != nullptr) gAudio->stopSong();
-  gI2sArmed.store(false, std::memory_order_release);
+  gI2sUnderrun.disarm();
 }
 
 void AudioI2sBackend::setVolume(uint8_t percent) {
@@ -189,9 +185,9 @@ void AudioI2sBackend::status(BackendStatus& out) {
   // events) so the failure hints below are complete when the engine sees running == false.
   if (!out.running) gAudio->loop();
   out.pcmFrames = gPcmFrames.load(std::memory_order_relaxed);
-  out.i2sUnderrunBuffers = gI2sUnderrunBuffers.load(std::memory_order_relaxed);
-  out.i2sUnderrunGaps = gI2sUnderrunGaps.load(std::memory_order_relaxed);
-  out.i2sOverflows = gI2sOverflows.load(std::memory_order_relaxed);
+  out.i2sUnderrunBuffers = gI2sUnderrun.underrunBuffers();
+  out.i2sUnderrunGaps = gI2sUnderrun.gaps();
+  out.i2sOverflows = gI2sUnderrun.overflows();
   out.i2sBufferFrames = gAudio->settings.DMA_FRAME_NUM;
   out.bitrate = gAudio->getBitRate();
   // Same task as loop(), which fills the input buffer (diagnostics: drop/stall measurements).

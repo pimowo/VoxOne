@@ -15,6 +15,7 @@
 #include "audio/audio_control.h"
 #include "audio/audio_engine.h"
 #include "audio/bench_audio_commands.h"
+#include "audio/i2s_underrun.h"
 
 using namespace voxone::audio;
 
@@ -1016,6 +1017,55 @@ void test_audio_json_is_read_only_state_without_url() {
   assertNoSecrets(k);
 }
 
+// VOX-GEN2-18: only DMA buffers that went out without data between two PCM writes of the same
+// source are an underrun; idle / connect / after-EOF overflows only count as raw.
+void test_i2s_underrun_counts_only_gaps_inside_playback() {
+  voxone::audio::I2sUnderrun u;
+  for (int i = 0; i < 50; ++i) u.onOverflow();  // idle channel before any source
+  u.disarm();                                    // connect()
+  for (int i = 0; i < 7; ++i) u.onOverflow();    // start-up: no PCM yet
+  u.onPcm();                                     // first PCM of the source
+  TEST_ASSERT_EQUAL_UINT32(0, u.underrunBuffers());
+  TEST_ASSERT_EQUAL_UINT32(0, u.gaps());
+  for (int i = 0; i < 100; ++i) u.onPcm();       // continuous playback
+  TEST_ASSERT_EQUAL_UINT32(0, u.underrunBuffers());
+  u.onOverflow();
+  u.onOverflow();
+  u.onOverflow();                                // decoder starved for 3 buffers
+  TEST_ASSERT_EQUAL_UINT32(0, u.underrunBuffers());  // not yet: the source may have ended
+  u.onPcm();                                     // ... and the same source continues
+  TEST_ASSERT_EQUAL_UINT32(3, u.underrunBuffers());
+  TEST_ASSERT_EQUAL_UINT32(1, u.gaps());
+  u.onOverflow();
+  u.onPcm();
+  TEST_ASSERT_EQUAL_UINT32(4, u.underrunBuffers());
+  TEST_ASSERT_EQUAL_UINT32(2, u.gaps());
+  for (int i = 0; i < 200; ++i) u.onOverflow();  // end of the source, channel idles
+  u.disarm();                                    // stop() / next connect()
+  for (int i = 0; i < 9; ++i) u.onOverflow();
+  u.onPcm();                                     // first PCM of the next source
+  u.onPcm();
+  TEST_ASSERT_EQUAL_UINT32(4, u.underrunBuffers());
+  TEST_ASSERT_EQUAL_UINT32(2, u.gaps());
+  TEST_ASSERT_EQUAL_UINT32(50 + 7 + 3 + 1 + 200 + 9, u.overflows());
+}
+
+void test_i2s_underrun_concurrent_isr_and_pcm() {
+  voxone::audio::I2sUnderrun u;
+  u.onPcm();  // armed
+  std::atomic<bool> stop{false};
+  std::thread isr([&] {
+    for (int i = 0; i < 20000; ++i) u.onOverflow();
+    stop = true;
+  });
+  while (!stop) u.onPcm();
+  isr.join();
+  u.onPcm();
+  TEST_ASSERT_EQUAL_UINT32(20000, u.overflows());
+  TEST_ASSERT_EQUAL_UINT32(20000, u.underrunBuffers());  // nothing lost between pending and committed
+  TEST_ASSERT_TRUE(u.gaps() >= 1 && u.gaps() <= 20000);
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_url_validation);
@@ -1050,5 +1100,7 @@ int main(int, char**) {
   RUN_TEST(test_parse_rejections);
   RUN_TEST(test_status_line_has_no_url_and_clean_metadata);
   RUN_TEST(test_audio_json_is_read_only_state_without_url);
+  RUN_TEST(test_i2s_underrun_counts_only_gaps_inside_playback);
+  RUN_TEST(test_i2s_underrun_concurrent_isr_and_pcm);
   return UNITY_END();
 }
