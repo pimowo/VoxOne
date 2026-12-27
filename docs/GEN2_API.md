@@ -952,7 +952,8 @@ uptime_ms=…`. Zdarzenia: `AUDIO event=…`; okresowo `AUDIOSTAT …` (stan, kl
 VU, zapas stosów, `ctl_tick_gap_max_ms` — najdłuższa przerwa między publikacjami migawki
 audio w ostatnim okresie, czyli czas blokującego wywołania biblioteki w `audioCtl`; liczniki
 wyjścia I2S od startu: `i2s_underrun_buf` — bufory DMA wysłane bez nowych danych w trakcie
-odtwarzania źródła, `i2s_underrun_gaps` — liczba takich przerw, `i2s_ovf` — wszystkie takie
+odtwarzania źródła, `i2s_underrun_gaps` — liczba takich przerw, `i2s_start_buf`/`i2s_start_gaps` — ich część w
+pierwszych 3 s źródła (rozruch), `i2s_ovf` — wszystkie takie
 bufory, także na biegu jałowym i po końcu źródła, `i2s_buf_frames` — ramek na bufor, `rate=`
 — częstotliwość próbkowania; sygnał z przerwania I2S przez łatkę P11, niedobór w ramkach =
 `i2s_underrun_buf × i2s_buf_frames`) i `STATUS … cpu0=… cpu1=… fps=…` (obciążenie rdzeni z czasu zadań IDLE,

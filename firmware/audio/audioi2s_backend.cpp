@@ -187,6 +187,8 @@ void AudioI2sBackend::status(BackendStatus& out) {
   out.pcmFrames = gPcmFrames.load(std::memory_order_relaxed);
   out.i2sUnderrunBuffers = gI2sUnderrun.underrunBuffers();
   out.i2sUnderrunGaps = gI2sUnderrun.gaps();
+  out.i2sStartupBuffers = gI2sUnderrun.startupBuffers();
+  out.i2sStartupGaps = gI2sUnderrun.startupGaps();
   out.i2sOverflows = gI2sUnderrun.overflows();
   out.i2sBufferFrames = gAudio->settings.DMA_FRAME_NUM;
   out.bitrate = gAudio->getBitRate();

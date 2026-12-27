@@ -1018,52 +1018,64 @@ void test_audio_json_is_read_only_state_without_url() {
 }
 
 // VOX-GEN2-18: only DMA buffers that went out without data between two PCM writes of the same
-// source are an underrun; idle / connect / after-EOF overflows only count as raw.
+// source are an underrun; idle / connect / after-EOF overflows only count as raw. Gaps within
+// the first 3 s of a source are also counted as start-up gaps.
 void test_i2s_underrun_counts_only_gaps_inside_playback() {
   voxone::audio::I2sUnderrun u;
   for (int i = 0; i < 50; ++i) u.onOverflow();  // idle channel before any source
   u.disarm();                                    // connect()
   for (int i = 0; i < 7; ++i) u.onOverflow();    // start-up: no PCM yet
-  u.onPcm();                                     // first PCM of the source
+  u.onPcm(10000);                                // first PCM of the source
   TEST_ASSERT_EQUAL_UINT32(0, u.underrunBuffers());
   TEST_ASSERT_EQUAL_UINT32(0, u.gaps());
-  for (int i = 0; i < 100; ++i) u.onPcm();       // continuous playback
-  TEST_ASSERT_EQUAL_UINT32(0, u.underrunBuffers());
+  u.onOverflow();
+  u.onOverflow();
+  u.onPcm(10500);                                // start-up gap (lead still building up)
+  TEST_ASSERT_EQUAL_UINT32(2, u.underrunBuffers());
+  TEST_ASSERT_EQUAL_UINT32(1, u.gaps());
+  TEST_ASSERT_EQUAL_UINT32(2, u.startupBuffers());
+  TEST_ASSERT_EQUAL_UINT32(1, u.startupGaps());
+  for (uint32_t t = 10600; t < 20000; t += 100) u.onPcm(t);  // continuous playback
+  TEST_ASSERT_EQUAL_UINT32(2, u.underrunBuffers());
   u.onOverflow();
   u.onOverflow();
   u.onOverflow();                                // decoder starved for 3 buffers
-  TEST_ASSERT_EQUAL_UINT32(0, u.underrunBuffers());  // not yet: the source may have ended
-  u.onPcm();                                     // ... and the same source continues
-  TEST_ASSERT_EQUAL_UINT32(3, u.underrunBuffers());
-  TEST_ASSERT_EQUAL_UINT32(1, u.gaps());
-  u.onOverflow();
-  u.onPcm();
-  TEST_ASSERT_EQUAL_UINT32(4, u.underrunBuffers());
+  TEST_ASSERT_EQUAL_UINT32(2, u.underrunBuffers());  // not yet: the source may have ended
+  u.onPcm(20100);                                // ... and the same source continues
+  TEST_ASSERT_EQUAL_UINT32(5, u.underrunBuffers());
   TEST_ASSERT_EQUAL_UINT32(2, u.gaps());
+  TEST_ASSERT_EQUAL_UINT32(2, u.startupBuffers());  // steady state, not start-up
+  TEST_ASSERT_EQUAL_UINT32(1, u.startupGaps());
   for (int i = 0; i < 200; ++i) u.onOverflow();  // end of the source, channel idles
   u.disarm();                                    // stop() / next connect()
   for (int i = 0; i < 9; ++i) u.onOverflow();
-  u.onPcm();                                     // first PCM of the next source
-  u.onPcm();
-  TEST_ASSERT_EQUAL_UINT32(4, u.underrunBuffers());
+  u.onPcm(90000);                                // first PCM of the next source
+  u.onPcm(90020);
+  TEST_ASSERT_EQUAL_UINT32(5, u.underrunBuffers());
   TEST_ASSERT_EQUAL_UINT32(2, u.gaps());
-  TEST_ASSERT_EQUAL_UINT32(50 + 7 + 3 + 1 + 200 + 9, u.overflows());
+  u.onOverflow();
+  u.onPcm(92999);                                // start-up window is per source
+  TEST_ASSERT_EQUAL_UINT32(3, u.startupBuffers());
+  TEST_ASSERT_EQUAL_UINT32(2, u.startupGaps());
+  TEST_ASSERT_EQUAL_UINT32(50 + 7 + 2 + 3 + 200 + 9 + 1, u.overflows());
 }
 
 void test_i2s_underrun_concurrent_isr_and_pcm() {
   voxone::audio::I2sUnderrun u;
-  u.onPcm();  // armed
+  u.onPcm(0);  // armed
   std::atomic<bool> stop{false};
   std::thread isr([&] {
     for (int i = 0; i < 20000; ++i) u.onOverflow();
     stop = true;
   });
-  while (!stop) u.onPcm();
+  uint32_t t = 0;
+  while (!stop) u.onPcm(t++);
   isr.join();
-  u.onPcm();
+  u.onPcm(t);
   TEST_ASSERT_EQUAL_UINT32(20000, u.overflows());
   TEST_ASSERT_EQUAL_UINT32(20000, u.underrunBuffers());  // nothing lost between pending and committed
   TEST_ASSERT_TRUE(u.gaps() >= 1 && u.gaps() <= 20000);
+  TEST_ASSERT_TRUE(u.startupGaps() <= u.gaps());
 }
 
 int main(int, char**) {

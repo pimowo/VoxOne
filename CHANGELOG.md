@@ -31,7 +31,8 @@ kodu jest w pliku [VERSION](VERSION); każdy wpis ma tag git o tej samej nazwie.
   4 WS z wolnym czytelnikiem, błędne ramki, wyszukiwania, audio) z pomiarem przestojów.
 - Twardy licznik niedoboru I2S (VOX-GEN2-18). Łatka biblioteki P11 rejestruje `on_send_q_ovf`
   sterownika I2S: bufor DMA wysłany bez nowych danych. `AUDIOSTAT` ma pola `i2s_underrun_buf`,
-  `i2s_underrun_gaps`, `i2s_ovf`, `i2s_buf_frames` i `rate`. Do niedoboru liczą się tylko
+  `i2s_underrun_gaps`, `i2s_start_buf`/`i2s_start_gaps` (pierwsze 3 s źródła), `i2s_ovf`,
+  `i2s_buf_frames` i `rate`. Do niedoboru liczą się tylko
   przerwy w trakcie odtwarzania źródła.
 - Obraz bench: zdarzenia sterownika Wi-Fi (`NETWEV`), kanał, oszczędzanie energii i liczniki
   zdarzeń w `NETTRACE`. Komenda `VXNET1 ps none|min|max` przełącza oszczędzanie energii do

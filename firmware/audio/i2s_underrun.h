@@ -7,10 +7,12 @@
 // overflows between two PCM writes of the same source are an underrun (an audible gap inside the
 // playback): they are kept pending and committed when the next PCM of that source arrives.
 // Overflows before the first PCM of a source (disarmed) and after its last one (never committed)
-// are dropped; the raw count keeps all of them.
+// are dropped; the raw count keeps all of them. Gaps committed within kStartupMs of the first PCM
+// of a source are also counted as start-up gaps (decoder/DMA lead still building up), so a
+// steady-state underrun under load can be told from the start of a stream.
 //
 // Threads: onOverflow() runs in the I2S ISR (IRAM-safe: inlined, atomics only), onPcm() in
-// AudioTask, disarm() in the audio control task, the getters anywhere.
+// AudioTask (with a millisecond clock), disarm() in the audio control task, the getters anywhere.
 #pragma once
 
 #include <atomic>
@@ -20,14 +22,17 @@ namespace voxone::audio {
 
 class I2sUnderrun {
  public:
+  static constexpr uint32_t kStartupMs = 3000;
+
   __attribute__((always_inline)) inline void onOverflow() {
     overflows_.fetch_add(1, std::memory_order_relaxed);
     pending_.fetch_add(1, std::memory_order_relaxed);
   }
 
-  void onPcm() {
+  void onPcm(uint32_t nowMs) {
     if (!armed_.load(std::memory_order_acquire)) {
       pending_.store(0, std::memory_order_relaxed);  // first PCM of this source
+      armMs_ = nowMs;
       armed_.store(true, std::memory_order_release);
       return;
     }
@@ -35,6 +40,10 @@ class I2sUnderrun {
     if (n != 0) {
       buffers_.fetch_add(n, std::memory_order_relaxed);
       gaps_.fetch_add(1, std::memory_order_relaxed);
+      if (nowMs - armMs_ < kStartupMs) {
+        startupBuffers_.fetch_add(n, std::memory_order_relaxed);
+        startupGaps_.fetch_add(1, std::memory_order_relaxed);
+      }
     }
   }
 
@@ -44,6 +53,9 @@ class I2sUnderrun {
   uint32_t overflows() const { return overflows_.load(std::memory_order_relaxed); }  // raw, also idle
   uint32_t underrunBuffers() const { return buffers_.load(std::memory_order_relaxed); }
   uint32_t gaps() const { return gaps_.load(std::memory_order_relaxed); }
+  // Part of the above committed within kStartupMs of the first PCM of a source.
+  uint32_t startupBuffers() const { return startupBuffers_.load(std::memory_order_relaxed); }
+  uint32_t startupGaps() const { return startupGaps_.load(std::memory_order_relaxed); }
 
  private:
   std::atomic<uint32_t> overflows_{0};
@@ -51,6 +63,9 @@ class I2sUnderrun {
   std::atomic<bool> armed_{false};
   std::atomic<uint32_t> buffers_{0};
   std::atomic<uint32_t> gaps_{0};
+  std::atomic<uint32_t> startupBuffers_{0};
+  std::atomic<uint32_t> startupGaps_{0};
+  uint32_t armMs_ = 0;  // AudioTask only
 };
 
 }  // namespace voxone::audio
