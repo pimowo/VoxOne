@@ -17,9 +17,10 @@ kodu jest w pliku [VERSION](VERSION); każdy wpis ma tag git o tej samej nazwie.
   tablica 16 gniazd lwIP była pełna, `accept()` kończyło się `ENFILE`, a lwIP kasował nawiązane
   połączenie. Serwer HTTP trzyma teraz rezerwę 3 wolnych gniazd stosu i przy jej braku zostawia
   połączenie w kolejce `listen`.
-- Opóźnione połączenia (ponowienia SYN po 1/3/7 s) przy serii nowych połączeń. Serwer odbiera
-  w jednym obiegu do 8 czekających połączeń, a przy pełnej tablicy odpowiada od razu
-  `503 server_busy` z `Retry-After: 1`, zamiast zostawiać klienta w kolejce.
+- Serwer odbiera w jednym obiegu do 8 czekających połączeń (wcześniej 1), a przy pełnej tablicy
+  odpowiada od razu `503 server_busy` z `Retry-After: 1`. Ponawianie SYN przy serii nowych
+  połączeń większej niż backlog lwIP (4) zostaje: L0 ma tyle samo przestojów co przed
+  poprawką, ale bez błędów ([docs/TODO.md](docs/TODO.md), G2-NET).
 
 ### Added
 

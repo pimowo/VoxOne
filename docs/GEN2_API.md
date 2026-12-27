@@ -249,10 +249,11 @@ Błąd wartości ustawienia ma dodatkowo pole `field` (nazwa klucza API), np.
   - **Limity:** najwyżej 4 połączenia obsługiwane naraz, 2 kolejne czekają (nieczytane) na slot
     do 2 s, potem `503 server_busy` z `Retry-After: 1`. Najwyżej 8 gniazd serwera łącznie (z
     czekającymi i zamykanymi). Przy 8 zajętych serwer przyjmuje jeszcze 1 połączenie wyłącznie po
-    to, by od razu odpowiedzieć `503 server_busy` (`Retry-After: 1`, `Connection: close`) — klient
-    nigdy nie czeka na wolne gniazdo w kolejce `listen`, w której lwIP po cichu odrzuca nadmiarowe
-    SYN (backlog 4; klient ponawia SYN po 1, 3, 7 s). Serwer odbiera w jednym obiegu pętli do 8
-    oczekujących połączeń, aż do `EWOULDBLOCK` (od VOX-GEN2-17; wcześniej 1 na obieg i żadnego
+    to, by od razu odpowiedzieć `503 server_busy` (`Retry-After: 1`, `Connection: close`), zamiast
+    zostawiać klienta w kolejce `listen`. lwIP odrzuca w niej nadmiarowe SYN po cichu (backlog 4;
+    Linux ponawia SYN co 1 s, potem coraz rzadziej). Seria nowych połączeń większa niż backlog
+    nadal czeka na ponowienie SYN (L0: do kilku sekund, bez błędów). Serwer odbiera w jednym
+    obiegu pętli do 8 oczekujących połączeń, aż do `EWOULDBLOCK` (od VOX-GEN2-17; wcześniej 1 na obieg i żadnego
     przy pełnej tablicy — L0 przed poprawką: 965 SYN bez odpowiedzi w sesji z 45 min obciążenia).
   - **Budżet gniazd stosu (od VOX-GEN2-17, tylko urządzenie):** lwIP ma 16 gniazd na wszystko
     (nasłuch, gniazda HTTP, 4 WebSocket, strumień audio, wyszukiwarka). L0: 8 HTTP + 4 WS + nasłuch

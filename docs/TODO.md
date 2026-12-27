@@ -39,6 +39,27 @@ ten kod nie istnieje. Wersjonowanie i checkpointy: [gen2/VERSIONING.md](gen2/VER
   - docelowy UI radia. MAX98357A mono pozostaje `planned`.
   Dowody wcześniejsze: M3a `VOXONE-GEN2-07-M3A-20261224T120333Z`; M3b-1
   `VOXONE-GEN2-08-M3B1-20261224T132344Z`.
+- [ ] <a id="g2-net"></a> **G2-NET** (G2-NET-STALL) Pozostałość po VOX-GEN2-17. Commity
+  techniczne `8f4cb07` i `4c86052`, bez wydania 2.0.5. Usunięte i potwierdzone na L0:
+  - 15 s zawieszenie na porcie klienta w TIME_WAIT urządzenia (`tw_guard`);
+  - resety przy pełnej tablicy gniazd lwIP (budżet gniazd);
+  - przyjmowanie połączeń po jednym na obieg.
+  Zostaje:
+  - **Utrata ramek urządzenie → host przez ok. 5 s** (L0 przebieg 1, 45 min: 3 incydenty →
+    4 `connect_timeout` i 3 błędy keep-alive). SYN-ACK i odpowiedzi wychodzą z lwIP
+    (`linkoutput`), ale nie docierają do hosta. W przebiegach 2–3 (15 + 45 min) incydentu nie
+    było, a sterownik nie odrzucił żadnej ramki. Przyczyna nieustalona. Do zrobienia: A/B ze
+    starym obrazem, przechwycenie po stronie hosta, test bez oszczędzania energii Wi-Fi (dziś
+    domyślne modem sleep Arduino) i sprawdzenie AP.
+  - **Opóźnienia połączeń przez ponawianie SYN przy serii 12 równoległych nowych połączeń
+    obok 4 WS** (bez błędów; seria do 11,5 s, inne klienty do ok. 5 s; liczba przestojów jak
+    przed poprawką). Granica: backlog lwIP 4, 16 PCB i 16 gniazd we wkompilowanych bibliotekach
+    Arduino-ESP32. Podniesienie limitów do 24 wymaga przebudowy bibliotek (`custom_sdkconfig`)
+    i decyzji architekta.
+  - Licznik niedoboru próbek audio na urządzeniu. Dziś ciągłość ocenia się z migawki HTTP,
+    którą blokujące wywołanie biblioteki potrafi zatrzymać na >1 s.
+  Dowody: `VOXONE-GEN2-17-NETSTALL-20261226T190625Z` (przed),
+  `…-20261226T220340Z` (przebieg 1), `…-20261226T235236Z` (przebiegi 2–3).
 - [ ] <a id="g2-tests"></a> **G2-TESTS** (M2c/M3) Przejrzeć 125 testów GEN1 (tag
   `gen1-r11c-hw07`) i przyjąć do `test/manifest.json` tylko te, które dotyczą kodu GEN2; bez
   harnessów wycinających funkcje z tekstu źródła.
@@ -72,9 +93,7 @@ ten kod nie istnieje. Wersjonowanie i checkpointy: [gen2/VERSIONING.md](gen2/VER
   odsłuch wyniku jako stacja tymczasowa w RAM, „Dodaj” przez CRUD. Z M4d zostaje: odsłuch
   i ocena wizualna wyszukiwarki przez OWNERA (telefon i komputer); wymiana kotwic CA bez nowego
   obrazu (dziś zmiana CA katalogu = nowy firmware); stacja tymczasowa po SOFT_STANDBY razem
-  z wdrożeniem standby; pojedyncze utracone połączenia HTTP pod obciążeniem (L0 M4d: jedno
-  żądanie bez odpowiedzi przez 15 s przy działającym WS i audio, wcześniej jedno `503` w
-  `ws_load`; nie powtórzyło się w ponownym przebiegu) — zbadać w przyszłym soaku HTTP/WS.
+  z wdrożeniem standby; utracone połączenia HTTP pod obciążeniem — patrz [G2-NET](#g2-net).
   VoxOneHA (osobne repo) dostosować według `docs/gen2/SUPPLEMENT_AUDIT.md` §2.4; przed Stable
   obowiązkowy test z prawdziwym HA.
 - [ ] <a id="g2-upstream"></a> **G2-UPSTREAM** Przy każdej aktualizacji ESP32-audioI2S sprawdzić
