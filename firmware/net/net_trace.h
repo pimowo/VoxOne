@@ -24,6 +24,11 @@ bool installed();
 
 // Console: "VXNET1 trace" prints NETTRACE (counters) and NETSYN lines (records since the last
 // dump, at most the ring); "VXNET1 tw" prints NETTW with the TIME_WAIT PCBs of port 80.
+// VOX-GEN2-18 (A/B diagnosis of device -> host frame loss): "VXNET1 ps" prints NETPS with the
+// station power save, "VXNET1 ps none|min|max" sets it until reboot (not stored; the product
+// default stays the driver's min modem sleep); "VXNET1 wifistat" calls esp_wifi_statis_dump.
+// Wi-Fi driver events (beacon timeout, disconnect + reason, home channel change, RSSI low,
+// scan done) are printed at once as NETWEV and counted in NETTRACE with channel and PS.
 bool benchCommand(const char* line, size_t len);
 // NETTRACE counters line (every 10 s with HTTPSTAT in the bench image).
 void printSummary();

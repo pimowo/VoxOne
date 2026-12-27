@@ -22,6 +22,7 @@
     {"path": "test/test_ws/test_main.cpp", "kind": "unity", "gate": "host", "area": "net"},
     {"path": "test/test_search/test_main.cpp", "kind": "unity", "gate": "host", "area": "search"},
     {"path": "test/py/test_audio_patchset.py", "kind": "python", "gate": "host", "area": "third_party"},
+    {"path": "test/py/test_pio_env_check.py", "kind": "python", "gate": "host", "area": "tooling"},
     {"path": "test/py/test_gen2_tests.py", "kind": "python", "gate": "host", "area": "gate"},
     {"path": "test/py/test_version.py", "kind": "python", "gate": "host", "area": "release"},
     {"path": "test/py/test_bench_secret.py", "kind": "python", "gate": "host", "area": "net"},

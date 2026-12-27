@@ -51,8 +51,12 @@
     {
       "file": "0010-unsupported-content-type-as-error.patch",
       "sha256": "df07f40063022e6c794421a03922adaec46ed925dd8f746fb1375d3b7ffb111a"
+    },
+    {
+      "file": "0011-i2s-tx-queue-overflow-hook.patch",
+      "sha256": "d7c1faf623ca8281310a3c1a1b2bc29d8f7a561fc42f1894515c31aa3c4dcb9a"
     }
   ],
-  "patchedTree": "ac6543e1cf20802eb5a528e11c6b163d15ed4508c588f9ec86db0a532929993e",
+  "patchedTree": "9b89f973314ee9e0c8e25e0450c6e0b13acda5153769cc2d1de7cdb97affba87",
   "patchedFiles": 42
 }

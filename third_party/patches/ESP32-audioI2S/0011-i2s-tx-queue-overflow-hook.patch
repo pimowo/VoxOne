@@ -1,0 +1,53 @@
+VOXONE-P11: hard I2S underrun signal (TX queue overflow hook)
+Base: tag 4.0.1 (5bf3392) + P0..P10. Local diagnostic hook (no upstream equivalent in master 60148c1).
+Cause: the library registers only on_sent and runs the TX channel with auto_clear, so a DMA
+  buffer that was not refilled in time goes out as zeros without any signal. The application
+  sees decoded PCM frames (audio_process_raw_samples) but cannot tell whether they reached the
+  DAC on time; 1 s snapshots of the frame count cannot prove the absence of short gaps
+  (VOX-GEN2-18).
+Fix: on_send_q_ovf is registered next to on_sent. ESP-IDF calls it from the I2S ISR when the
+  queue of sent DMA buffers is full and the oldest one is dropped, i.e. every DMA buffer has
+  been sent and the next one goes out without new data (one call per stale buffer,
+  DMA_FRAME_NUM frames). It calls the weak hook audio_i2s_send_q_ovf(); the default does
+  nothing. Data path, timing and the free-descriptor accounting of the library are unchanged.
+Reproduction / test: L0 VOX-GEN2-18: the counter grows while the channel idles (no source)
+  and when the source stalls; it stays at 0 while a stream plays without gaps.
+Removal: drop when upstream exposes an underrun counter or event, or when VoxOne owns the
+  I2S channel.
+Cost: one extra ISR callback per overflow (none in normal playback); a few bytes of IRAM.
+
+diff --git a/src/Audio.cpp b/src/Audio.cpp
+--- a/src/Audio.cpp
++++ b/src/Audio.cpp
+@@ -58,6 +58,12 @@ static bool IRAM_ATTR i2s_tx_sent_callback(i2s_chan_handle_t handle, i2s_event_d
+     audio->m_dmaFreeDesc.fetch_add(1);
+     return false; // keine höhere Task geweckt
+ }
++// VOXONE-P11: weak default, ISR context (must stay in IRAM, no blocking calls)
++__attribute__((weak)) void IRAM_ATTR audio_i2s_send_q_ovf() {}
++static bool IRAM_ATTR i2s_tx_q_ovf_callback(i2s_chan_handle_t handle, i2s_event_data_t* event, void* user_ctx) {
++    audio_i2s_send_q_ovf(); // VOXONE-P11: every DMA buffer was sent without new data (underrun)
++    return false;
++}
+ 
+ // —————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————
+ // 📌📌📌  A U D I O B U F F E R  📌📌📌
+@@ -6432,6 +6438,7 @@ bool Audio::setPinout(uint8_t BCLK, uint8_t LRC, uint8_t DOUT, int8_t MCLK) {
+ 
+     i2s_event_callbacks_t cbs = {};
+     cbs.on_sent = i2s_tx_sent_callback;
++    cbs.on_send_q_ovf = i2s_tx_q_ovf_callback; // VOXONE-P11
+     ESP_ERROR_CHECK(i2s_channel_register_event_callback(m_i2s_tx_handle, &cbs, this));
+ 
+     gpio_cfg.bclk = (gpio_num_t)BCLK;
+diff --git a/src/Audio.h b/src/Audio.h
+--- a/src/Audio.h
++++ b/src/Audio.h
+@@ -37,6 +37,7 @@
+ 
+ extern __attribute__((weak)) void audio_process_raw_samples(int32_t* outBuff, int16_t validSamples);            // before volume, gain and equalizer, record audiodata
+ extern __attribute__((weak)) void audio_process_i2s(int32_t* outBuff, int16_t validSamples, bool* continueI2S); // after volume, gain and equalizer, send via BT
++extern __attribute__((weak)) void audio_i2s_send_q_ovf();                                                       // VOXONE-P11: I2S TX queue overflow (underrun), ISR context, IRAM
+ extern char                       audioI2SVers[];
+ class Decoder; // prototype
+ 

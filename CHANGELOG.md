@@ -29,6 +29,16 @@ kodu jest w pliku [VERSION](VERSION); każdy wpis ma tag git o tej samej nazwie.
   bench: podgląd SYN na port 80 (`NETTRACE`, `VXNET1 trace`, `VXNET1 tw`), bez adresów.
 - HIL `test/hil/l0_net_load.py`: obciążenie mieszane L0 (HTTP keep-alive/close/1.0, sesja, serie,
   4 WS z wolnym czytelnikiem, błędne ramki, wyszukiwania, audio) z pomiarem przestojów.
+- Twardy licznik niedoboru I2S (VOX-GEN2-18). Łatka biblioteki P11 rejestruje `on_send_q_ovf`
+  sterownika I2S: bufor DMA wysłany bez nowych danych. `AUDIOSTAT` ma pola `i2s_underrun_buf`,
+  `i2s_underrun_gaps`, `i2s_ovf`, `i2s_buf_frames` i `rate`. Do niedoboru liczą się tylko
+  przerwy w trakcie odtwarzania źródła.
+- Obraz bench: zdarzenia sterownika Wi-Fi (`NETWEV`), kanał, oszczędzanie energii i liczniki
+  zdarzeń w `NETTRACE`. Komenda `VXNET1 ps none|min|max` przełącza oszczędzanie energii do
+  restartu, tylko na potrzeby testu A/B. Komenda `VXNET1 wifistat` wypisuje statystyki
+  sterownika.
+- `scripts/pio_env_check.py` i opis izolowanego katalogu PlatformIO w
+  `docs/DEV_ENVIRONMENT.md`. Skrypt sprawdza wersje i biblioteki lwIP toolchainu firmware.
 
 ## [2.0.4] - 2026-12-26
 

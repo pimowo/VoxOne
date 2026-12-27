@@ -326,7 +326,14 @@ Błąd wartości ustawienia ma dodatkowo pole `field` (nazwa klucza API), np.
   wejściu/wyjściu STA (pierścień 256). Linia co 10 s `NETTRACE`. `VXNET1 trace` wypisuje
   `NETSYN t= port= peer= resp=<synack|ack|rst|other|none> resp_ms= rep=` (`peer` to numer
   porządkowy, nigdy adres) i `NETSYN end lost=`, a `VXNET1 tw` wypisuje PCB w TIME_WAIT
-  (`NETTW`). W obrazie produkcyjnym tego kodu nie ma.
+  (`NETTW`). VOX-GEN2-18 (diagnoza A/B utraty ramek urządzenie → host): `NETTRACE` ma też
+  `rssi= chan= chan2= ps=<none|min|max> listen= bcn_timeout= disc= disc_reason= chan_change=
+  rssi_low=`; zdarzenia sterownika Wi-Fi (beacon timeout, rozłączenie z powodem, zmiana kanału,
+  RSSI low, koniec skanu) idą od razu jako `NETWEV t=<uptime_ms> ev=…`. `VXNET1 ps` wypisuje
+  `NETPS err= ps=`, `VXNET1 ps none|min|max` ustawia oszczędzanie energii stacji do restartu
+  (`NETPS set= err= ps=`; nic nie jest zapisywane, domyślne pozostaje `min` sterownika),
+  `VXNET1 wifistat` woła `esp_wifi_statis_dump` (`NETWSTAT err=`). W obrazie produkcyjnym tego
+  kodu nie ma.
 
 ## Radio: stacje i odtwarzanie (M3b-2)
 
@@ -864,7 +871,7 @@ Usługa audio startuje, gdy efektywny `audio_out` = `pcm5102a` (mechanizm `svc.a
 domyślny dla `voxone-bench`); `audio_none` = brak usługi (`AUDIO service=off`,
 `services.audio_out = absent`).
 
-Biblioteka ESP32-audioI2S 4.0.1 + P0–P10 jest materializowana przy buildzie przez
+Biblioteka ESP32-audioI2S 4.0.1 + P0–P11 jest materializowana przy buildzie przez
 `scripts/audio_lib.py` (`audio_patchset.py apply` do `.pio/audioi2s`, ponowne użycie tylko przy
 zgodnym hashu drzewa z locka; bez pobierania z sieci). P10 zamienia komunikaty biblioteki o
 nieobsługiwanym `Content-Type` (HTML i nieznane typy; INFO/WARN) na `LOGE "unsupported content
@@ -943,7 +950,12 @@ a pierwszy zapis przez API przenosi plik do `stations.rejected`.
 code=<bad_format|bad_duration|not_connected>`; przejścia stanu Wi-Fi: `NET wifi=<stan>
 uptime_ms=…`. Zdarzenia: `AUDIO event=…`; okresowo `AUDIOSTAT …` (stan, klasa, sesja, próby,
 VU, zapas stosów, `ctl_tick_gap_max_ms` — najdłuższa przerwa między publikacjami migawki
-audio w ostatnim okresie, czyli czas blokującego wywołania biblioteki w `audioCtl`) i `STATUS … cpu0=… cpu1=… fps=…` (obciążenie rdzeni z czasu zadań IDLE,
+audio w ostatnim okresie, czyli czas blokującego wywołania biblioteki w `audioCtl`; liczniki
+wyjścia I2S od startu: `i2s_underrun_buf` — bufory DMA wysłane bez nowych danych w trakcie
+odtwarzania źródła, `i2s_underrun_gaps` — liczba takich przerw, `i2s_ovf` — wszystkie takie
+bufory, także na biegu jałowym i po końcu źródła, `i2s_buf_frames` — ramek na bufor, `rate=`
+— częstotliwość próbkowania; sygnał z przerwania I2S przez łatkę P11, niedobór w ramkach =
+`i2s_underrun_buf × i2s_buf_frames`) i `STATUS … cpu0=… cpu1=… fps=…` (obciążenie rdzeni z czasu zadań IDLE,
 liczba klatek na sekundę wzoru testowego). Brak autoodtwarzania po starcie.
 
 Coredump: tablica partycji nie ma partycji `coredump`, więc zrzut paniki (stosy zadań, w tym

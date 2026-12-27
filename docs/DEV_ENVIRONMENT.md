@@ -19,6 +19,36 @@ Identyfikuj port przez `/dev/serial/by-id/`, sysfs i aktualne mapowanie;
 `ttyACM*`/`ttyUSB*` nie są stałą tożsamością. Historyczny rejestr i jego
 ograniczenia: [DEV_USB_PORTS.md](DEV_USB_PORTS.md).
 
+## Toolchain firmware (izolowany katalog PlatformIO)
+
+Firmware VoxOne buduje się wyłącznie z osobnym katalogiem core PlatformIO; globalny
+`~/.platformio` na DEV-VM należy do innego projektu (inne wersje platformy) i nie wolno go
+zmieniać:
+
+```sh
+export PLATFORMIO_CORE_DIR=/data/voxone/.pio-core
+python3 -I scripts/pio_env_check.py      # OK = wersje i pliki jak niżej
+pio run -e voxone-bench
+python3 -I scripts/gen2_tests.py --json /tmp/gate.json --log-dir /tmp/gate   # bramka hosta
+```
+
+| Składnik | Wersja (pin) |
+|---|---|
+| platforma | pioarduino `espressif32` 55.03.37 (URL wydania w `platformio.ini`) |
+| framework | Arduino-ESP32 3.3.7 (`framework-arduinoespressif32`) |
+| biblioteki prekompilowane | `framework-arduinoespressif32-libs` 5.5.0+sha.87912cd291 (`esp32-core-3.3.7-libs`, ESP-IDF release/v5.5 87912cd291) |
+| toolchain | `toolchain-xtensa-esp-elf` 14.2.0+20251107 (GCC 14.2.0) |
+| esptool / SCons | `tool-esptoolpy` 5.1.2 / `tool-scons` 4.41101.0 |
+
+Odtworzenie na czystej maszynie: ustawić `PLATFORMIO_CORE_DIR` na pusty katalog i uruchomić
+`pio run -e voxone-bench`; PlatformIO pobiera platformę z URL przypiętego w `platformio.ini`,
+a ona swoje pakiety i toolchain (`tools/` → `packages/`) w wersjach z tabeli. Potem
+`scripts/pio_env_check.py` musi dać `OK`: sprawdza wersje i SHA-256 `liblwip.a` oraz
+`sdkconfig.h` wariantu `qio_opi` (lwIP: 16 gniazd, 16 aktywnych TCP). Nie używać
+`custom_sdkconfig` w tym katalogu: pioarduino przebudowuje wtedy biblioteki w miejscu
+(i zapisuje `sdkconfig.<env>` w projekcie). Warianty eksperymentalne (np. inna konfiguracja
+lwIP) — tylko we własnym katalogu core i kopii projektu, nigdy w `/data/voxone/.pio-core`.
+
 Przed autoryzowanym zapisem wymagaj właściwego profilu i obrazu, świeżej
 weryfikacji SHA/partycji, backupu obejmującego dane zagrożone operacją,
 procedury powrotu, preflight i readback. Pełny erase lub zapis NVS/SPIFFS

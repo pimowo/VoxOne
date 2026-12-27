@@ -3,6 +3,7 @@
 #if VOXONE_BENCH_PROVISIONING
 
 #include <Arduino.h>
+#include <esp_event.h>
 #include <esp_netif.h>
 #include <esp_wifi.h>
 #include <esp_netif_net_stack.h>
@@ -64,6 +65,87 @@ netif_input_fn gIn = nullptr;
 netif_linkoutput_fn gOut = nullptr;
 uint32_t gTxRun = 0;  // refused frames in a row (under gMux)
 uint32_t gTxRunStartMs = 0;
+
+// Wi-Fi driver events (VOX-GEN2-18): counted under gMux, printed at once as NETWEV.
+struct WifiEvents {
+  uint32_t beaconTimeouts = 0;
+  uint32_t disconnects = 0;
+  uint32_t channelChanges = 0;
+  uint32_t rssiLow = 0;
+  uint8_t lastReason = 0;
+  uint8_t channel = 0;
+};
+WifiEvents gW;
+bool gEventsRegistered = false;
+
+const char* psName(wifi_ps_type_t ps) {
+  switch (ps) {
+    case WIFI_PS_NONE: return "none";
+    case WIFI_PS_MIN_MODEM: return "min";
+    case WIFI_PS_MAX_MODEM: return "max";
+    default: return "unknown";
+  }
+}
+
+void onWifiEvent(void*, esp_event_base_t, int32_t id, void* data) {
+  const uint32_t now = millis();
+  switch (id) {
+    case WIFI_EVENT_STA_BEACON_TIMEOUT:
+      portENTER_CRITICAL(&gMux);
+      ++gW.beaconTimeouts;
+      portEXIT_CRITICAL(&gMux);
+      Serial.printf("NETWEV t=%lu ev=beacon_timeout\n", static_cast<unsigned long>(now));
+      return;
+    case WIFI_EVENT_STA_DISCONNECTED: {
+      const uint8_t reason = data ? static_cast<const wifi_event_sta_disconnected_t*>(data)->reason : 0;
+      portENTER_CRITICAL(&gMux);
+      ++gW.disconnects;
+      gW.lastReason = reason;
+      portEXIT_CRITICAL(&gMux);
+      Serial.printf("NETWEV t=%lu ev=disconnected reason=%u\n", static_cast<unsigned long>(now),
+                    static_cast<unsigned>(reason));
+      return;
+    }
+    case WIFI_EVENT_HOME_CHANNEL_CHANGE: {
+      const auto* c = static_cast<const wifi_event_home_channel_change_t*>(data);
+      portENTER_CRITICAL(&gMux);
+      ++gW.channelChanges;
+      if (c) gW.channel = c->new_chan;
+      portEXIT_CRITICAL(&gMux);
+      Serial.printf("NETWEV t=%lu ev=channel_change old=%u new=%u\n", static_cast<unsigned long>(now),
+                    c ? static_cast<unsigned>(c->old_chan) : 0u, c ? static_cast<unsigned>(c->new_chan) : 0u);
+      return;
+    }
+    case WIFI_EVENT_STA_BSS_RSSI_LOW:
+      portENTER_CRITICAL(&gMux);
+      ++gW.rssiLow;
+      portEXIT_CRITICAL(&gMux);
+      Serial.printf("NETWEV t=%lu ev=rssi_low\n", static_cast<unsigned long>(now));
+      return;
+    case WIFI_EVENT_STA_CONNECTED:
+      Serial.printf("NETWEV t=%lu ev=connected\n", static_cast<unsigned long>(now));
+      return;
+    case WIFI_EVENT_SCAN_DONE:
+      Serial.printf("NETWEV t=%lu ev=scan_done\n", static_cast<unsigned long>(now));
+      return;
+    default:
+      return;
+  }
+}
+
+// Power save of the station; runtime only (lost on reboot), for A/B tests on the bench.
+bool setPs(const char* arg) {
+  wifi_ps_type_t ps;
+  if (std::strcmp(arg, "none") == 0) ps = WIFI_PS_NONE;
+  else if (std::strcmp(arg, "min") == 0) ps = WIFI_PS_MIN_MODEM;
+  else if (std::strcmp(arg, "max") == 0) ps = WIFI_PS_MAX_MODEM;
+  else return false;
+  const esp_err_t e = esp_wifi_set_ps(ps);
+  wifi_ps_type_t now = WIFI_PS_NONE;
+  esp_wifi_get_ps(&now);
+  Serial.printf("NETPS set=%s err=%d ps=%s\n", arg, static_cast<int>(e), psName(now));
+  return true;
+}
 
 using frame::be16;
 using frame::raw32;
@@ -206,9 +288,15 @@ bool matches(const char* line, size_t len, const char* cmd) {
   return len == n && std::memcmp(line, cmd, n) == 0;
 }
 
-int rssi() {  // current signal of the access point, 0 = not associated
+struct ApInfo {
+  int rssi = 0;  // 0 = not associated
+  uint8_t channel = 0;
+  uint8_t second = 0;
+};
+ApInfo apInfo() {
   wifi_ap_record_t ap{};
-  return esp_wifi_sta_get_ap_info(&ap) == ESP_OK ? ap.rssi : 0;
+  if (esp_wifi_sta_get_ap_info(&ap) != ESP_OK) return {};
+  return ApInfo{ap.rssi, ap.primary, static_cast<uint8_t>(ap.second)};
 }
 
 void printCounters() {
@@ -218,11 +306,18 @@ void printCounters() {
   const Counters c = gC;
   const uint32_t written = gWritten, dumped = gDumped;
   const uint8_t peers = gPeerCount;
+  const WifiEvents w = gW;
   portEXIT_CRITICAL(&gMux);
+  const ApInfo ap = apInfo();
+  wifi_ps_type_t ps = WIFI_PS_NONE;
+  const bool psOk = esp_wifi_get_ps(&ps) == ESP_OK;
+  wifi_config_t cfg{};
+  const uint16_t listen = esp_wifi_get_config(WIFI_IF_STA, &cfg) == ESP_OK ? cfg.sta.listen_interval : 0;
   Serial.printf("NETTRACE installed=%d syn_in=%lu syn_rep=%lu synack=%lu bare_ack=%lu rst=%lu unanswered=%lu "
                 "max_reply_ms=%lu arp_req_in=%lu arp_rep_out=%lu arp_req_out=%lu arp_rep_in=%lu records=%lu "
                 "pending_dump=%lu peers=%u tx=%lu tx_err=%lu tx_err_run_max=%lu tx_err_span_ms=%lu tx_err_last=%ld "
-                "rssi=%d uptime_ms=%lu\n",
+                "rssi=%d chan=%u chan2=%u ps=%s listen=%u bcn_timeout=%lu disc=%lu disc_reason=%u chan_change=%lu "
+                "rssi_low=%lu uptime_ms=%lu\n",
                 gNetif != nullptr ? 1 : 0, static_cast<unsigned long>(c.synIn), static_cast<unsigned long>(c.synRepeat),
                 static_cast<unsigned long>(c.synAck), static_cast<unsigned long>(c.bareAck),
                 static_cast<unsigned long>(c.rst), static_cast<unsigned long>(c.unanswered),
@@ -232,7 +327,11 @@ void printCounters() {
                 static_cast<unsigned long>(written - dumped), static_cast<unsigned>(peers),
                 static_cast<unsigned long>(c.txFrames), static_cast<unsigned long>(c.txErrors),
                 static_cast<unsigned long>(c.txErrRunMax), static_cast<unsigned long>(c.txErrSpanMaxMs),
-                static_cast<long>(c.txErrLast), rssi(), static_cast<unsigned long>(now));
+                static_cast<long>(c.txErrLast), ap.rssi, static_cast<unsigned>(ap.channel),
+                static_cast<unsigned>(ap.second), psOk ? psName(ps) : "?", static_cast<unsigned>(listen),
+                static_cast<unsigned long>(w.beaconTimeouts), static_cast<unsigned long>(w.disconnects),
+                static_cast<unsigned>(w.lastReason), static_cast<unsigned long>(w.channelChanges),
+                static_cast<unsigned long>(w.rssiLow), static_cast<unsigned long>(now));
 }
 
 void dumpSyn() {
@@ -298,6 +397,10 @@ void dumpTimeWait() {
 }  // namespace
 
 void ensureInstalled() {
+  if (!gEventsRegistered) {
+    gEventsRegistered =
+        esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, onWifiEvent, nullptr) == ESP_OK;
+  }
   esp_netif_t* e = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
   if (e == nullptr) return;
   netif* n = static_cast<netif*>(esp_netif_get_netif_impl(e));
@@ -334,6 +437,26 @@ bool benchCommand(const char* line, size_t len) {
   }
   if (matches(line, len, "VXNET1 tw")) {
     dumpTimeWait();
+    return true;
+  }
+  if (matches(line, len, "VXNET1 ps")) {
+    wifi_ps_type_t ps = WIFI_PS_NONE;
+    const esp_err_t e = esp_wifi_get_ps(&ps);
+    Serial.printf("NETPS err=%d ps=%s\n", static_cast<int>(e), psName(ps));
+    return true;
+  }
+  static constexpr char kPs[] = "VXNET1 ps ";
+  if (len > sizeof(kPs) - 1 && std::memcmp(line, kPs, sizeof(kPs) - 1) == 0) {
+    char arg[8] = {};
+    size_t n = len - (sizeof(kPs) - 1);
+    while (n > 0 && (line[sizeof(kPs) - 1 + n - 1] == '\r' || line[sizeof(kPs) - 1 + n - 1] == ' ')) --n;
+    if (n >= sizeof(arg)) return false;
+    std::memcpy(arg, line + sizeof(kPs) - 1, n);
+    return setPs(arg);
+  }
+  if (matches(line, len, "VXNET1 wifistat")) {
+    const esp_err_t e = esp_wifi_statis_dump(static_cast<uint32_t>(WIFI_STATIS_ALL));
+    Serial.printf("NETWSTAT err=%d\n", static_cast<int>(e));
     return true;
   }
   return false;
