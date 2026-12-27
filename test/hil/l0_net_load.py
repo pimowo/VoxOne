@@ -208,6 +208,8 @@ class Run:
                 r = hl.read_response(s, buf)
                 on += 1
                 rec.update(status=r.status, total_ms=round((time.monotonic() - t0) * 1000, 1), conn=conn, on_conn=on)
+                if r.status != 200:  # same fields as request(): a 503 must carry its code and Retry-After
+                    rec.update(code=_code(r.body), retry_after=r.header("retry-after") or None)
                 if audio_monitor and r.status == 200:
                     try:
                         d = json.loads(r.body)

@@ -55,6 +55,9 @@ def wait_applied(d: L0, ticket: int, want_state: str, station=None, timeout=25.0
     last = None
     while time.monotonic() - t0 < timeout:
         a = audio(d)
+        if not isinstance(a, dict) or "requests" not in a:  # e.g. 503 server_busy under load: poll again
+            time.sleep(0.25)
+            continue
         last = a
         if a["requests"]["applied"] >= ticket and a["state"] == want_state and (
                 station is None or a["radio"]["stationId"] == station):
