@@ -257,9 +257,9 @@ void workerTask(void*) {
   uint32_t id = 0;
   Query q;
   while (gService != nullptr && gService->takeJob(id, q)) {
-    Mirror override{};
     ClientConfig c = cfg;
 #if VOXONE_BENCH_PROVISIONING
+    Mirror override{};  // must outlive runSearch() below: c.mirrors points at it
     static char name[sizeof(gOverrideName)];
     static char connect[sizeof(gOverrideConnect)];
     {

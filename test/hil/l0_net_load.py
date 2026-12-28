@@ -14,7 +14,11 @@ the load runs. Clients (all threads):
   ka       one keep-alive connection (GET /api/v2/audio, also the audio continuity monitor)
   authd    one keep-alive connection with the session (GET /api/v2/stations)
   burst    every BURST_S, BURST_N parallel new connections at once
-  ws0..2   WebSocket readers; ws_slow reads nothing (small window: the server closes it, 4003/4002)
+  ws0..2   WebSocket readers; ws_slow reads nothing (small window: the server closes it, 4003/4002).
+           A BrokenPipeError of ws_slow on a send (the pong to a buffered ping) after the server
+           closed it without the close frame reaching the full window counts as expected only when
+           the device console shows "WS event=close ... code=4003 reason=slow_consumer" while that
+           connection was open: apply_device_slow_closes() (VOX-GEN2-19); any other error fails.
   ws_churn reconnects, sends an oversized and an unmasked frame (1009 / 1002 expected), reconnects
   ws_fifth a fifth stream every 60 s: 503 ws_limit expected while four are open
   search   Radio Browser searches (one at a time, a second query at once: 429), sometimes a result
@@ -30,8 +34,10 @@ continuity, WebSocket close codes and search outcomes; verdict() applies the acc
 
 from __future__ import annotations
 
+import calendar
 import json
 import random
+import re
 import socket
 import subprocess
 import threading
@@ -292,7 +298,10 @@ class Run:
                          total_ms=round((time.monotonic() - t0) * 1000, 1))
             except (OSError, ConnectionError) as ex:
                 err = "timeout" if isinstance(ex, (socket.timeout, TimeoutError)) else type(ex).__name__
-                self.add(client, kind="ws_error", err=err, total_ms=round((time.monotonic() - t0) * 1000, 1))
+                extra = {}
+                if slow and isinstance(ex, BrokenPipeError):  # only a send can raise it (recv maps it to Closed)
+                    extra = {"op": "send", "t_open": round(t, 3), "needs_device_close": True}
+                self.add(client, kind="ws_error", err=err, total_ms=round((time.monotonic() - t0) * 1000, 1), **extra)
             finally:
                 if c is not None:
                     with self.lock:
@@ -488,6 +497,44 @@ def _pct(v, p):
     return hl.pct(v, p)
 
 
+WS_CLOSE_RE = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(\.\d+)?Z WS event=close id=(\d+) code=(\d+) "
+                         r"reason=(\w+)")
+SLOW_CLOSE_TOL_S = 2.0  # host/bridge clock offset and console latency
+
+
+def device_slow_closes(lines, t0_wall: float, bridge_minus_host_s: float = 0.0) -> list[dict]:
+    """Server closes of slow WebSocket readers from bridge-timestamped console lines, as seconds from
+    the run start on the host clock (t0_wall = host wall time of event t=0)."""
+    out = []
+    for line in lines:
+        m = WS_CLOSE_RE.match(line)
+        if not m or m.group(4) != "4003" or m.group(5) != "slow_consumer":
+            continue
+        wall = calendar.timegm(time.strptime(m.group(1), "%Y-%m-%dT%H:%M:%S")) + float(m.group(2) or 0)
+        out.append({"id": int(m.group(3)), "t": round(wall - bridge_minus_host_s - t0_wall, 3)})
+    return out
+
+
+def apply_device_slow_closes(r: Run, closes: list[dict], tol_s: float = SLOW_CLOSE_TOL_S) -> list[dict]:
+    """Mark a ws_slow BrokenPipeError on send as expected when the device closed a slow reader (4003
+    slow_consumer) between that connection's open and the error; each device close confirms one
+    error. Returns one record per candidate error (confirmed or not)."""
+    free = sorted(closes, key=lambda c: c["t"])
+    out = []
+    with r.lock:
+        for e in r.events:
+            if not (e.get("needs_device_close") and e["client"] == "ws_slow" and e.get("err") == "BrokenPipeError"
+                    and e.get("op") == "send"):
+                continue
+            hit = next((c for c in free if e["t_open"] - tol_s <= c["t"] <= e["t"] + tol_s), None)
+            if hit is not None:
+                free.remove(hit)
+                e["expected"] = True
+                e["device_close_id"] = hit["id"]
+            out.append({"t_open": e["t_open"], "t": e["t"], "device_close": hit})
+    return out
+
+
 def summarize(r: Run) -> dict:
     with r.lock:
         ev = list(r.events)
@@ -528,6 +575,8 @@ def summarize(r: Run) -> dict:
                                 and not e.get("expected")],
                  "slow_closed_codes": dict(Counter(str(e.get("code")) for e in wsev if e["client"] == "ws_slow"
                                                    and e["kind"] == "ws_closed")),
+                 "slow_send_after_close": [{"t_open": e["t_open"], "t": e["t"], "device_close_id": e.get("device_close_id")}
+                                           for e in wsev if e.get("needs_device_close")],
                  "churn_cases": dict(Counter(f"{e['case']}:{e['code']}" for e in wsev if e["kind"] == "ws_case")),
                  "churn_bad": [_brief(e) for e in wsev if e["kind"] == "ws_case" and not e.get("ok")],
                  "fifth": dict(Counter(f"{e.get('status')}:{e.get('code')}" for e in wsev if e["client"] == "ws_fifth"))}

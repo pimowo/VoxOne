@@ -129,8 +129,8 @@ ten kod nie istnieje. Wersjonowanie i checkpointy: [gen2/VERSIONING.md](gen2/VER
   VoxOneHA (osobne repo) dostosować według `docs/gen2/SUPPLEMENT_AUDIT.md` §2.4; przed Stable
   obowiązkowy test z prawdziwym HA.
 - [ ] <a id="g2-upstream"></a> **G2-UPSTREAM** Przy każdej aktualizacji ESP32-audioI2S sprawdzić
-  kryteria usunięcia P0–P11 z [rejestru](../third_party/UPSTREAM-AUDIO.md); defekty P2, P4, P5,
-  P7, P8 są nadal w upstream master 60148c1. Zgłoszenia upstream tylko po decyzji OWNER.
+  kryteria usunięcia P0–P12 z [rejestru](../third_party/UPSTREAM-AUDIO.md); defekty P2, P4, P5,
+  P7, P8, P12 są nadal w upstream master 60148c1. Zgłoszenia upstream tylko po decyzji OWNER.
 
 
 ## VU — następne prace po audycie read-only 2026-11-26

@@ -29,6 +29,7 @@
     {"path": "test/py/test_bench_provisioning_gate.py", "kind": "python", "gate": "host", "area": "net"},
     {"path": "test/py/test_bench_audio_gate.py", "kind": "python", "gate": "host", "area": "audio"},
     {"path": "test/py/test_l0_radio_eval.py", "kind": "python", "gate": "host", "area": "radio"},
+    {"path": "test/py/test_l0_net_load.py", "kind": "python", "gate": "host", "area": "net"},
     {"path": "test/py/test_search_tls_policy.py", "kind": "python", "gate": "host", "area": "search"},
     {"path": "test/http/test_api_http.py", "kind": "http", "gate": "host", "area": "api"},
     {"path": "test/http/test_auth_http.py", "kind": "http", "gate": "host", "area": "auth"},

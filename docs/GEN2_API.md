@@ -263,6 +263,14 @@ Błąd wartości ustawienia ma dodatkowo pole `field` (nazwa klucza API), np.
     połączenie czeka w kolejce `listen`: najwyżej opóźnienie (ponowienie SYN), bez resetu.
     Limitów lwIP (`CONFIG_LWIP_MAX_SOCKETS`, `CONFIG_LWIP_MAX_ACTIVE_TCP` = 16) nie zmieniono: są
     wkompilowane w gotowe biblioteki Arduino-ESP32.
+  - **Granice użycia (VOX-GEN2-18/19, decyzja architekta):** normalne użycie to kilka paneli WWW
+    i klient HA (do 4 WebSocket) oraz zwykły REST. Skrajna seria nowych równoległych połączeń
+    (L0: 12 SYN naraz obok 4 WS) może czekać na ponowienie SYN (pierwszy SYN odpada bez
+    odpowiedzi przy pełnej kolejce `listen` albo puli 16 PCB, ponowienie po 1 s dostaje SYN-ACK)
+    albo dostać `503 server_busy` z `Retry-After: 1` — bez resetów i bez utraty nawiązanych
+    połączeń. Backlog 4 i 16/16 zostają: lwIP 24/24 (przebudowane biblioteki) nie usunęło
+    opóźnień i pogorszyło RTT oraz liczbę 503, a backlog 8 zamieniał opóźnienia w resety
+    (`ECONNABORTED`).
   - **Odzyskiwanie slotu:** czekające połączenie przejmuje slot połączenia keep-alive
     bezczynnego co najmniej 1 s (najdłużej bezczynnego). Aktywny poller nie traci więc
     połączenia.
@@ -871,11 +879,14 @@ Usługa audio startuje, gdy efektywny `audio_out` = `pcm5102a` (mechanizm `svc.a
 domyślny dla `voxone-bench`); `audio_none` = brak usługi (`AUDIO service=off`,
 `services.audio_out = absent`).
 
-Biblioteka ESP32-audioI2S 4.0.1 + P0–P11 jest materializowana przy buildzie przez
+Biblioteka ESP32-audioI2S 4.0.1 + P0–P12 jest materializowana przy buildzie przez
 `scripts/audio_lib.py` (`audio_patchset.py apply` do `.pio/audioi2s`, ponowne użycie tylko przy
 zgodnym hashu drzewa z locka; bez pobierania z sieci). P10 zamienia komunikaty biblioteki o
 nieobsługiwanym `Content-Type` (HTML i nieznane typy; INFO/WARN) na `LOGE "unsupported content
-type"` widoczny przy `CORE_DEBUG_LEVEL=1` ([rejestr](../third_party/UPSTREAM-AUDIO.md)).
+type"` widoczny przy `CORE_DEBUG_LEVEL=1` ([rejestr](../third_party/UPSTREAM-AUDIO.md)). P12
+wypełnia cały pierścień DMA I2S po starcie źródła i po każdym opróżnieniu kolejki (wcześniej
+biblioteka zostawiała zapas 0–3 buforów, przez co opóźnienia `AudioTask` dawały przerwy); koszt:
+do ok. 80 ms większego opóźnienia wyjścia raz przy starcie.
 `firmware/audio/`:
 
 - `audio_engine` — czysta maszyna stanów z wstrzykiwanym zegarem:
