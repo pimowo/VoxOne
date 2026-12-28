@@ -12,6 +12,10 @@ Wersja rozwojowa (VOX-GEN2-17…19, G2-NET-STALL / G2-AUDIO): stabilność serwe
 obciążeniem i ciągłość wyjścia I2S. Nadal etap rozwojowy, nie wydanie Stable. Zostają: odsłuch
 i ocena wizualna przez OWNERA, ponawianie SYN przy skrajnej serii nowych połączeń i
 nieodtworzony incydent utraty ramek z GEN2-17 ([docs/TODO.md](docs/TODO.md), G2-NET, G2-AUDIO).
+HIL L0 obrazu 2.0.5 (`0ffa57a`, VOX-GEN2-19, 2 h obciążenia mieszanego w trzech przebiegach):
+niedobór I2S przy ciągłym odtwarzaniu obok 4 WS 0, w stanie ustalonym pod obciążeniem mieszanym
+na stacjach testowych 0 (poza jedną przerwą 27 ms 3–4 s po starcie stacji), przerwy startowe
+0,38–0,53 na start (wcześniej 1,8–2,1); 0 resetów klientów, `accept_err=0`, bez paniki i WDT.
 
 ### Fixed
 
@@ -21,6 +25,11 @@ nieodtworzony incydent utraty ramek z GEN2-17 ([docs/TODO.md](docs/TODO.md), G2-
   po 5,3 ms) i każde opóźnienie zadania audio dawało przerwę. P12 wypełnia cały pierścień DMA
   (`DMA_DESC_NUM - 1`); koszt do ok. 80 ms większego opóźnienia raz przy starcie. Bez zmian API,
   dekoderów i rozmiarów buforów ([third_party/UPSTREAM-AUDIO.md](third_party/UPSTREAM-AUDIO.md)).
+- Panel, „Wyszukaj”: „Anuluj” kliknięte przed pierwszą odpowiedzią urządzenia na start
+  wyszukiwania nic nie robiło, więc wyszukiwanie trwało do limitu czasu. Przycisk działa teraz od
+  chwili pokazania. Spóźniona odpowiedź nie wznawia odpytywania i nie nadpisuje „Anulowano”.
+  Usterkę wykrył niestabilny test `test/web/search_chromium.test.mjs` (4 na 40 przebiegów), który
+  teraz sprawdza oba przypadki deterministycznie.
 - Ostrzeżenie kompilatora w buildzie bez funkcji bench (`search_esp.cpp`).
 - Brak odpowiedzi do 15 s na nowe połączenie HTTP/WS (VOX-GEN2-17, L0: `search_listen`,
   `ws_load`). Gdy urządzenie zamknęło połączenie pierwsze (np. WebSocket), jego PCB lwIP trwał
