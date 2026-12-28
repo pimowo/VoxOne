@@ -6,7 +6,7 @@ Wersja: [VERSION](VERSION) (zasady: [docs/gen2/VERSIONING.md](docs/gen2/VERSIONI
 Nowe, czyste firmware VoxOne dla ESP32-S3. Stan **M3b-1**: szkielet platformy, start, panel
 ST7796S z wzorem testowym orientacji, partycja danych LittleFS, wersjonowana konfiguracja
 sprzętu (format v2), katalog możliwości w zakresie Stable, API v2 i strona „Sprzęt” (tylko
-odczyt) oraz usługa radia internetowego (ESP32-audioI2S 4.0.1 + P0–P11, PCM5102A domyślnie)
+odczyt) oraz usługa radia internetowego (ESP32-audioI2S 4.0.1 + P0–P12, PCM5102A domyślnie)
 z klasami błędów, backoffem, czekaniem na sieć i watchdogiem postępu, sterowana na stanowisku
 z konsoli USB — opis w [docs/GEN2_API.md](docs/GEN2_API.md). Brak wejść, menu, BT, DLNA i
 zapisu przez sieć — te warstwy powstają w kolejnych etapach (lista prac:
@@ -32,7 +32,7 @@ opisują GEN1 (wyjątek: `GEN2_API.md`). `reference/` jest tylko do odczytu.
 | `firmware/audio/` | silnik odtwarzania (polityka błędów, backoff, watchdog), kontroler poleceń, adapter ESP32-audioI2S, usługa audio, polecenia konsoli `VXAUDIO1` (tylko `voxone-bench`) |
 | `firmware/app/` | `setup()/loop()`, wersja, rejestr mechanizmów, wzór testowy |
 | `web/` | strona „Sprzęt” (HTML/CSS/JS, bez frameworków), osadzana przy buildzie |
-| `third_party/` | upstream ESP32-audioI2S 4.0.1 bez zmian + seria P0–P11 ([rejestr](third_party/UPSTREAM-AUDIO.md)) |
+| `third_party/` | upstream ESP32-audioI2S 4.0.1 bez zmian + seria P0–P12 ([rejestr](third_party/UPSTREAM-AUDIO.md)) |
 | `partitions/` | tablica partycji 16 MB (OTA app0/app1, NVS, dane; bez coredump) |
 | `test/` | testy GEN2 i ich [manifest](test/README.md) |
 | `scripts/` | `gen2_tests.py` (brama testów), `embed_web.py`, `build_id.py`, `bench_secret.py` (sekret Wi-Fi stanowiska → linia konsoli), `audio_patchset.py`, `audio_lib.py` (biblioteka audio do buildu), narzędzia stanowiska HIL |

@@ -55,8 +55,12 @@
     {
       "file": "0011-i2s-tx-queue-overflow-hook.patch",
       "sha256": "d7c1faf623ca8281310a3c1a1b2bc29d8f7a561fc42f1894515c31aa3c4dcb9a"
+    },
+    {
+      "file": "0012-full-dma-lead.patch",
+      "sha256": "4095cffce9b7a704fb67fea66004aaabd1abb86efe9d4c82b982b9d4a03c1e07"
     }
   ],
-  "patchedTree": "9b89f973314ee9e0c8e25e0450c6e0b13acda5153769cc2d1de7cdb97affba87",
+  "patchedTree": "9c65a2c4ba530cbfac439d36db57c0e9d266cd452b173f7808723fd1114b57e7",
   "patchedFiles": 42
 }

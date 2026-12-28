@@ -1,0 +1,40 @@
+VOXONE-P12 (VOX-GEN2-19, OWNER consent 2026-12-28): full DMA lead after a source start / empty run
+Base: tag 4.0.1 (5bf3392) + P0..P11.
+Cause: playChunk() counts free I2S DMA buffers in m_dmaFreeDesc (+1 per on_sent in the ISR, -1 per
+  buffer written) and writes only while it is > 0. At the first chunk of a source and after an
+  "empty run" (more completions than buffers, i.e. the ring ran dry) it sets the count to 0,
+  although every buffer of the idle ring is free. From then on exactly one buffer is written per
+  completed buffer, so the lead over the DMA stays at the size of the last starvation (0..3
+  buffers, <= 16 ms at 48 kHz) and any AudioTask delay longer than one buffer is a gap.
+  L0 VOX-GEN2-18 (P11 counter, 5ba56ff, 30 min mixed load): 22..31 buffers / 17..29 gaps of
+  1..3 buffers in steady state, 122..145 gaps within 3 s of a source start per run.
+Fix: both places set the count to DMA_DESC_NUM - 1 = length of the driver's free-buffer queue
+  (esp_driver_i2s i2s_common.c: msg_queue = desc_num - 1), so the ring is filled as far as decoded
+  data allows. Nothing else changes: no API, no decoder, no buffer sizes; the existing guards stay
+  (i2s_channel_write timeout 10 ms, bytesConsumed == 0 -> count down and break).
+Assumption: after the first chunk and after an empty run the DMA ring holds no unsent data.
+  If the count overestimates, i2s_channel_write blocks up to 10 ms and the loop breaks.
+Cost: up to DMA_DESC_NUM - 1 buffers (~80 ms at 48 kHz) more output latency once per start.
+Test: L0 HIL (VOX-GEN2-18 e1, VOX-GEN2-19): i2s_underrun_buf/gaps steady state and i2s_start_*.
+Removal: upstream keeps the DMA ring filled after a start/underrun (or exposes the lead).
+
+diff --git a/src/Audio.cpp b/src/Audio.cpp
+--- a/src/Audio.cpp
++++ b/src/Audio.cpp
+@@ -3875,14 +3875,14 @@ void Audio::playChunk() {
+ 
+     if (m_f_firstChunkCall) {
+         m_f_firstChunkCall = false;
+-        m_dmaFreeDesc = 0;
++        m_dmaFreeDesc = settings.DMA_DESC_NUM - 1; // VOXONE-P12: the idle ring is free, fill it (was 0)
+         m_audio_items.mute = m_f_mute;
+     }
+     bool continueI2S = true;
+     m_plCh.err = ESP_OK;
+ 
+     if (SamplesBuff.bufferFilled()) {
+-        if (m_dmaFreeDesc.load(std::memory_order_acquire) > settings.DMA_DESC_NUM) m_dmaFreeDesc = 0; // empty run
++        if (m_dmaFreeDesc.load(std::memory_order_acquire) > settings.DMA_DESC_NUM) m_dmaFreeDesc = settings.DMA_DESC_NUM - 1; // VOXONE-P12: empty run: every buffer is free (was 0)
+ 
+         while (m_dmaFreeDesc.load(std::memory_order_acquire) > 0) { // m_dmaFreeDesc is atomic!
+ 

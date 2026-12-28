@@ -1,4 +1,4 @@
-"""Host test: vendored ESP32-audioI2S = upstream 4.0.1 + exactly P0-P11 (scripts/audio_patchset.py).
+"""Host test: vendored ESP32-audioI2S = upstream 4.0.1 + exactly P0-P12 (scripts/audio_patchset.py).
 
 Run: python3 -I -m unittest discover -s test/py -v
 """
@@ -37,7 +37,7 @@ class AudioPatchsetTest(unittest.TestCase):
         self.assertEqual(lock["tag"], "4.0.1")
         self.assertEqual(lock["commit"], "5bf339285bf681d8be2cc84a5f7529a12f2f7514")
         self.assertEqual([p["file"][:4] for p in lock["patches"]],
-                         [f"{i:04d}" for i in range(12)])
+                         [f"{i:04d}" for i in range(13)])
 
     def test_apply_writes_the_locked_tree(self):
         out = Path(self._tmp.name) / "out"
@@ -55,7 +55,7 @@ class AudioPatchsetTest(unittest.TestCase):
         self.assertRejected(patch.name)
 
     def test_extra_patch_is_rejected(self):
-        (self.repo / ap.PATCHES / "0012-extra.patch").write_text("")
+        (self.repo / ap.PATCHES / "0013-extra.patch").write_text("")
         self.assertRejected("patch directory")
 
     def test_missing_patch_is_rejected(self):

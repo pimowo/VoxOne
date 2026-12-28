@@ -1,6 +1,6 @@
 // VoxOne GEN2 boot image (M2b): platform facts, board check, data partition, hardware config and
 // capability catalog, ST7796S orientation test pattern, read-only HTTP API v2 + "Sprzęt" page.
-// M3a: AudioService (ESP32-audioI2S 4.0.1+P0-P11, PCM5102A) plays one HTTP stream on request;
+// M3a: AudioService (ESP32-audioI2S 4.0.1+P0-P12, PCM5102A) plays one HTTP stream on request;
 // no input, menu or write path over the network. Wi-Fi only on voxone-bench, from credentials
 // given on the USB console into RAM for one boot (net/bench_provisioning.h); bench audio
 // control on the same console (audio/bench_audio_commands.h).
@@ -673,7 +673,7 @@ void setup() {
     voxone::audio::ServiceConfig acfg;
     acfg.initialVolume = levels.view().output;
     audioUp = voxone::audio::begin(gBoard.audioOut, acfg, networkUp, printLine);
-    Serial.printf("AUDIO service=%s lib=ESP32-audioI2S-4.0.1+P0-P11 i2s=bclk%d,lrck%d,dout%d audio_task_core=%u "
+    Serial.printf("AUDIO service=%s lib=ESP32-audioI2S-4.0.1+P0-P12 i2s=bclk%d,lrck%d,dout%d audio_task_core=%u "
                   "audio_task_stack=%d ctl_core=%u volume=%u\n",
                   audioUp ? "ready" : "failed", gBoard.audioOut.bclk, gBoard.audioOut.lrck, gBoard.audioOut.dout,
                   static_cast<unsigned>(acfg.audioTaskCore), AUDIO_TASK_STACK_SIZE,

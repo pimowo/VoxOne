@@ -1,4 +1,4 @@
-"""Verify or materialise ESP32-audioI2S = pristine upstream 4.0.1 + exactly the P0-P11 series.
+"""Verify or materialise ESP32-audioI2S = pristine upstream 4.0.1 + exactly the P0-P12 series.
 
   python3 -I scripts/audio_patchset.py verify            # exit 0 only if everything matches
   python3 -I scripts/audio_patchset.py apply --out DIR   # write the verified patched tree to DIR
