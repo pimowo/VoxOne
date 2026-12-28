@@ -6,8 +6,22 @@ kodu jest w pliku [VERSION](VERSION); każdy wpis ma tag git o tej samej nazwie.
 
 ## [Unreleased]
 
+## [2.0.5] - 2026-12-28
+
+Wersja rozwojowa (VOX-GEN2-17…19, G2-NET-STALL / G2-AUDIO): stabilność serwera HTTP/WS pod
+obciążeniem i ciągłość wyjścia I2S. Nadal etap rozwojowy, nie wydanie Stable. Zostają: odsłuch
+i ocena wizualna przez OWNERA, ponawianie SYN przy skrajnej serii nowych połączeń i
+nieodtworzony incydent utraty ramek z GEN2-17 ([docs/TODO.md](docs/TODO.md), G2-NET, G2-AUDIO).
+
 ### Fixed
 
+- Przerwy w dźwięku przy starcie źródła i pod obciążeniem (VOX-GEN2-19, łatka biblioteki P12).
+  ESP32-audioI2S po pierwszym fragmencie źródła i po każdym opróżnieniu kolejki DMA ustawiał
+  licznik wolnych buforów na 0, więc zapas wyjścia był równy ostatniemu niedoborowi (0–3 bufory
+  po 5,3 ms) i każde opóźnienie zadania audio dawało przerwę. P12 wypełnia cały pierścień DMA
+  (`DMA_DESC_NUM - 1`); koszt do ok. 80 ms większego opóźnienia raz przy starcie. Bez zmian API,
+  dekoderów i rozmiarów buforów ([third_party/UPSTREAM-AUDIO.md](third_party/UPSTREAM-AUDIO.md)).
+- Ostrzeżenie kompilatora w buildzie bez funkcji bench (`search_esp.cpp`).
 - Brak odpowiedzi do 15 s na nowe połączenie HTTP/WS (VOX-GEN2-17, L0: `search_listen`,
   `ws_load`). Gdy urządzenie zamknęło połączenie pierwsze (np. WebSocket), jego PCB lwIP trwał
   120 s w TIME_WAIT. Klient (Linux) używał tego portu ponownie wcześniej, a lwIP odpowiadał na
@@ -30,12 +44,14 @@ kodu jest w pliku [VERSION](VERSION); każdy wpis ma tag git o tej samej nazwie.
 - HIL `test/hil/l0_net_load.py`: obciążenie mieszane L0 (HTTP keep-alive/close/1.0, sesja, serie,
   4 WS z wolnym czytelnikiem, błędne ramki, wyszukiwania, audio) z pomiarem przestojów. Klient
   keep-alive zapisuje kod i `Retry-After` odpowiedzi innych niż 200; odpytywanie audio pomija
-  odpowiedź `503`.
+  odpowiedź `503`. `BrokenPipeError` wolnego czytelnika WS przy wysyłaniu jest oczekiwany tylko
+  wtedy, gdy konsola urządzenia pokazuje jego zamknięcie `4003 slow_consumer` w czasie trwania
+  tego połączenia (VOX-GEN2-19, test hosta `test/py/test_l0_net_load.py`).
 - Twardy licznik niedoboru I2S (VOX-GEN2-18). Łatka biblioteki P11 rejestruje `on_send_q_ovf`
   sterownika I2S: bufor DMA wysłany bez nowych danych. `AUDIOSTAT` ma pola `i2s_underrun_buf`,
   `i2s_underrun_gaps`, `i2s_start_buf`/`i2s_start_gaps` (pierwsze 3 s źródła), `i2s_ovf`,
   `i2s_buf_frames` i `rate`. Do niedoboru liczą się tylko
-  przerwy w trakcie odtwarzania źródła. Baner `AUDIO service` podaje serię `P0-P11`.
+  przerwy w trakcie odtwarzania źródła. Baner `AUDIO service` podaje serię łatek (`P0-P12`).
 - Obraz bench: zdarzenia sterownika Wi-Fi (`NETWEV`), kanał, oszczędzanie energii i liczniki
   zdarzeń w `NETTRACE`. Komenda `VXNET1 ps none|min|max` przełącza oszczędzanie energii do
   restartu, tylko na potrzeby testu A/B. Komenda `VXNET1 wifistat` wypisuje statystyki
