@@ -100,6 +100,29 @@ async function setupAccount(t, h, base, dataDir) {
 
 const status = "document.getElementById('search-status').textContent";
 
+// In the page: record every request URL (window.__seen) and hold the answer to the next search
+// start (?q=) for 1.5 s after it arrived (window.__startInFlight) - the request itself is sent at
+// once, so the device really starts the search. One shot; a reload removes it.
+const HOLD_START_ANSWER = `(() => {
+  const real = window.fetch;
+  let hold = true;
+  window.__seen = [];
+  window.__startInFlight = false;
+  window.fetch = async (...a) => {
+    const url = String(a[0]);
+    window.__seen.push(url);
+    const held = hold && url.includes('/stations/search?q=');
+    if (held) { hold = false; window.__startInFlight = true; }
+    const r = await real(...a);
+    if (held) {
+      await new Promise((res) => setTimeout(res, 1500));
+      window.__startInFlight = false;
+    }
+    return r;
+  };
+  return true;
+})()`;
+
 test('panel search: tabs, states, results as text, listen without saving, add, layout', { timeout: 240000 }, async () => {
   const up = await startUpstream();
   const data = mkdtempSync(join(tmpdir(), 'voxone-search-'));
@@ -201,13 +224,22 @@ test('panel search: tabs, states, results as text, listen without saving, add, l
     await h.click('#search-go');
     await t.waitFor(`${status} === 'Brak wyników dla „nic takiego”.'`, 'empty');
     assert.equal(await h.visible('#search-results'), false);
+    // Cancel while the device's answer to the start is still on the way ("Anuluj" is already
+    // shown): the request goes out at once, only its answer reaches the page late. A late 202
+    // must not restart the polling or overwrite "Anulowano".
+    await t.evaluate(HOLD_START_ANSWER);
     up.st.mode = 'slow';
     await h.fill('search-q', 'wolne');
     await h.click('#search-go');
     await t.waitFor(`${status}.startsWith('Szukam')`, 'slow loading');
+    assert.equal(await t.evaluate('window.__startInFlight'), true, 'the start answer is still held');
     await h.click('#search-cancel');
-    await t.waitFor(`${status}.startsWith('Anulowano')`, 'cancelled');
+    await t.waitFor(`${status}.startsWith('Anulowano')`, 'cancelled before the first answer');
     assert.equal(await t.evaluate("document.getElementById('search-go').disabled"), false);
+    await t.waitFor('window.__startInFlight === false', 'held start answer delivered');
+    await sleep(900);  // > pollMs: a poll the late answer started would be visible by now
+    assert.equal(await t.evaluate(`${status}.startsWith('Anulowano')`), true, 'late start answer ignored');
+    assert.equal(await t.evaluate("window.__seen.some((u) => u.includes('stations/search?id='))"), false, 'no poll after cancel');
     await h.fill('search-q', 'inne');
     await h.click('#search-go');
     await t.waitFor(`/Trwa poprzednie wyszukiwanie|nie odpowiedział/.test(${status})`, 'busy while the device finishes', 10000);
@@ -215,6 +247,19 @@ test('panel search: tabs, states, results as text, listen without saving, add, l
     await sleep(3200);  // the device ends the slow search at its deadline
     await h.click('#search-go');
     await t.waitFor(`${status}.startsWith('Wyniki dla „inne”')`, 'works again');
+    // Cancel while polling (the start answered 202, the page polls the search id).
+    up.st.mode = 'slow';
+    await t.evaluate('window.__seen = []');
+    await h.fill('search-q', 'wolne');
+    await h.click('#search-go');
+    await t.waitFor("window.__seen.some((u) => u.includes('stations/search?id='))", 'slow search polled');
+    await h.click('#search-cancel');
+    await t.waitFor(`${status}.startsWith('Anulowano')`, 'cancelled while polling');
+    assert.equal(await t.evaluate("document.getElementById('search-go').disabled"), false);
+    up.st.mode = 'ok';
+    await sleep(3200);  // the device ends the slow search at its deadline
+    await h.click('#search-go');
+    await t.waitFor(`${status}.startsWith('Wyniki dla „wolne”')`, 'works after a cancelled poll');
 
     // Phone: no horizontal scroll, long names wrap.
     await t.viewport(390, 844, true);

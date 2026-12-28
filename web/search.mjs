@@ -15,7 +15,7 @@ const CLIENT_LIMIT_MS = 30000;  // the device ends a search within its own deadl
 export function createSearch({ rest, toast }) {
   let state = {};
   let search = null;      // last finished search answer { search, results }
-  let running = null;     // { gen, id, query }
+  let running = null;     // { gen, id, query }; id is null until the device answers the start
   let gen = 0;
   let played = null;      // { searchId, index } of the last "Odtwórz" on a result not saved
   let changes = null;
@@ -84,11 +84,12 @@ export function createSearch({ rest, toast }) {
     }
     const query = raw.replace(/\s+/g, ' ').trim();
     const g = ++gen;
+    running = { gen: g, id: null, query };  // "Anuluj" is shown from now on: it must work before the first answer too
     busy(true);
     status('Szukam w katalogu stacji…');
     const country = ui.country.value;
     const r = await rest.get(`/api/v2/stations/search?q=${encodeURIComponent(query)}${country ? `&country=${country}` : ''}`);
-    if (g !== gen) return;
+    if (g !== gen) return;  // cancelled or superseded while the start was in flight
     if (r.status === 202 && Number.isInteger(r.data?.search?.id)) {
       running = { gen: g, id: r.data.search.id, query };
       await poll(g, r.data.search.id, query);

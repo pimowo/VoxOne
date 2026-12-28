@@ -900,6 +900,12 @@ void test_controller_threads_no_parallel_sessions() {
     });
   }
   for (auto& t : clients) t.join();
+  // A last play nothing can supersede: with a starved owner every client play may have been
+  // replaced by a later stop in the same step, so session >= 1 holds only after this one.
+  Error last = Error::Busy;
+  while ((last = ctl.requestPlay(kUrl)) == Error::Busy) std::this_thread::yield();
+  TEST_ASSERT_EQUAL(static_cast<int>(Error::None), static_cast<int>(last));
+  ++plays;
   done = true;
   owner.join();
   TEST_ASSERT_EQUAL_UINT32(0, badState.load());
@@ -907,7 +913,7 @@ void test_controller_threads_no_parallel_sessions() {
   // Every play that was not superseded by a later play/stop in the same step = one session.
   TEST_ASSERT_TRUE(ctl.snapshot().session <= plays.load());
   TEST_ASSERT_TRUE(ctl.snapshot().session >= 1);
-  TEST_ASSERT_EQUAL_UINT32(4 * 400 - busy.load(), ctl.applied());
+  TEST_ASSERT_EQUAL_UINT32(4 * 400 - busy.load() + 1, ctl.applied());
 }
 
 // ---- lab console commands ----
