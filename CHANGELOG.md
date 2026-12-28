@@ -12,10 +12,13 @@ Wersja rozwojowa (VOX-GEN2-17…19, G2-NET-STALL / G2-AUDIO): stabilność serwe
 obciążeniem i ciągłość wyjścia I2S. Nadal etap rozwojowy, nie wydanie Stable. Zostają: odsłuch
 i ocena wizualna przez OWNERA, ponawianie SYN przy skrajnej serii nowych połączeń i
 nieodtworzony incydent utraty ramek z GEN2-17 ([docs/TODO.md](docs/TODO.md), G2-NET, G2-AUDIO).
-HIL L0 obrazu 2.0.5 (`0ffa57a`, VOX-GEN2-19, 2 h obciążenia mieszanego w trzech przebiegach):
+HIL L0 kandydata (`0ffa57a`, VOX-GEN2-19, 2 h obciążenia mieszanego w trzech przebiegach):
 niedobór I2S przy ciągłym odtwarzaniu obok 4 WS 0, w stanie ustalonym pod obciążeniem mieszanym
 na stacjach testowych 0 (poza jedną przerwą 27 ms 3–4 s po starcie stacji), przerwy startowe
 0,38–0,53 na start (wcześniej 1,8–2,1); 0 resetów klientów, `accept_err=0`, bez paniki i WDT.
+Obraz wydania (`34344c3`, po poprawce panelu): pełna regresja M4c/M4b/M4d na L0 (panel i
+wyszukiwarka w Chromium, TLS, restart, factory reset) i 30 min obciążenia mieszanego z tym
+samym wynikiem (4 WS 0/0, stan ustalony 4 bufory w 2 przerwach, przerwy startowe 0,62 na start).
 
 ### Fixed
 

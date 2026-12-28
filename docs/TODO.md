@@ -40,21 +40,24 @@ ten kod nie istnieje. Wersjonowanie i checkpointy: [gen2/VERSIONING.md](gen2/VER
     (obraz `0ffa57a`, przebiegi f1–f3: 30, 30 i 60 min obciążenia mieszanego): ciągłe
     odtwarzanie obok 4 WS 0/0 (6 faz); stan ustalony pod obciążeniem mieszanym na stacjach
     testowych 0, poza jedną przerwą 5 buforów (27 ms) 3–4 s po starcie stacji w f1; przerwy
-    startowe 0,38–0,53 na start źródła (bez P12: 1,8–2,1). Zostają przerwy z braku danych
+    startowe 0,38–0,53 na start źródła (bez P12: 1,8–2,1). Obraz wydania `34344c3` (f4,
+    30 min): 4 WS 0/0, stan ustalony pod obciążeniem mieszanym 4 bufory w 2 przerwach,
+    przerwy startowe 0,62 na start. Zostają przerwy z braku danych
     dalekich stacji z wyszukiwarki (f2: 518 buforów w 3 przerwach na jednej stacji AAC
     64 kbit/s), nie z DMA. Do zrobienia: odsłuch OWNERA (start i przełączanie stacji, brak
     trzasku); większy bufor wejściowy dla dalekich stacji tylko po pomiarze i decyzji;
   - docelowy UI radia. MAX98357A mono pozostaje `planned`.
   Dowody wcześniejsze: M3a `VOXONE-GEN2-07-M3A-20261224T120333Z`; M3b-1
   `VOXONE-GEN2-08-M3B1-20261224T132344Z`; niedobór I2S: pakiety GEN2-18 w [G2-NET](#g2-net) oraz
-  `VOXONE-GEN2-19-P12-20261228T080923Z` (f1–f3).
+  `VOXONE-GEN2-19-P12-20261228T080923Z` (f1–f3), `…-20261228T140301Z` (m4d, f4).
 - [ ] <a id="g2-net"></a> **G2-NET** (G2-NET-STALL) Pozostałość po VOX-GEN2-17/18/19, wydanych
   w 2.0.5. Usunięte i potwierdzone na L0:
   - 15 s zawieszenie na porcie klienta w TIME_WAIT urządzenia (`tw_guard`);
   - resety przy pełnej tablicy gniazd lwIP (budżet gniazd);
   - przyjmowanie połączeń po jednym na obieg.
   Nie wróciły w GEN2-18 (obraz 16: 5 przebiegów po 30 min) ani w GEN2-19 (obraz 2.0.5 z P12:
-  f1–f3, 2 h obciążenia mieszanego): `bare_ack=0`, `rst=0`, `accept_err=0`, 0 resetów klientów.
+  f1–f3, 2 h obciążenia mieszanego; obraz wydania `34344c3`: f4, 30 min): `bare_ack=0`, `rst=0`,
+  `accept_err=0`, 0 resetów klientów.
   Granice użycia przyjęte przez architekta (GEN2-19, [GEN2_API.md](GEN2_API.md), „Granice
   użycia”): kilka paneli WWW/HA i REST; skrajna seria nowych połączeń może czekać albo dostać
   `503`. Limity 16/16 i backlog 4 bez zmian.
@@ -66,7 +69,8 @@ ten kod nie istnieje. Wersjonowanie i checkpointy: [gen2/VERSIONING.md](gen2/VER
     obraz 16 — 0,78 s przy `ps=min` i 0,45 s przy `none`; P12 — 0,96 s; backlog 8 — 0,66 s;
     lwIP 24 — 1,86 s. Wszędzie `tx_err=0`, 0 `beacon_timeout`, 0 rozłączeń i 0 zmian
     kanału. GEN2-19 (f1–f3, 2,3 h przechwycenia): 40 986 pingów z mostka i 40 948 z hosta,
-    0 utraconych, 191 641 nagłówków ramek, najdłuższa cisza 0,62 s. Przyczyna nieustalona,
+    0 utraconych, 191 641 nagłówków ramek, najdłuższa cisza 0,62 s; f4 (obraz wydania,
+    0,5 h): 10 647 + 10 644 pingów, 0 utraconych, cisza maks. 0,61 s. Przyczyna nieustalona,
     nie ogłaszać naprawy; nie blokuje 2.0.5. Jeśli incydent powtórzy się w dłuższym teście
     albo na RC: przechwycenie w powietrzu (monitor mode), dziennik i DTIM AP, pomiar prądu.
   - **Opóźnienia połączeń przez ponawianie SYN przy serii 12 równoległych nowych połączeń
@@ -77,7 +81,8 @@ ten kod nie istnieje. Wersjonowanie i checkpointy: [gen2/VERSIONING.md](gen2/VER
     - lwIP 24 gniazda / 24 TCP (przebudowane biblioteki, c1): przestoje bez zmian (328),
       `503` do 89, cisza TX 1,0–1,9 s i utracone pingi;
     - backlog 8 (d1): 96 `ECONNABORTED`, resety klientów.
-    Zostaje 16/16 z budżetem gniazd (GEN2-19: 355–392 przestojów na 30 min, 689 na 60 min).
+    Zostaje 16/16 z budżetem gniazd (GEN2-19: 355–392 przestojów na 30 min, 689 na 60 min;
+    f4: 357).
     Ryzyko rezydualne; dalsze kroki tylko po decyzji architekta, np. mniej równoległych
     połączeń po stronie klienta albo inny model serwera.
   - **Oszczędzanie energii Wi-Fi** (`VXNET1 ps`, tylko bench). `ps=none` obniża RTT: p99
@@ -88,8 +93,8 @@ ten kod nie istnieje. Wersjonowanie i checkpointy: [gen2/VERSIONING.md](gen2/VER
     kontrolowane odmowy w granicach użycia. GEN2-19: `503 server_busy` przy jednoczesnym
     otwarciu WS (f1 t=10 s, f3 t=700 s), `503 ws_limit` po wyścigu `ws_fifth`/`ws_churn`
     o czwarty slot (f1), `503 server_busy` po 2 s oczekiwania na slot przy 4 zajętych (f2,
-    raz 4,8 s z ponowieniem SYN). Każdy klient połączył się ponownie w 1–2 s. Kryterium bez
-    zmian do decyzji architekta, czy to mieści się w granicach.
+    raz 4,8 s z ponowieniem SYN); f4 bez takich odmów. Każdy klient połączył się ponownie
+    w 1–2 s. Kryterium bez zmian do decyzji architekta, czy to mieści się w granicach.
   Dowody: `VOXONE-GEN2-17-NETSTALL-20261226T190625Z` (przed),
   `…-20261226T220340Z` (przebieg 1), `…-20261226T235236Z` (przebiegi 2–3);
   GEN2-18 (`REPORT.md` w każdym pakiecie):
@@ -98,7 +103,8 @@ ten kod nie istnieje. Wersjonowanie i checkpointy: [gen2/VERSIONING.md](gen2/VER
   - `…-BL8EXP-20261227T192210Z` — d1;
   - `…-P12EXP-20261227T205653Z` — e1;
   - `…-20261227T102520Z` — pierwszy a1, przerwany;
-  GEN2-19: `VOXONE-GEN2-19-P12-20261228T080923Z` — f1–f3 (obraz 2.0.5 `0ffa57a`).
+  GEN2-19: `VOXONE-GEN2-19-P12-20261228T080923Z` — f1–f3 (kandydat 2.0.5 `0ffa57a`);
+  `…-20261228T140301Z` — m4d i f4 (obraz wydania 2.0.5 `34344c3`).
 - [ ] <a id="g2-tests"></a> **G2-TESTS** (M2c/M3) Przejrzeć 125 testów GEN1 (tag
   `gen1-r11c-hw07`) i przyjąć do `test/manifest.json` tylko te, które dotyczą kodu GEN2; bez
   harnessów wycinających funkcje z tekstu źródła.
