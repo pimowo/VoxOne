@@ -49,6 +49,13 @@ a ona swoje pakiety i toolchain (`tools/` → `packages/`) w wersjach z tabeli. 
 (i zapisuje `sdkconfig.<env>` w projekcie). Warianty eksperymentalne (np. inna konfiguracja
 lwIP) — tylko we własnym katalogu core i kopii projektu, nigdy w `/data/voxone/.pio-core`.
 
+Wariant lwIP 24 gniazd / 24 aktywnych TCP (VOX-GEN2-18, eksperyment odrzucony, nie wchodzi do
+obrazów): `liblwip.a` przebudowany z ESP-IDF `87912cd291` (release/v5.5) i esp-lwip `fd432e4ee2`
+tym samym toolchainem, flagami bibliotek i kolejnością obiektów; metodę potwierdza przebudowa
+16/16 identyczna z wysłaną (rozmiary 93/93, deasemblaż 91/91). Wymiana `liblwip.a` i
+`qio_opi/include/sdkconfig.h` w kopii katalogu core. Skrypt, nagłówki, SHA-256 i README:
+pakiet HIL `VOXONE-GEN2-18-NETSTALL2-LWIP24-20261227T121432Z`, katalog `build/lwip24/`.
+
 Przed autoryzowanym zapisem wymagaj właściwego profilu i obrazu, świeżej
 weryfikacji SHA/partycji, backupu obejmującego dane zagrożone operacją,
 procedury powrotu, preflight i readback. Pełny erase lub zapis NVS/SPIFFS

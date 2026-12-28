@@ -36,30 +36,62 @@ ten kod nie istnieje. Wersjonowanie i checkpointy: [gen2/VERSIONING.md](gen2/VER
   - migawka stanu audio stoi, gdy biblioteka blokuje `audioCtl` (start strumienia: do ok.
     0,9 s, dalekie stacje z wyszukiwarki M4d do 1,27 s; HLS: patrz wyżej) — publiczny status
     może się chwilowo spóźniać;
+  - niedobór I2S pod obciążeniem (VOX-GEN2-18, licznik P11 w `AUDIOSTAT`). Przy ciągłym
+    odtwarzaniu obok 4 WS: 0. Pod obciążeniem mieszanym (30 min, przełączanie stacji,
+    wyszukiwarka) obraz 16 ma w stanie ustalonym 22–31 buforów po 5,3 ms (17–29 przerw po 1–3
+    bufory). a3 dodatkowo miało jedną przerwę 620 buforów (3,3 s) na dalekiej stacji
+    z wyszukiwarki. Najwięcej niedoborów przypada na pierwsze 3 s źródła (122–145 przerw na
+    przebieg). Przyczyna zmierzona: biblioteka po pierwszym fragmencie i po każdym opróżnieniu
+    zeruje `m_dmaFreeDesc`, więc zapas DMA równa się ostatniemu niedoborowi. Eksperyment P12
+    (`0012-full-dma-lead.patch`, commit `2ac5440` poza `main`, przebieg e1): stan ustalony 0/0,
+    21 przerw startowych. Zostają rzadkie, długie przerwy z braku danych strumienia (dalekie
+    stacje, do 1,1 s). P12 jest zmianą biblioteki i wymaga zgody; potem więcej przebiegów
+    i odsłuch OWNERA. Kryterium „niedobór 0” dziś niespełnione;
   - docelowy UI radia. MAX98357A mono pozostaje `planned`.
   Dowody wcześniejsze: M3a `VOXONE-GEN2-07-M3A-20261224T120333Z`; M3b-1
-  `VOXONE-GEN2-08-M3B1-20261224T132344Z`.
-- [ ] <a id="g2-net"></a> **G2-NET** (G2-NET-STALL) Pozostałość po VOX-GEN2-17. Commity
-  techniczne `8f4cb07` i `4c86052`, bez wydania 2.0.5. Usunięte i potwierdzone na L0:
+  `VOXONE-GEN2-08-M3B1-20261224T132344Z`; niedobór I2S: pakiety GEN2-18 w [G2-NET](#g2-net).
+- [ ] <a id="g2-net"></a> **G2-NET** (G2-NET-STALL) Pozostałość po VOX-GEN2-17/18. Commity
+  techniczne `8f4cb07`, `4c86052` (GEN2-17) i `4acbd50`…`8042e73` (GEN2-18), bez wydania 2.0.5.
+  Usunięte i potwierdzone na L0:
   - 15 s zawieszenie na porcie klienta w TIME_WAIT urządzenia (`tw_guard`);
   - resety przy pełnej tablicy gniazd lwIP (budżet gniazd);
   - przyjmowanie połączeń po jednym na obieg.
+  W GEN2-18 nie wróciły na obrazie 16: 5 pełnych przebiegów po 30 min obciążenia mieszanego,
+  `bare_ack=0`, `rst=0`, `accept_err=0`.
   Zostaje:
-  - **Utrata ramek urządzenie → host przez ok. 5 s** (L0 przebieg 1, 45 min: 3 incydenty →
-    4 `connect_timeout` i 3 błędy keep-alive). SYN-ACK i odpowiedzi wychodzą z lwIP
-    (`linkoutput`), ale nie docierają do hosta. W przebiegach 2–3 (15 + 45 min) incydentu nie
-    było, a sterownik nie odrzucił żadnej ramki. Przyczyna nieustalona. Do zrobienia: A/B ze
-    starym obrazem, przechwycenie po stronie hosta, test bez oszczędzania energii Wi-Fi (dziś
-    domyślne modem sleep Arduino) i sprawdzenie AP.
+  - **Utrata ramek urządzenie → host przez ok. 5 s** (GEN2-17 przebieg 1: 3 incydenty).
+    GEN2-18 nie odtworzyło incydentu: 9 przebiegów z przechwyceniem (5,3 h), 95 422 pingi
+    co 0,2 s z mostka (15 utraconych) i 95 314 z hosta (13), 446 070 nagłówków ramek
+    przechwyconych na mostku. Najdłuższa cisza urządzenie → mostek w całym przechwyceniu:
+    obraz 16 — 0,78 s przy `ps=min` i 0,45 s przy `none`; P12 — 0,96 s; backlog 8 — 0,66 s;
+    lwIP 24 — 1,86 s. Wszędzie `tx_err=0`, 0 `beacon_timeout`, 0 rozłączeń i 0 zmian
+    kanału. Przyczyna nieustalona, nie ogłaszać naprawy. Do zrobienia:
+    przechwycenie w powietrzu (monitor mode) albo dziennik i DTIM AP, dłuższe przebiegi.
   - **Opóźnienia połączeń przez ponawianie SYN przy serii 12 równoległych nowych połączeń
-    obok 4 WS** (bez błędów; seria do 11,5 s, inne klienty do ok. 5 s; liczba przestojów jak
-    przed poprawką). Granica: backlog lwIP 4, 16 PCB i 16 gniazd we wkompilowanych bibliotekach
-    Arduino-ESP32. Podniesienie limitów do 24 wymaga przebudowy bibliotek (`custom_sdkconfig`)
-    i decyzji architekta.
-  - Licznik niedoboru próbek audio na urządzeniu. Dziś ciągłość ocenia się z migawki HTTP,
-    którą blokujące wywołanie biblioteki potrafi zatrzymać na >1 s.
+    obok 4 WS.** Bez błędów: 287–365 przestojów >1 s na ok. 38–40 tys. żądań w 30 min.
+    Przyczyna potwierdzona na urządzeniu (GEN2-18): pierwszy SYN odpada bez odpowiedzi
+    (`NETSYN resp=none`) przy pełnej kolejce `listen` (backlog 4) albo puli 16 PCB
+    (`pcb_free_min=0`); ponowienie po 1 s dostaje SYN-ACK w ≤4 ms. Sprawdzone i odrzucone:
+    - lwIP 24 gniazda / 24 TCP (przebudowane biblioteki, c1): przestoje bez zmian (328),
+      `503` do 89, cisza TX 1,0–1,9 s i utracone pingi;
+    - backlog 8 (d1): 96 `ECONNABORTED`, resety klientów.
+    Zostaje 16/16 z budżetem gniazd. Dalsze kroki tylko po decyzji architekta, np. mniej
+    równoległych połączeń po stronie klienta albo inny model serwera.
+  - **Oszczędzanie energii Wi-Fi** (`VXNET1 ps`, tylko bench). `ps=none` obniża RTT: p99
+    33–80 ms zamiast 262–268 ms przy `min`. Nie zmienia przestojów ani niedoborów audio.
+    Prądu i temperatury nie zmierzono (brak przyrządu). Zmiana domyślnego `min` tylko po
+    pomiarze OWNERA (miernik USB) i akceptacji.
+  - HIL: klient `ws_slow` w a3 dostał `BrokenPipeError` zamiast ramki zamknięcia po zamknięciu
+    przez serwer (`4003 slow_consumer`). Harness powinien powiązać taki błąd z zamknięciem po
+    stronie urządzenia, bez łagodzenia kryterium dla innych klientów.
   Dowody: `VOXONE-GEN2-17-NETSTALL-20261226T190625Z` (przed),
-  `…-20261226T220340Z` (przebieg 1), `…-20261226T235236Z` (przebiegi 2–3).
+  `…-20261226T220340Z` (przebieg 1), `…-20261226T235236Z` (przebiegi 2–3);
+  GEN2-18 (`REPORT.md` w każdym pakiecie):
+  - `VOXONE-GEN2-18-NETSTALL2-20261227T121412Z` — a1–a3 i b1–b2;
+  - `…-LWIP24-20261227T121432Z` — c1;
+  - `…-BL8EXP-20261227T192210Z` — d1;
+  - `…-P12EXP-20261227T205653Z` — e1;
+  - `…-20261227T102520Z` — pierwszy a1, przerwany.
 - [ ] <a id="g2-tests"></a> **G2-TESTS** (M2c/M3) Przejrzeć 125 testów GEN1 (tag
   `gen1-r11c-hw07`) i przyjąć do `test/manifest.json` tylko te, które dotyczą kodu GEN2; bez
   harnessów wycinających funkcje z tekstu źródła.
