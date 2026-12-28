@@ -1,4 +1,4 @@
-"""PlatformIO pre-script: ESP32-audioI2S 4.0.1 + P0-P10 for the voxone-bench build (M3a).
+"""PlatformIO pre-script: ESP32-audioI2S 4.0.1 + P0-P11 for the voxone-bench build (M3a).
 
 Materialises the verified library tree with scripts/audio_patchset.py (pristine hash, patch
 hashes, `git apply` without fuzz, patched-tree hash) into .pio/audioi2s/ESP32-audioI2S, which

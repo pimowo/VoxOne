@@ -1,4 +1,4 @@
-// Device-only adapter over ESP32-audioI2S 4.0.1 + P0-P10 (third_party/, materialised at build
+// Device-only adapter over ESP32-audioI2S 4.0.1 + P0-P11 (third_party/, materialised at build
 // time by scripts/audio_patchset.py). Thin and explicit: the library object never leaves the .cpp.
 //
 // Threading: every method is called from the AudioService task only. The library's own
