@@ -31,10 +31,12 @@
 #include <LittleFS.h>
 #include <esp_psram.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <functional>
 #include <string>
+#include <vector>
 
 #include "api/api_v2.h"
 #include "api/ws_feed.h"
@@ -45,7 +47,6 @@
 #include "audio/level_control.h"
 #include "auth/auth_service.h"
 #include "auth/crypto_esp.h"
-#include "app/test_pattern.h"
 #include "app/version.h"
 #include "board/board.h"
 #include "board/board_check.h"
@@ -67,6 +68,10 @@
 #include "search/search_service.h"
 #include "storage/data_partition.h"
 #include "storage/littlefs_file_system.h"
+#include "ui/canvas.h"
+#include "ui/renderers.h"
+#include "ui/ui_core.h"
+#include "ui/ui_services.h"
 
 #if VOXONE_BENCH_AUDIO_CONTROL && !VOXONE_BENCH_PROVISIONING
 #error "VOXONE_BENCH_AUDIO_CONTROL needs the bench console (VOXONE_BENCH_PROVISIONING)"
@@ -75,7 +80,7 @@
 namespace {
 
 constexpr uint32_t kConsoleWaitMs = 3000;  // give the USB host time to open the CDC port
-constexpr uint32_t kFramePeriodMs = 100;
+constexpr uint32_t kFramePeriodMs = 33;  // UI frame (~30 FPS); a frame without changes sends nothing
 constexpr uint32_t kStatusPeriodMs = 10000;
 constexpr const char* kConfigDir = "/voxone";
 constexpr const char* kPanelId = "st7796s_480x320";
@@ -102,7 +107,6 @@ const voxone::BoardDescriptor& gBoard = voxone::board();
 const voxone::config::BuildContext gCtx{voxone::config::catalog(), voxone::builtMechanisms(),
                                         {gBoard.fitted, gBoard.fittedCount}};
 voxone::St7796s gPanel(gBoard.displayBus, gBoard.panel);
-voxone::TestPattern gPattern(gPanel);
 voxone::storage::LittleFsFileSystem gFs;
 voxone::storage::MountResult gMount{};
 voxone::config::SettingsStore* gSettings = nullptr;
@@ -117,15 +121,13 @@ uint32_t gNextHousekeepingMs = 0;
 voxone::api::ServiceStates gServices{"absent", "absent", "absent", "absent"};
 voxone::api::Sources* gApi = nullptr;
 voxone::auth::AuthService* gAuth = nullptr;
-SemaphoreHandle_t gApiMutex = nullptr;  // request handling vs. factory reset and the TFT notice
+SemaphoreHandle_t gApiMutex = nullptr;  // request handling vs. factory reset and the UI frame
 TaskHandle_t gHttpTask = nullptr;
 voxone::net::HttpServer* gHttp = nullptr;
 voxone::net::WsServer* gWs = nullptr;           // owned by the http task (stats read from loop())
 voxone::api::StateFeed* gFeed = nullptr;
 bool gPanelUp = false;
 bool gHttpUp = false;
-std::string gNotice;  // setup code line currently on the TFT
-uint32_t gNextNoticeMs = 0;
 uint32_t gFrame = 0;
 uint32_t gNextFrameMs = 0;
 uint32_t gNextStatusMs = 0;
@@ -315,7 +317,8 @@ bool timedKdf(const uint8_t* pw, size_t pwLen, const uint8_t* salt, size_t saltL
 }
 
 // The one-time setup code: issued once the RF subsystem feeds the RNG (first Wi-Fi connect),
-// shown on the TFT while valid and announced once on the USB console. Never in HTTP or logs.
+// shown on the display (UI frame, PLAYER) while valid and announced once on the USB console.
+// Never in HTTP or logs.
 void issueSetupCode(uint32_t now) {
   if (gAuth == nullptr) return;
   std::string code;
@@ -331,25 +334,152 @@ void issueSetupCode(uint32_t now) {
   printLine(line);
   voxone::auth::secureWipe(line, sizeof(line));
   voxone::auth::secureWipe(code);
-  gNextNoticeMs = now;
 }
 
-void updateNotice(uint32_t now) {
-  if (gAuth == nullptr || !gPanelUp || static_cast<int32_t>(now - gNextNoticeMs) < 0) return;
-  gNextNoticeMs = now + kNoticeCheckMs;
-  std::string code;
+// ---- UI (VOX-GEN2-20, M5a): UI Core + COLOR480x320 presentation on the ST7796S ----
+// The frame lives in PSRAM (300 KiB); a frame redraws only the regions whose content changed and
+// sends only those rectangles. Runs in loopTask (core 1, the audio task has its own core), reads
+// the services under the API lock with a short wait: while a request holds it (KDF), the frame is
+// skipped, never the console or the watchdog. The renderer never calls a service.
+struct UiStats {
+  uint32_t frames = 0;        // frames with a render pass
+  uint32_t lockSkips = 0;     // frames skipped because a request held the API lock
+  uint32_t sent = 0;          // frames that sent at least one rectangle
+  uint32_t rects = 0;         // rectangles sent
+  uint64_t pixels = 0;        // pixels sent
+  uint32_t renderUsMax = 0;   // input + UI Core + presentation, per frame (window)
+  uint32_t flushUsMax = 0;    // SPI transfer of the dirty rectangles, per frame (window)
+  uint64_t busyUs = 0;        // render + flush time in the window
+  uint32_t windowFrames = 0;
+  uint32_t windowStartMs = 0;
+};
+
+uint16_t* gFrameBuf = nullptr;
+voxone::ui::Rgb565Canvas* gCanvas = nullptr;
+voxone::ui::ColorRenderer* gRenderer = nullptr;
+voxone::ui::Services gUiServices;
+voxone::ui::ServicePort* gUiPort = nullptr;
+voxone::ui::UiCore* gUi = nullptr;
+bool gUiBooted = false;
+bool gSetupVisible = false;  // a setup code is on the panel now (VXUI1 snap refused)
+UiStats gUiStats;
+
+voxone::audio::Snapshot uiSnapshot() {
+  return voxone::audio::started() ? voxone::audio::snapshot() : voxone::audio::Snapshot{};
+}
+
+// Copy of the services' state; the caller holds the API lock.
+voxone::ui::UiInput uiInputLocked(uint32_t now) {
+  const bool up = networkUp();
+  voxone::ui::UiInput in =
+      voxone::ui::buildInput(gUiServices, uiSnapshot(), voxone::ui::NetInfo{up, up ? voxone::net::wifiIp() : ""});
+  if (gAuth != nullptr) in.setupCode = gAuth->setupCodeDisplay(now);
+  in.firmware = std::string(voxone::kFirmwareVersion) + " (" + voxone::kBuildId + ")";
+  return in;
+}
+
+void uiFlush() {
+  const uint32_t t0 = micros();
+  const std::vector<voxone::ui::Rect>& dirty = gCanvas->dirty();
+  for (const voxone::ui::Rect& r : dirty) {
+    gPanel.blitStride(r.x, r.y, r.w, r.h, gFrameBuf + static_cast<size_t>(r.y) * gCanvas->width() + r.x,
+                      gCanvas->width());
+    ++gUiStats.rects;
+    gUiStats.pixels += static_cast<uint64_t>(r.w) * r.h;
+  }
+  if (!dirty.empty()) ++gUiStats.sent;
+  gCanvas->clearDirty();
+  const uint32_t us = micros() - t0;
+  if (us > gUiStats.flushUsMax) gUiStats.flushUsMax = us;
+  gUiStats.busyUs += us;
+}
+
+void uiRender(const voxone::ui::ViewModel& vm) {
+  gRenderer->render(vm);
+  gSetupVisible = !vm.setupCode.empty();
+}
+
+// Boot splash (UX-PWR-005): drawn as soon as the panel runs, stays while setup() continues
+// (storage, audio, auth); loop() switches to PLAYER on its first frame - no artificial wait.
+bool uiBegin() {
+  gFrameBuf = static_cast<uint16_t*>(heap_caps_malloc(480 * 320 * sizeof(uint16_t), MALLOC_CAP_SPIRAM));
+  if (gFrameBuf == nullptr) return false;
+  static voxone::ui::Rgb565Canvas canvas(480, 320, gFrameBuf);
+  static voxone::ui::ColorRenderer renderer(canvas);
+  gCanvas = &canvas;
+  gRenderer = &renderer;
+  gUiServices.clock = [] { return static_cast<uint32_t>(millis()); };
+  static voxone::ui::ServicePort port(gUiServices, uiSnapshot);
+  static voxone::ui::UiCore core(port);
+  gUiPort = &port;
+  gUi = &core;
+  const uint32_t now = millis();
+  core.begin(now);
+  voxone::ui::UiInput in;
+  in.firmware = std::string(voxone::kFirmwareVersion) + " (" + voxone::kBuildId + ")";
+  uiRender(core.view(in, now));
+  uiFlush();
+  return true;
+}
+
+void uiFrame(uint32_t now) {
+  if (gUi == nullptr) return;
+  const uint32_t t0 = micros();
+  voxone::ui::ViewModel vm;
   {
-    ApiLock lock(pdMS_TO_TICKS(20));
-    if (!lock.held()) return;
-    code = gAuth->setupCodeDisplay(now);
+    ApiLock lock(pdMS_TO_TICKS(5));
+    if (!lock.held()) {
+      ++gUiStats.lockSkips;
+      return;
+    }
+    voxone::ui::UiInput in = uiInputLocked(now);
+    if (!gUiBooted) {
+      gUi->bootDone(now);
+      gUiBooted = true;
+    }
+    gUi->tick(in, now);
+    vm = gUi->view(in, now);
+    voxone::auth::secureWipe(in.setupCode);
   }
-  const std::string notice = code.empty() ? std::string() : "SETUP " + code;
-  if (notice != gNotice) {
-    gPattern.drawNotice(notice.c_str());
-    voxone::auth::secureWipe(gNotice);
-    gNotice = notice;
+  uiRender(vm);
+  voxone::auth::secureWipe(vm.setupCode);
+  const uint32_t us = micros() - t0;
+  if (us > gUiStats.renderUsMax) gUiStats.renderUsMax = us;
+  gUiStats.busyUs += us;
+  ++gUiStats.frames;
+  ++gUiStats.windowFrames;
+  uiFlush();
+}
+
+// UISTAT: frames, frame rate, cost (render/flush maxima, CPU share of one core), regions,
+// heap and loopTask stack. Every 10 s with STATUS; in the bench image also on VXUI1 stats.
+void printUiStat(uint32_t now) {
+  if (gUi == nullptr) {
+    printLine("UISTAT ui=off");
+    return;
   }
-  voxone::auth::secureWipe(code);
+  const uint32_t win = now - gUiStats.windowStartMs;
+  const voxone::ui::RenderStats& rs = gRenderer->stats();
+  Serial.printf("UISTAT screen=%s frames=%lu fps_x10=%lu cpu_permille=%lu render_us_max=%lu flush_us_max=%lu "
+                "sent=%lu rects=%lu pixels=%llu regions=%lu full=%lu lock_skips=%lu ignored=%lu fb=psram:%u "
+                "loop_stack_free=%lu heap_free=%lu heap_min=%lu psram_free=%lu window_ms=%lu\n",
+                voxone::ui::screenId(gUi->screen()), static_cast<unsigned long>(gUiStats.frames),
+                static_cast<unsigned long>(win ? gUiStats.windowFrames * 10000ull / win : 0),
+                static_cast<unsigned long>(win ? gUiStats.busyUs / win : 0),
+                static_cast<unsigned long>(gUiStats.renderUsMax), static_cast<unsigned long>(gUiStats.flushUsMax),
+                static_cast<unsigned long>(gUiStats.sent), static_cast<unsigned long>(gUiStats.rects),
+                static_cast<unsigned long long>(gUiStats.pixels), static_cast<unsigned long>(rs.regionsDrawn),
+                static_cast<unsigned long>(rs.fullRedraws), static_cast<unsigned long>(gUiStats.lockSkips),
+                static_cast<unsigned long>(gUi->ignored()), static_cast<unsigned>(480 * 320 * 2),
+                static_cast<unsigned long>(uxTaskGetStackHighWaterMark(nullptr)),
+                static_cast<unsigned long>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),
+                static_cast<unsigned long>(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL)),
+                static_cast<unsigned long>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)), static_cast<unsigned long>(win));
+  gUiStats.renderUsMax = 0;
+  gUiStats.flushUsMax = 0;
+  gUiStats.busyUs = 0;
+  gUiStats.windowFrames = 0;
+  gUiStats.windowStartMs = now;
 }
 
 // Physical factory reset (native USB console): drops all sessions and the in-memory state of
@@ -540,12 +670,99 @@ bool benchHttpStatCommand(const char* line, size_t len) {
   return true;
 }
 
+// Lab-only UI action injection (VXUI1, M5a): the logical actions of UX_CONTRACT §3 before the
+// physical encoder exists, plus a view dump and a frame read-out. The view dump redacts the
+// setup code; the frame read-out is refused while a setup code is on the panel (UX-SEC-001).
+//   VXUI1 <rotl|rotr|click|double|long|pclick|pdouble|plong>   VXUI1 state|stats|snap
+bool benchUiCommand(const char* line, size_t len) {
+  while (len > 0 && (line[len - 1] == '\r' || line[len - 1] == ' ')) --len;
+  if (len < 6 || std::memcmp(line, "VXUI1 ", 6) != 0) return false;
+  const std::string arg(line + 6, len - 6);
+  if (gUi == nullptr) {
+    printLine("UI result=error code=ui_off");
+    return true;
+  }
+  const uint32_t now = millis();
+  if (arg == "stats") {
+    printUiStat(now);
+    return true;
+  }
+  if (arg == "snap") {
+    if (gSetupVisible) {
+      printLine("UI result=error code=setup_code_visible");
+      return true;
+    }
+    // RGB565 little-endian rows, base64 in lines of 3072 bytes (scripts/ui_frames.py).
+    static const char kB64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const size_t total = static_cast<size_t>(gCanvas->width()) * gCanvas->height() * 2;
+    const uint8_t* bytes = reinterpret_cast<const uint8_t*>(gFrameBuf);
+    Serial.printf("UI snap begin w=%d h=%d bpp=16 bytes=%u fnv=%016llx screen=%s\n", gCanvas->width(),
+                  gCanvas->height(), static_cast<unsigned>(total), static_cast<unsigned long long>(gCanvas->hash()),
+                  voxone::ui::screenId(gUi->screen()));
+    static char out[4096 + 16];
+    for (size_t off = 0; off < total; off += 3072) {
+      const size_t n = std::min<size_t>(3072, total - off);
+      size_t o = 0;
+      std::memcpy(out, "UI snap ", 8);
+      o = 8;
+      for (size_t i = 0; i < n; i += 3) {
+        const uint32_t v = (bytes[off + i] << 16) | (i + 1 < n ? bytes[off + i + 1] << 8 : 0) | (i + 2 < n ? bytes[off + i + 2] : 0);
+        out[o++] = kB64[(v >> 18) & 63];
+        out[o++] = kB64[(v >> 12) & 63];
+        out[o++] = i + 1 < n ? kB64[(v >> 6) & 63] : '=';
+        out[o++] = i + 2 < n ? kB64[v & 63] : '=';
+      }
+      out[o++] = '\r';
+      out[o++] = '\n';
+      Serial.write(reinterpret_cast<const uint8_t*>(out), o);
+      feedLoopWDT();
+    }
+    printLine("UI snap end");
+    return true;
+  }
+  ApiLock lock(pdMS_TO_TICKS(3000));
+  if (!lock.held()) {
+    printLine("UI result=error code=busy");
+    return true;
+  }
+  voxone::ui::UiInput in = uiInputLocked(now);
+  if (arg == "state") {
+    const std::string text = gUi->view(in, now).toText();  // setup code redacted
+    voxone::auth::secureWipe(in.setupCode);
+    size_t start = 0;
+    while (start < text.size()) {
+      const size_t end = text.find('\n', start);
+      const std::string l = "UI view " + text.substr(start, end - start);
+      printLine(l.c_str());
+      if (end == std::string::npos) break;
+      start = end + 1;
+    }
+    return true;
+  }
+  voxone::ui::Action a;
+  if (!voxone::ui::parseAction(arg.c_str(), a)) {
+    voxone::auth::secureWipe(in.setupCode);
+    printLine("UI result=error code=bad_action");
+    return true;
+  }
+  const uint32_t ignored = gUi->ignored();
+  gUi->handle(a, in, now);
+  voxone::auth::secureWipe(in.setupCode);
+  char out[160];
+  std::snprintf(out, sizeof(out), "UI result=ok action=%s screen=%s handled=%d service=%s", voxone::ui::actionId(a),
+                voxone::ui::screenId(gUi->screen()), gUi->ignored() == ignored ? 1 : 0,
+                gUi->ignored() == ignored && !gUiPort->last().empty() ? gUiPort->last().c_str() : "-");
+  printLine(out);
+  return true;
+}
+
 bool benchOtherCommand(const char* line, size_t len) {
   if (factoryResetCommand(line, len)) return true;
   if (benchHttpStatCommand(line, len)) return true;
   if (voxone::net::trace::benchCommand(line, len)) return true;
   if (voxone::search::esp::benchCommand(line, len)) return true;
   if (benchFaultCommand(line, len)) return true;
+  if (benchUiCommand(line, len)) return true;
 #if VOXONE_BENCH_AUDIO_CONTROL
   if (benchAudioCommand(line, len)) return true;
 #endif
@@ -635,12 +852,14 @@ void setup() {
   if (check.error == voxone::BoardError::None &&
       settings.effective().slot(voxone::config::Slot::Display) == kPanelId) {
     gPanel.begin();
-    gPattern.drawStatic(voxone::kBuildId);
     gPanelUp = true;
+    const uint32_t ui0 = millis();
+    const bool uiUp = uiBegin();
     const voxone::gfx::Size sz = gPanel.size();
-    Serial.printf("PANEL st7796s %ux%u rotation=%u spi_hz=%lu\n", sz.width, sz.height,
+    Serial.printf("PANEL st7796s %ux%u rotation=%u spi_hz=%lu ui=%s splash_ms=%lu\n", sz.width, sz.height,
                   static_cast<unsigned>(gPanel.rotation()),
-                  static_cast<unsigned long>(gBoard.panel.spiHz));
+                  static_cast<unsigned long>(gBoard.panel.spiHz), uiUp ? "color480x320" : "no_psram",
+                  static_cast<unsigned long>(millis() - ui0));
   }
   gServices[static_cast<size_t>(voxone::config::Slot::Display)] = gPanelUp ? "ready" : "absent";
 
@@ -717,6 +936,9 @@ void setup() {
   static ServicePort servicePort;
   static voxone::radio::RadioPlayer player(stations, audioUp ? &servicePort : nullptr);
   gPlayer = &player;
+  gUiServices.player = audioUp ? &player : nullptr;  // no audio service: STACJA unavailable
+  gUiServices.stations = &stations;
+  gUiServices.levels = &levels;
   Serial.printf("RADIO stations load=%s reason=%s count=%u max=%u playback=%s\n",
                 voxone::radio::storeLoadId(stations.loadStatus()),
                 voxone::radio::stationDecodeId(stations.decodeError()), static_cast<unsigned>(stations.list().size()),
@@ -789,8 +1011,10 @@ void housekeeping(uint32_t now) {
 void loop() {
   const uint32_t now = millis();
   if (gPanelUp && static_cast<int32_t>(now - gNextFrameMs) >= 0) {
-    gPattern.drawFrame(gFrame++);
+    uiFrame(now);
+    ++gFrame;
     gNextFrameMs += kFramePeriodMs;
+    if (static_cast<int32_t>(now - gNextFrameMs) > 0) gNextFrameMs = now + kFramePeriodMs;  // no catch-up burst
   }
   for (int n = 0; n < kConsoleBytesPerLoop && Serial.available() > 0; ++n) {
 #if VOXONE_BENCH_PROVISIONING
@@ -822,12 +1046,12 @@ void loop() {
     Serial.printf("NET http=%s ip=%s port=80 task_stack=%lu\n", gHttpUp ? "listening" : "failed",
                   voxone::net::wifiIp().c_str(), static_cast<unsigned long>(kHttpStack));
   }
-  updateNotice(now);
   housekeeping(now);
   if (static_cast<int32_t>(now - gNextStatusMs) >= 0) {
     voxone::reportStatus(gFrame);
     if (wifi == voxone::net::WifiState::Connected) voxone::net::twguard::ensureInstalled();  // netif re-created
     printHttpStat();
+    if (gPanelUp) printUiStat(now);
 #if VOXONE_BENCH_PROVISIONING
     if (wifi == voxone::net::WifiState::Connected) voxone::net::trace::ensureInstalled();
     voxone::net::trace::printSummary();

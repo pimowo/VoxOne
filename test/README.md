@@ -114,5 +114,14 @@ hoście. `web/search_chromium.test.mjs` — zakładki, stany, wyniki jako tekst,
 układ na telefonie i komputerze, odmowa TLS. Na L0: `test/hil/l0_search_flow.py` (prawdziwy
 Radio Browser przez TLS) i `test/hil/l0_search_chromium.mjs` (panel w Chromium po Wi-Fi).
 
+M5a (VOX-GEN2-20, UI Core i ekrany): `test_ui` — tabela gestów dla każdego ekranu (bez
+zakazanych skoków), czasy powrotu, MUTE/LINE, krok adaptacyjny, wybór oczekujący, VU, teksty,
+przewijanie, maskowanie kodu SETUP, płótna i obie prezentacje: rysowanie tylko zmian, przyrost
+równy pełnemu rysowaniu, brak wywołań usług, złote skróty ramek (`test_ui/golden.inc`; PNG do
+przeglądu: `scripts/ui_frames.py`, `docs/gen2/ui_frames/`). `test_ui_services` — UI Core na
+prawdziwych RadioPlayer, LevelControl i kontrolerze audio. `py/test_ui_assets.py` — odtwarzalność
+`firmware/ui/assets_generated.cpp`. `py/test_l0_net_load.py` — także profile akceptacji
+normalny/skrajny obciążenia L0.
+
 Testy GEN1 (125) i bramka G1–G7 pozostają na tagu `gen1-r11c-hw07`. Manifest przyjmie je
 później jako kolejne wpisy z własnym `area`.

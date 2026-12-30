@@ -83,6 +83,8 @@ Właściciel zezwala Codexowi na **przyszłe, kontrolowane flashowanie i automat
 
 Po przejściu bramek testować na profilach, które mają dany sprzęt/capability: start, restart, standby i wake; WWW, audio, STOP/PLAY/PAUSE; DLNA z katalogami, naturalnym EOF, REPEAT i SHUFFLE; kartę SD na L0; BT RX przez BlueALSA, AVRCP i reconnect po potwierdzeniu konfiguracji; UART, logi, błędy i resety. W przypadku źródła bez capability sprawdzać jego poprawną niedostępność, a nie wymuszać odtwarzanie. Rejestrować identyfikator obrazu, profil, port, warunki próby, komendy, logi i rzeczywisty wynik przejścia stanów. Odsłuch, jakość dźwięku, wyświetlacze i lokalne sterowanie wymagają obserwacji człowieka; bez niej wynik pozostaje PENDING. Bieżące zadania HIL pozostają w [TODO.md](TODO.md), w szczególności D032, D033, D078, D080, D086 i D088.
 
+Obciążenie sieciowe L0 (G2-NET, `test/hil/l0_net_load.py`) ma dwa profile akceptacji (decyzja architekta, VOX-GEN2-20): **normalny** — granice użycia z [GEN2_API.md](GEN2_API.md), wymagany brak niekontrolowanych błędów i przestojów; **skrajny** — seria 12 równoległych nowych połączeń obok 4 WebSocketów, w którym kontrolowane `429`/`503`/`504` z `Retry-After` w limicie nie są utratą ani FAIL-em, a przestoje (`no_stalls`) są tylko raportowane. Raport podaje profil przy każdym wyniku. Limity lwIP 16/16 i backlog 4 bez zmian.
+
 ## Scenariusze BT dla następnego kontrolnego HIL
 
 Po przygotowaniu i sprawdzeniu zgodnego zestawu obrazów RC otwórz wyłącznie

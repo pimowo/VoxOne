@@ -162,4 +162,28 @@ void St7796s::deselect() {
   spi_.endTransaction();
 }
 
+// One address window for the whole rectangle; rows are packed into the same SPI chunks.
+void St7796s::blitStride(int x, int y, int w, int h, const uint16_t* rgb565, int stride) {
+  const gfx::Size sz = size();
+  if (w <= 0 || h <= 0 || stride < w || x < 0 || y < 0 || x + w > sz.width || y + h > sz.height) return;
+
+  uint8_t chunk[kChunkPixels * 2];
+  size_t used = 0;
+  select();
+  window(x, y, x + w - 1, y + h - 1);
+  for (int r = 0; r < h; ++r) {
+    const uint16_t* row = rgb565 + static_cast<size_t>(r) * stride;
+    for (int i = 0; i < w; ++i) {
+      chunk[2 * used] = static_cast<uint8_t>(row[i] >> 8);
+      chunk[2 * used + 1] = static_cast<uint8_t>(row[i]);
+      if (++used == kChunkPixels) {
+        spi_.writeBytes(chunk, used * 2);
+        used = 0;
+      }
+    }
+  }
+  if (used > 0) spi_.writeBytes(chunk, used * 2);
+  deselect();
+}
+
 }  // namespace voxone

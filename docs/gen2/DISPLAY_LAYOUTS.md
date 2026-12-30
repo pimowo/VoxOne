@@ -104,3 +104,25 @@ Brak wygaszaczy, screensaverów i auto-przyciemniania (UX-GEN-004).
 
 Zależą od możliwości backendu danej klasy. MENU pokazuje tylko nastawy wspierane
 (UX-MNU-005). Zakresy i kroki: DO ZAPROJEKTOWANIA.
+
+## 8. Projekt M5a (2.0.6) — PENDING OWNER
+
+Pierwszy projekt dwóch klas; fizyczny odbiór OWNERA otwarty. Złote ramki (PNG z testu hosta)
+w [ui_frames/](ui_frames/), pochodzenie zasobów w [UI_ASSETS.md](UI_ASSETS.md).
+
+- **Czcionki:** DejaVu Sans / Sans Bold 2.37 z polskimi literami (wygładzane, 16 poziomów).
+- **`COLOR480x320`** (ciemny motyw, akcent z gradientu logo):
+  - PLAYER: pasek górny 40 px (źródło, Wi-Fi, głośnik, `n%` / `MUTE` / `LINE`), stacja B30,
+    artysta R24, tytuł R28 przewijany tylko w swojej strefie, VU L/P poziome 420×24 z peakiem,
+    pasek kodu SETUP, pasek stanu (kropka stanu, „Gra” / „Łączenie…” / „Błąd: …”, kodek
+    i bitrate);
+  - trzy strefy: nagłówek 64 px B26, środek 192 px (cyfry B96 i suwak albo nazwa B40
+    z trójkątami krawędzi listy), dół 64 px (`x/y` / `IP:` R24, plakietka `GRA` / `AKTYWNE`);
+  - BOOT: logo i wersja z buildem; GOODBYE: logo i „Do widzenia!”.
+- **`GRAY256x64`** (ewolucja Hi-Fi v5): PLAYER z wierszem stanu R10, stacją B16, tytułem R13
+  przewijanym, artystą i formatem R10, dwoma pionowymi VU 8×64 przy prawej krawędzi; kod
+  SETUP zastępuje dolny wiersz. Trzy strefy: nagłówek R10, środek B34 (cyfry) albo B24
+  (nazwa), dół R10; margines 2 px.
+- **MUTE i LINE na PLAYER:** w miejscu głośności, a w LINE bez ikony głośnika.
+- **Komunikat krótki:** ramka na środku, 1500 ms.
+

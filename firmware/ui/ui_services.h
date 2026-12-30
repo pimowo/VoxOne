@@ -1,0 +1,58 @@
+// UI Core <-> CORE services (VOX-GEN2-20): builds UiInput from the services' state and turns the
+// UI commands into the same service calls the API uses. No state of its own, no display code;
+// host-tested against the real RadioPlayer and LevelControl (test/test_ui_services).
+// The caller holds the API lock around buildInput() and every port call (the stores are owned by
+// the request handler); the audio snapshot is the AudioService's thread-safe copy.
+#pragma once
+
+#include <cstdint>
+#include <functional>
+#include <string>
+
+#include "audio/audio_engine.h"
+#include "audio/level_control.h"
+#include "radio/radio_player.h"
+#include "radio/station_store.h"
+#include "ui/ui_core.h"
+
+namespace voxone::ui {
+
+struct Services {
+  radio::RadioPlayer* player = nullptr;      // nullptr = no radio (STACJA unavailable)
+  const radio::StationStore* stations = nullptr;
+  audio::LevelControl* levels = nullptr;
+  std::function<uint32_t()> clock;           // ms
+};
+
+struct NetInfo {
+  bool up = false;
+  std::string ip;
+};
+
+// M5a: the radio is the only implemented source, so ŹRÓDŁA lists only it (no dummy entries).
+UiInput buildInput(const Services& s, const audio::Snapshot& snap, const NetInfo& net);
+
+class ServicePort final : public UiPort {
+ public:
+  ServicePort(const Services& s, std::function<audio::Snapshot()> snapshot) : s_(s), snapshot_(std::move(snapshot)) {}
+  void playPause() override;
+  void toggleMute() override;
+  void volumeStep(int delta) override;
+  bool selectionOpen() override;
+  bool selectionMove(int dir) override;
+  void selectionConfirm() override;
+  void selectionCancel() override;
+  void selectSource(core::Source s) override;
+
+  // Last command and its service status (console log, VXUI1).
+  const std::string& last() const { return last_; }
+
+ private:
+  uint32_t now() const { return s_.clock ? s_.clock() : 0; }
+  uint32_t timeout() const { return s_.levels != nullptr ? s_.levels->returnTimeoutMs() : 0; }
+  Services s_;
+  std::function<audio::Snapshot()> snapshot_;
+  std::string last_;
+};
+
+}  // namespace voxone::ui

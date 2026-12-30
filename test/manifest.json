@@ -21,6 +21,8 @@
     {"path": "test/test_selection/test_main.cpp", "kind": "unity", "gate": "host", "area": "radio"},
     {"path": "test/test_ws/test_main.cpp", "kind": "unity", "gate": "host", "area": "net"},
     {"path": "test/test_search/test_main.cpp", "kind": "unity", "gate": "host", "area": "search"},
+    {"path": "test/test_ui/test_main.cpp", "kind": "unity", "gate": "host", "area": "ui"},
+    {"path": "test/test_ui_services/test_main.cpp", "kind": "unity", "gate": "host", "area": "ui"},
     {"path": "test/py/test_audio_patchset.py", "kind": "python", "gate": "host", "area": "third_party"},
     {"path": "test/py/test_pio_env_check.py", "kind": "python", "gate": "host", "area": "tooling"},
     {"path": "test/py/test_gen2_tests.py", "kind": "python", "gate": "host", "area": "gate"},
@@ -31,6 +33,7 @@
     {"path": "test/py/test_l0_radio_eval.py", "kind": "python", "gate": "host", "area": "radio"},
     {"path": "test/py/test_l0_net_load.py", "kind": "python", "gate": "host", "area": "net"},
     {"path": "test/py/test_search_tls_policy.py", "kind": "python", "gate": "host", "area": "search"},
+    {"path": "test/py/test_ui_assets.py", "kind": "python", "gate": "host", "area": "ui"},
     {"path": "test/http/test_api_http.py", "kind": "http", "gate": "host", "area": "api"},
     {"path": "test/http/test_auth_http.py", "kind": "http", "gate": "host", "area": "auth"},
     {"path": "test/http/test_radio_http.py", "kind": "http", "gate": "host", "area": "radio"},
@@ -78,6 +81,7 @@
     "test/support/host_api_server.cpp",
     "test/support/host_search.h",
     "test/hil/http_load.py",
-    "test/hil/ws_client.py"
+    "test/hil/ws_client.py",
+    "test/test_ui/golden.inc"
   ]
 }

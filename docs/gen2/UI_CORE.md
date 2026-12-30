@@ -8,8 +8,9 @@ Oznaczenia: elementy wynikające z decyzji OWNERA są normatywne; elementy oznac
 propozycja architektoniczna do zatwierdzenia przez architekta, a „DO USTALENIA” to parametr
 bez wartości.
 
-Stan na `gen2` 87cbb59 (SHA sprzed sanitizacji historii, zob. `docs/HISTORY.md`): firmware nie ma jeszcze UI Core, sterowników wyświetlaczy, wejść
-lokalnych ani standby. Jedyny interfejs użytkownika to panel WWW `firmware/api/web_assets.h`.
+Stan od 2.0.6 (M5a, VOX-GEN2-20): UI Core (`firmware/ui/`) z prezentacjami `COLOR480x320`
+(ST7796S na L0) i `GRAY256x64` (SSD1322, tester M0) — zob. §9. Nie ma jeszcze wejść fizycznych
+(EC11, POWER), MENU, standby ani `MONO128x64`.
 
 ---
 
@@ -167,3 +168,32 @@ snapshot usług (audio, źródło, stacje, sieć) ───┘        │
 6. **Odbiór fizyczny OWNERA:** orientacja, czytelność, migotanie, płynność przewijania i VU,
    kierunek obrotu — dla każdej klasy ekranu osobno.
 7. **Budżet:** pomiar CPU, FPS i braku underflow dla Spectrum i VU (UX-DSP-002).
+
+## 9. Wdrożenie M5a (2.0.6)
+
+Kod: `firmware/ui/` (`ui_core`, `vu_filter`, `canvas`, `renderer_color`, `renderer_gray`,
+`ui_services`, `demo_feed`, `assets_generated`), testy `test/test_ui` i `test/test_ui_services`.
+
+- **Ekrany:** BOOT, PLAYER, GŁOŚNOŚĆ, STACJA, ŹRÓDŁA; przygotowane w modelu: MENU, ERROR,
+  UPDATE, GOODBYE (bez gestów). POWER‑DWUKLIK (MENU) i POWER‑DŁUGO (SOFT_STANDBY) nie mają
+  jeszcze skutku (liczone jako gest bez akcji).
+- **Tabela gestów** jako dane (`UiCore::effectFor`): wiersze PLAYER Głośność / Nawigacja / LINE,
+  GŁOŚNOŚĆ, STACJA, ŹRÓDŁA. Podekrany otwierają się tylko z PLAYER i wracają tylko do PLAYER
+  (test każdej akcji na każdym podekranie).
+- **Jedno źródło prawdy:** `UiInput` jest kopią stanu usług (AudioService, LevelControl,
+  RadioPlayer, sieć) branej pod blokadą API, a komendy idą przez `ServicePort` do tych samych
+  wywołań co API. Wybór stacji to sesja RadioPlayer z M4a (odpowiedź na „DO USTALENIA” z §3):
+  NEXT/PREV z API otwiera STACJA na PLAYER, a „Czas powrotu” STACJA liczy RadioPlayer.
+  GŁOŚNOŚĆ i ŹRÓDŁA mają timer w UI Core.
+- **Wartości techniczne (UX_CONTRACT §15.2):** komunikat krótki 1500 ms; krok adaptacyjny:
+  obroty co ≤120 ms w jednym kierunku, od 4. kroku 2, od 8. kroku 5; VU: narastanie 15 ms,
+  opadanie 350 ms, podtrzymanie peaku 800 ms, opadanie peaku 1200 ms (pełna skala, liniowo,
+  bez danych → 0); przewijanie: pauza 1500 ms, ruch 40 px/s (kolor) / 24 px/s (szarość), pauza
+  na końcu 1500 ms, potem od początku.
+- **Kod SETUP:** tylko w prezentacji (pasek PLAYER). `ViewModel::toText()` i `VXUI1 state` go
+  maskują, a `VXUI1 snap` jest odrzucany, gdy kod jest na ekranie.
+- **L0:** ramka RGB565 w PSRAM (300 KiB), klatka co 33 ms w `loopTask` (rdzeń 1), blokada API
+  z czekaniem 5 ms (przy zajętej klatka jest pomijana). Wysyłane są tylko zmienione prostokąty
+  (`St7796s::blitStride`). `UISTAT` co 10 s.
+- **Konsola bench:** `VXUI1 <akcja>|state|stats|snap`, tylko w obrazie bench (brak w control).
+

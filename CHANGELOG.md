@@ -6,6 +6,53 @@ kodu jest w pliku [VERSION](VERSION); każdy wpis ma tag git o tej samej nazwie.
 
 ## [Unreleased]
 
+## [2.0.6] - 2026-12-31
+
+Wersja rozwojowa (VOX-GEN2-20, M5a): pierwszy lokalny interfejs. UI Core i prawdziwe ekrany
+na ST7796S (L0), ta sama prezentacja w skali szarości na SSD1322 (tester M0). Nadal etap
+rozwojowy, nie wydanie Stable. Fizyczna ocena obu wyświetlaczy przez OWNERA: PENDING. Wejścia
+fizyczne, MENU, standby, 128×64 i OTA w kolejnych etapach ([docs/TODO.md](docs/TODO.md), G2-UX).
+
+### Added
+
+- UI Core (`firmware/ui/`, [docs/gen2/UI_CORE.md](docs/gen2/UI_CORE.md) §9). Ekrany BOOT,
+  PLAYER, GŁOŚNOŚĆ, STACJA i ŹRÓDŁA, przejścia według tabeli gestów UX_CONTRACT §3 zapisanej
+  jako dane. Podekrany otwierają się tylko z PLAYER i wracają do PLAYER przez wyjście,
+  anulowanie albo czas powrotu. Komendy idą do tych samych usług co API (RadioPlayer,
+  LevelControl): wybór stacji to wspólna sesja z M4a (obrót lub NEXT z API tylko podświetla,
+  zatwierdzenie nie przeładowuje grającej stacji), w LINE nie ma GŁOŚNOŚĆ ani MUTE, MUTE stoi
+  zamiast liczby. Filtr VU 15/350 ms z podtrzymaniem i opadaniem peaku, neutralny bez audio.
+  Zegar wstrzykiwany, przewijanie tylko w strefie aktywnej.
+- Ekrany L0 (ST7796S 480×320, ciemny motyw). Plansza startowa z logo i wersją, bez
+  sztucznego opóźnienia, potem PLAYER: źródło, stacja, artysta i tytuł z ICY, stan połączenia
+  i błędu, kodek i bitrate, VU L/P, kod SETUP. Do tego GŁOŚNOŚĆ, STACJA (`x/y`, `GRA` tylko
+  przy grającej) i ŹRÓDŁA (tylko istniejące źródło). Ramka w PSRAM, do panelu idą tylko
+  zmienione prostokąty. `UISTAT` co 10 s: FPS, CPU, czasy rysowania i przesyłu, stos, sterta.
+- Prezentacja `GRAY256x64` (SSD1322, 16 poziomów) z tego samego modelu widoku oraz osobny,
+  nieproduktowy env `voxone-m0-uitest`: tester wyświetlacza na M0 z danymi syntetycznymi
+  oznaczonymi TEST, plansza szarości i krawędzi, własny sterownik SSD1322
+  ([docs/gen2/UI_M0_TESTER.md](docs/gen2/UI_M0_TESTER.md), kopia i przywrócenie firmware M0).
+- Obraz bench: `VXUI1 <akcja>|state|stats|snap` (akcje logiczne przed wejściami fizycznymi,
+  model widoku z zamaskowanym kodem SETUP, ramka do PNG przez `scripts/ui_frames.py`; zrzut
+  odrzucany, gdy kod SETUP jest na ekranie). W obrazie control tych poleceń nie ma.
+- Zasoby: logo z wektora marki VoxOne, czcionki DejaVu Sans 2.37 z polskimi literami
+  (licencja w `third_party/fonts/`), generator `scripts/ui_assets.py` bez zależności
+  zewnętrznych ([docs/gen2/UI_ASSETS.md](docs/gen2/UI_ASSETS.md)). Złote ramki do przeglądu
+  w `docs/gen2/ui_frames/`.
+- Testy hosta `test_ui` (gesty, przejścia, czasy, VU, teksty, rysowanie przyrostowe, złote
+  skróty obu klas), `test_ui_services` (UI Core na prawdziwych usługach), `test_ui_assets`.
+
+### Changed
+
+- Kryteria HIL obciążenia L0: profil normalny i skrajny (`test/hil/l0_net_load.py`,
+  [docs/HIL_LAB.md](docs/HIL_LAB.md)). W profilu skrajnym kontrolowane `429`/`503`/`504`
+  z `Retry-After` w limicie nie są FAIL-em, a przestoje są tylko raportowane. Limity 16/16
+  i backlog 4 bez zmian.
+
+### Removed
+
+- Wzorzec testowy TFT z M2a (`TestPattern`, czcionka 5×7), który zastąpiło UI.
+
 ## [2.0.5] - 2026-12-28
 
 Wersja rozwojowa (VOX-GEN2-17…19, G2-NET-STALL / G2-AUDIO): stabilność serwera HTTP/WS pod

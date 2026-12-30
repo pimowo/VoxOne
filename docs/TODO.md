@@ -18,7 +18,8 @@ ten kod nie istnieje. Wersjonowanie i checkpointy: [gen2/VERSIONING.md](gen2/VER
 - [ ] <a id="g2-auth"></a> **G2-AUTH** (M2c) Pozostałość po VOX-GEN2-09 (konto administratora,
   sesje, CSRF, limiter, serwer HTTP bez Arduino `WebServer`, `PUT /api/v2/config/hardware`
   dla `audio_out`): potwierdzić przez OWNER, że kod `SETUP XXXXX-XXXXX` jest czytelny na TFT L0
-  (HIL widzi tylko konsolę USB); decyzja architekta, czy setup przez stronę z kodem z
+  (od 2.0.6 na pasku ekranu PLAYER; HIL widzi tylko konsolę USB, a zrzut ramki jest wtedy
+  odrzucany); decyzja architekta, czy setup przez stronę z kodem z
   wyświetlacza spełnia wymóg „bez formularza rejestracji przez LAN”; HTTPS/`Secure` cookie
   (dziś jawne HTTP w LAN, udokumentowane w GEN2_API.md) jako osobny zakres. Dowody HIL L0
   (`ffeded0`, pełny przepływ auth, restart, factory reset, NVS, skan sekretów):
@@ -46,7 +47,7 @@ ten kod nie istnieje. Wersjonowanie i checkpointy: [gen2/VERSIONING.md](gen2/VER
     dalekich stacji z wyszukiwarki (f2: 518 buforów w 3 przerwach na jednej stacji AAC
     64 kbit/s), nie z DMA. Do zrobienia: odsłuch OWNERA (start i przełączanie stacji, brak
     trzasku); większy bufor wejściowy dla dalekich stacji tylko po pomiarze i decyzji;
-  - docelowy UI radia. MAX98357A mono pozostaje `planned`.
+  - odbiór UI radia na L0 (pierwszy UI w 2.0.6, patrz [G2-UX](#g2-ux)). MAX98357A mono pozostaje `planned`.
   Dowody wcześniejsze: M3a `VOXONE-GEN2-07-M3A-20261224T120333Z`; M3b-1
   `VOXONE-GEN2-08-M3B1-20261224T132344Z`; niedobór I2S: pakiety GEN2-18 w [G2-NET](#g2-net) oraz
   `VOXONE-GEN2-19-P12-20261228T080923Z` (f1–f3), `…-20261228T140301Z` (m4d, f4).
@@ -89,12 +90,15 @@ ten kod nie istnieje. Wersjonowanie i checkpointy: [gen2/VERSIONING.md](gen2/VER
     33–80 ms zamiast 262–268 ms przy `min`. Nie zmienia przestojów ani niedoborów audio.
     Domyślne `min` zostaje (decyzja GEN2-19). Jeśli OWNER zdecyduje o `none`: najpierw pomiar
     prądu i temperatury miernikiem USB.
-  - HIL: kryteria `ws_no_unexpected_loss` i `busy_answers_controlled` liczą jako FAIL
-    kontrolowane odmowy w granicach użycia. GEN2-19: `503 server_busy` przy jednoczesnym
-    otwarciu WS (f1 t=10 s, f3 t=700 s), `503 ws_limit` po wyścigu `ws_fifth`/`ws_churn`
-    o czwarty slot (f1), `503 server_busy` po 2 s oczekiwania na slot przy 4 zajętych (f2,
-    raz 4,8 s z ponowieniem SYN); f4 bez takich odmów. Każdy klient połączył się ponownie
-    w 1–2 s. Kryterium bez zmian do decyzji architekta, czy to mieści się w granicach.
+  Kryteria HIL rozdzielone (decyzja architekta, VOX-GEN2-20 §2; `test/hil/l0_net_load.py`
+  `verdict(summary, profile)`, `overall()`; limity 16/16 i backlog 4 bez zmian):
+  - profil **normalny** (granice użycia z GEN2_API.md): brak niekontrolowanych błędów
+    i przestojów; każda odmowa i każdy przestój to FAIL;
+  - profil **skrajny** (seria 12 równoległych nowych połączeń obok 4 WS): kontrolowane
+    `429`/`503`/`504` z `Retry-After` w limicie 3 s nie są „unexpected loss” ani FAIL-em;
+    `no_stalls` jest raportowane, ale nie jest bramką normalnej gotowości.
+  Odmowy WS w danych GEN2-19 nie mają zapisanego `Retry-After`, więc tych przebiegów nie
+  przeliczono wstecz; następny przebieg obciążeniowy raportuje oba profile.
   Dowody: `VOXONE-GEN2-17-NETSTALL-20261226T190625Z` (przed),
   `…-20261226T220340Z` (przebieg 1), `…-20261226T235236Z` (przebiegi 2–3);
   GEN2-18 (`REPORT.md` w każdym pakiecie):
@@ -141,6 +145,20 @@ ten kod nie istnieje. Wersjonowanie i checkpointy: [gen2/VERSIONING.md](gen2/VER
   z wdrożeniem standby; utracone połączenia HTTP pod obciążeniem — patrz [G2-NET](#g2-net).
   VoxOneHA (osobne repo) dostosować według `docs/gen2/SUPPLEMENT_AUDIT.md` §2.4; przed Stable
   obowiązkowy test z prawdziwym HA.
+  Zrobione w 2.0.6 (M5a, host + HIL L0; `docs/gen2/UI_CORE.md` §9, `DISPLAY_LAYOUTS.md` §8,
+  `UI_ASSETS.md`, `UI_M0_TESTER.md`): UI Core (ekrany BOOT, PLAYER, GŁOŚNOŚĆ, STACJA, ŹRÓDŁA;
+  tabela gestów jako dane, wybór przez sesję RadioPlayer, MUTE/LINE przez LevelControl, VU
+  15/350 ms z peakiem, wstrzykiwany zegar), prezentacja `COLOR480x320` na ST7796S L0 (prawdziwe
+  AudioService) i `GRAY256x64` na SSD1322 (tester M0 z danymi syntetycznymi, poza katalogiem
+  produktu), akcje logiczne `VXUI1` tylko w obrazie bench. Z M5a zostaje:
+  - fizyczny odbiór OWNERA obu wyświetlaczy (czytelność, kolory/kontrast, płynność
+    przewijania i VU, logo, kod SETUP na TFT, przesunięcie i 16 poziomów szarości SSD1322,
+    brak duchów) — PENDING OWNER;
+  - wejścia fizyczne (EC11, POWER, Buttons3) i rozpoznawacz gestów z kalibracją z pomiaru;
+  - MENU (szkic, INFORMACJE), SOFT_STANDBY i wybudzenie (POWER‑DŁUGO dziś bez skutku), ekrany
+    ERROR/UPDATE/GOODBYE w użyciu (dziś tylko w modelu), OTA;
+  - `MONO128x64`, motywy (Spectrum), ikony źródeł, źródła inne niż radio na ŹRÓDŁA;
+  - ustawienia przewijania i jasności z MENU/WWW (dziś stałe wartości z UI_CORE §9).
 - [ ] <a id="g2-upstream"></a> **G2-UPSTREAM** Przy każdej aktualizacji ESP32-audioI2S sprawdzić
   kryteria usunięcia P0–P12 z [rejestru](../third_party/UPSTREAM-AUDIO.md); defekty P2, P4, P5,
   P7, P8, P12 są nadal w upstream master 60148c1. Zgłoszenia upstream tylko po decyzji OWNER.

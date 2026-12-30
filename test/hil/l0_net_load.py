@@ -53,6 +53,14 @@ import ws_client as wc
 STALL_CONNECT_MS = 1000.0
 STALL_TOTAL_MS = 3000.0
 REQ_TIMEOUT = 15.0
+BUSY_STATUSES = (429, 503, 504)
+# Acceptance profiles (architect decision, VOX-GEN2-20 §2; limits 16/16 and backlog 4 unchanged):
+#  normal  - the usage limits of GEN2_API.md (a few WWW/HA panels and REST): no uncontrolled error,
+#            no stall, every refusal fails.
+#  extreme - the series of BURST_N parallel new connections next to 4 WS: controlled 429/503/504
+#            with Retry-After within STALL_TOTAL_MS are not an unexpected loss and not a FAIL;
+#            stalls (SYN retries) are reported but do not gate normal readiness.
+PROFILES = ("normal", "extreme")
 BURST_S = 45.0
 BURST_N = 12
 SEARCH_LIMIT_S = 12.0 + 3.0  # firmware total deadline + polling and HTTP overhead
@@ -295,7 +303,7 @@ class Run:
                 self.add(client, kind="ws_closed", code=e.code, expected=slow and e.code in (4002, 4003, None))
             except wc.HandshakeError as e:
                 self.add(client, kind="ws_refused", status=e.status, code=_code(e.body), expected=False,
-                         total_ms=round((time.monotonic() - t0) * 1000, 1))
+                         retry_after=e.headers.get("retry-after"), total_ms=round((time.monotonic() - t0) * 1000, 1))
             except (OSError, ConnectionError) as ex:
                 err = "timeout" if isinstance(ex, (socket.timeout, TimeoutError)) else type(ex).__name__
                 extra = {}
@@ -343,7 +351,8 @@ class Run:
             except wc.Closed as e:
                 self.add("ws_churn", kind="ws_case", case=name, code=e.code, want=want, ok=e.code == want, expected=True)
             except wc.HandshakeError as e:
-                self.add("ws_churn", kind="ws_refused", status=e.status, code=_code(e.body), expected=False)
+                self.add("ws_churn", kind="ws_refused", status=e.status, code=_code(e.body), expected=False,
+                         retry_after=e.headers.get("retry-after"), total_ms=round((time.monotonic() - t0) * 1000, 1))
             except (OSError, ConnectionError) as ex:
                 self.add("ws_churn", kind="ws_error", err=type(ex).__name__, total_ms=round((time.monotonic() - t0) * 1000, 1))
             finally:
@@ -563,6 +572,11 @@ def summarize(r: Run) -> dict:
             c["503"] = {"count": len(busy), "codes": dict(Counter(e.get("code") for e in busy)),
                         "retry_after_missing": sum(1 for e in busy if not e.get("retry_after")),
                         "max_ms": max(e.get("total_ms") or 0 for e in busy)}
+        refused = [e for e in ok if e.get("status") in BUSY_STATUSES]  # 429 / 503 / 504 (GEN2-20 §2)
+        if refused:
+            c["busy"] = {"count": len(refused), "statuses": dict(Counter(str(e["status"]) for e in refused)),
+                         "retry_after_missing": sum(1 for e in refused if not e.get("retry_after")),
+                         "max_ms": max(e.get("total_ms") or 0 for e in refused)}
         kinds = Counter(e.get("kind") for e in es if e.get("kind"))
         if kinds:
             c["kinds"] = dict(kinds)
@@ -573,6 +587,8 @@ def summarize(r: Run) -> dict:
     out["ws"] = {"opens": sum(1 for e in wsev if e["kind"] == "ws_open"),
                  "unexpected": [_brief(e) for e in wsev if e["kind"] in ("ws_closed", "ws_error", "ws_refused")
                                 and not e.get("expected")],
+                 # controlled refusals: 429/503/504 with Retry-After within the limit (extreme profile)
+                 "controlled_refusals": [_brief(e) for e in wsev if _controlled_refusal(e)],
                  "slow_closed_codes": dict(Counter(str(e.get("code")) for e in wsev if e["client"] == "ws_slow"
                                                    and e["kind"] == "ws_closed")),
                  "slow_send_after_close": [{"t_open": e["t_open"], "t": e["t"], "device_close_id": e.get("device_close_id")}
@@ -617,27 +633,51 @@ def summarize(r: Run) -> dict:
     return out
 
 
+def _controlled_refusal(e: dict) -> bool:
+    return (e.get("kind") == "ws_refused" and not e.get("expected") and e.get("status") in BUSY_STATUSES
+            and bool(e.get("retry_after")) and (e.get("total_ms") or 0) <= STALL_TOTAL_MS)
+
+
 def _brief(e: dict) -> dict:
     return {k: e[k] for k in ("client", "t", "kind", "lport", "connect_ms", "ttfb_ms", "total_ms", "err", "status",
                               "code", "case", "seconds") if k in e}
 
 
-def verdict(s: dict) -> dict:
-    """Acceptance (VOX-GEN2-17 §5): no unexpected loss, controlled errors only, audio uninterrupted."""
+def verdict(s: dict, profile: str = "normal") -> dict:
+    """Acceptance (VOX-GEN2-17 §5, profiles VOX-GEN2-20 §2): controlled errors only, audio uninterrupted.
+
+    Every check has "pass" and "gate"; a check with gate=False is reported only (overall() ignores it).
+    """
+    if profile not in PROFILES:
+        raise ValueError(f"unknown profile {profile!r}")
+    extreme = profile == "extreme"
     checks = {}
     errs = {n: c["errors"] for n, c in s["clients"].items() if c["errors"]}
-    checks["no_unexpected_http_errors"] = {"pass": not errs, "errors": errs}
-    checks["no_stalls"] = {"pass": s["stalls"] == 0, "stalls": s["stalls"], "events": s["stall_events"][:10]}
-    bad503 = {n: c["503"] for n, c in s["clients"].items() if "503" in c and (c["503"]["retry_after_missing"] or
-                                                                             c["503"]["max_ms"] > STALL_TOTAL_MS)}
-    checks["busy_answers_controlled"] = {"pass": not bad503, "bad": bad503}
-    checks["ws_no_unexpected_loss"] = {"pass": not s["ws"]["unexpected"] and not s["ws"]["churn_bad"],
-                                       "unexpected": s["ws"]["unexpected"][:10], "churn_bad": s["ws"]["churn_bad"][:10]}
+    checks["no_unexpected_http_errors"] = {"pass": not errs, "gate": True, "errors": errs}
+    checks["no_stalls"] = {"pass": s["stalls"] == 0, "gate": not extreme, "stalls": s["stalls"],
+                           "events": s["stall_events"][:10]}
+    if extreme:
+        bad = {n: c["busy"] for n, c in s["clients"].items() if "busy" in c and (c["busy"]["retry_after_missing"] or
+                                                                              c["busy"]["max_ms"] > STALL_TOTAL_MS)}
+    else:
+        bad = {n: c["503"] for n, c in s["clients"].items() if "503" in c and (c["503"]["retry_after_missing"] or
+                                                                              c["503"]["max_ms"] > STALL_TOTAL_MS)}
+    checks["busy_answers_controlled"] = {"pass": not bad, "gate": True, "bad": bad}
+    controlled = s["ws"].get("controlled_refusals", []) if extreme else []
+    unexpected = [e for e in s["ws"]["unexpected"] if e not in controlled]
+    checks["ws_no_unexpected_loss"] = {"pass": not unexpected and not s["ws"]["churn_bad"], "gate": True,
+                                       "unexpected": unexpected[:10], "churn_bad": s["ws"]["churn_bad"][:10],
+                                       "controlled_refusals": len(controlled)}
     sr = s["search"]
     checks["search_bounded"] = {"pass": sr["searches"] > 0 and not sr["over_limit"] and sr["second_retry_after_missing"] == 0
-                                and all(x["status"] == 404 for x in sr["expired_ids"]),
+                                and all(x["status"] == 404 for x in sr["expired_ids"]), "gate": True,
                                 "searches": sr["searches"], "outcomes": sr["outcomes"], "seconds_max": sr["seconds_max"]}
     au = s["audio"]
     checks["audio_continuous"] = {"pass": au["samples"] > 0 and au["not_playing_outside_switches"] == 0 and
-                                  au["max_no_progress_s"] <= 1.0, **au}
+                                  au["max_no_progress_s"] <= 1.0, "gate": True, **au}
     return checks
+
+
+def overall(checks: dict) -> bool:
+    """PASS of a run: every gating check passes (reported-only checks do not count)."""
+    return all(c["pass"] for c in checks.values() if c.get("gate", True))

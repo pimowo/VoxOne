@@ -2,6 +2,7 @@
 // Colours are RGB565; coordinates are logical (after rotation) and clipped by the driver.
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 
 #include "gfx/orientation.h"
@@ -20,6 +21,11 @@ class Panel {
   virtual void fillRect(int x, int y, int w, int h, uint16_t rgb565) = 0;
   // Writes a w*h block of row-major RGB565 pixels; the block must lie inside the panel.
   virtual void blit(int x, int y, int w, int h, const uint16_t* rgb565) = 0;
+  // Writes the w*h block at (x, y) of a larger frame whose rows are `stride` pixels apart
+  // (dirty rectangles of a frame buffer). Default: one blit per row.
+  virtual void blitStride(int x, int y, int w, int h, const uint16_t* rgb565, int stride) {
+    for (int r = 0; r < h; ++r) blit(x, y + r, w, 1, rgb565 + static_cast<size_t>(r) * stride);
+  }
 };
 
 constexpr uint16_t rgb565(uint8_t r, uint8_t g, uint8_t b) {

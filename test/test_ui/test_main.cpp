@@ -1,0 +1,964 @@
+// Host test (VOX-GEN2-20, M5a): UI Core and the display presentations.
+//  - gesture table of UX_CONTRACT §3 for every implemented screen variant (PLAYER Głośność /
+//    Nawigacja / LINE, GŁOŚNOŚĆ, STACJA, ŹRÓDŁA): each cell gives the expected command and screen,
+//    the sub-screens open only from PLAYER and close by exit, cancel or timeout;
+//  - selection through the radio player's session (pending, confirm, the playing station not
+//    reloaded, API next/prev opens STACJA, the session timeout closes it);
+//  - levels: adaptive step, MUTE instead of the number, LINE without GŁOŚNOŚĆ and MUTE;
+//  - VU filter: attack, release, peak hold/fall, neutral without audio, deterministic;
+//  - texts, scrolling (restart on a new title), stream title split, setup code redaction;
+//  - renderers: no port calls, region invalidation (a VU step draws only the VU), golden frame
+//    hashes of both classes (VOXONE_UI_DUMP=<dir> writes the frames for scripts/ui_frames.py).
+#include <unity.h>
+
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "radio/stream_title.h"
+#include "ui/demo_feed.h"
+#include "ui/canvas.h"
+#include "ui/renderers.h"
+#include "ui/ui_core.h"
+#include "ui/vu_filter.h"
+
+using namespace voxone;
+using ui::Action;
+using ui::Screen;
+
+void setUp() {}
+void tearDown() {}
+
+namespace {
+
+// Radio player + level control stand-in: the same observable rules as radio::RadioPlayer
+// selection and audio::LevelControl, recorded for the assertions.
+struct FakeServices : ui::UiPort {
+  std::vector<std::string> stations{"Radio Jeden", "Dwójka", "Trójka", "Chillout Lounge Extended Mix FM"};
+  int playing = 0;          // index of the active station, -1 = none
+  bool selOpen = false;
+  int selIndex = -1;
+  int volume = 30;
+  bool muted = false;
+  bool line = false;
+  core::Source source = core::Source::Radio;
+  std::vector<std::string> log;
+  int plays = 0;
+
+  void playPause() override { log.push_back("playpause"); }
+  void toggleMute() override {
+    if (line) {
+      log.push_back("mute-refused");
+      return;
+    }
+    muted = !muted;
+    log.push_back(muted ? "mute" : "unmute");
+  }
+  void volumeStep(int d) override {
+    if (line) return;
+    volume = std::max(0, std::min(100, volume + d));
+    muted = false;  // a turn in MUTE ends MUTE (level control rule)
+    log.push_back("vol" + std::to_string(d));
+  }
+  bool selectionOpen() override {
+    if (stations.empty()) return false;
+    if (!selOpen) {
+      selOpen = true;
+      selIndex = playing >= 0 ? playing : 0;
+    }
+    log.push_back("sel-open");
+    return true;
+  }
+  bool selectionMove(int dir) override {
+    if (stations.empty()) return false;
+    if (!selOpen) {
+      selOpen = true;
+      selIndex = playing >= 0 ? playing : 0;
+    }
+    const int n = static_cast<int>(stations.size());
+    selIndex = std::max(0, std::min(n - 1, selIndex + dir));
+    log.push_back("sel-move" + std::to_string(dir));
+    return true;
+  }
+  void selectionConfirm() override {
+    if (!selOpen) return;
+    selOpen = false;
+    if (selIndex != playing) {
+      playing = selIndex;
+      ++plays;
+      log.push_back("play" + std::to_string(selIndex));
+    } else {
+      log.push_back("confirm-same");
+    }
+  }
+  void selectionCancel() override {
+    selOpen = false;
+    log.push_back("sel-cancel");
+  }
+  void selectSource(core::Source s) override {
+    source = s;
+    log.push_back(std::string("source-") + ui::sourceShort(s));
+  }
+
+  ui::UiInput input() const {
+    ui::UiInput in;
+    in.audioState = playing >= 0 ? audio::State::Playing : audio::State::Idle;
+    in.codec = "MP3";
+    in.bitrate = 128000;
+    in.station = playing >= 0 ? stations[playing] : "";
+    in.playingId = playing >= 0 ? static_cast<uint32_t>(playing + 1) : 0;
+    in.stationCount = static_cast<uint32_t>(stations.size());
+    in.selectionOpen = selOpen;
+    in.selectionIndex = selOpen ? selIndex : -1;
+    in.selectionId = selOpen ? static_cast<uint32_t>(selIndex + 1) : 0;
+    in.selectionName = selOpen ? stations[selIndex] : "";
+    in.volume = static_cast<uint8_t>(volume);
+    in.muted = muted;
+    in.line = line;
+    in.encoder = encoder;
+    in.source = source;
+    in.sources = sources;
+    in.network = true;
+    in.ip = "192.0.2.10";  // documentation range (RFC 5737)
+    return in;
+  }
+  config::EncoderMode encoder = config::EncoderMode::Volume;
+  std::vector<core::Source> sources{core::Source::Radio, core::Source::Bluetooth};
+};
+
+struct Rig {
+  FakeServices svc;
+  ui::UiCore core{svc};
+  uint32_t now = 1000;
+  Rig() {
+    core.begin(0);
+    core.bootDone(now);
+    core.tick(svc.input(), now);
+  }
+  void act(Action a, uint32_t dt = 200) {
+    now += dt;
+    core.handle(a, svc.input(), now);
+    core.tick(svc.input(), now);
+  }
+  void wait(uint32_t ms) {
+    now += ms;
+    core.tick(svc.input(), now);
+  }
+  std::string last() const { return svc.log.empty() ? "" : svc.log.back(); }
+};
+
+// --- gesture table -------------------------------------------------------------------------
+
+void test_boot_takes_no_gestures() {
+  FakeServices svc;
+  ui::UiCore core(svc);
+  core.begin(0);
+  for (int a = 0; a < 8; ++a) core.handle(static_cast<Action>(a), svc.input(), 10);
+  TEST_ASSERT_EQUAL(Screen::Boot, core.screen());
+  TEST_ASSERT_EQUAL(0, svc.log.size());
+  TEST_ASSERT_EQUAL_UINT32(8, core.ignored());
+  core.bootDone(20);
+  TEST_ASSERT_EQUAL(Screen::Player, core.screen());
+  core.bootDone(30);  // idempotent
+  TEST_ASSERT_EQUAL(Screen::Player, core.screen());
+}
+
+void test_player_volume_mode_row() {
+  Rig r;
+  r.act(Action::Click);
+  TEST_ASSERT_EQUAL_STRING("playpause", r.last().c_str());
+  TEST_ASSERT_EQUAL(Screen::Player, r.core.screen());
+  r.act(Action::PowerClick);
+  TEST_ASSERT_EQUAL_STRING("mute", r.last().c_str());
+  TEST_ASSERT_EQUAL(Screen::Player, r.core.screen());
+  r.act(Action::PowerClick);
+  r.act(Action::RotateRight);
+  TEST_ASSERT_EQUAL(Screen::Volume, r.core.screen());
+  TEST_ASSERT_EQUAL_STRING("vol1", r.last().c_str());
+  TEST_ASSERT_EQUAL(31, r.svc.volume);
+  r.act(Action::Long);
+  TEST_ASSERT_EQUAL(Screen::Player, r.core.screen());
+  r.act(Action::RotateLeft);
+  TEST_ASSERT_EQUAL(Screen::Volume, r.core.screen());
+  TEST_ASSERT_EQUAL(30, r.svc.volume);
+  r.act(Action::PowerClick);  // GŁOŚNOŚĆ: POWER-KLIK = back
+  TEST_ASSERT_EQUAL(Screen::Player, r.core.screen());
+  r.act(Action::Long);  // Głośność mode: DŁUGO = list at the current item
+  TEST_ASSERT_EQUAL(Screen::Stations, r.core.screen());
+  TEST_ASSERT_EQUAL_STRING("sel-open", r.last().c_str());
+  TEST_ASSERT_EQUAL(0, r.svc.selIndex);
+  r.act(Action::Long);
+  TEST_ASSERT_EQUAL(Screen::Player, r.core.screen());
+  r.act(Action::DoubleClick);
+  TEST_ASSERT_EQUAL(Screen::Sources, r.core.screen());
+  const size_t before = r.svc.log.size();
+  const uint32_t ign = r.core.ignored();
+  r.act(Action::Long);
+  r.act(Action::PowerDouble);  // PLAYER: MENU not in M5a
+  r.act(Action::PowerLong);    // SOFT_STANDBY not in M5a
+  TEST_ASSERT_EQUAL(Screen::Player, r.core.screen());
+  TEST_ASSERT_EQUAL(before, r.svc.log.size());
+  TEST_ASSERT_EQUAL_UINT32(ign + 2, r.core.ignored());
+}
+
+void test_player_navigation_mode_row() {
+  Rig r;
+  r.svc.encoder = config::EncoderMode::Navigation;
+  r.wait(10);
+  r.act(Action::RotateRight);
+  TEST_ASSERT_EQUAL(Screen::Stations, r.core.screen());
+  TEST_ASSERT_EQUAL(1, r.svc.selIndex);
+  TEST_ASSERT_EQUAL(0, r.svc.playing);  // pending only, nothing played
+  TEST_ASSERT_EQUAL(0, r.svc.plays);
+  r.act(Action::PowerClick);  // STACJA: POWER-KLIK = cancel
+  TEST_ASSERT_EQUAL(Screen::Player, r.core.screen());
+  TEST_ASSERT_FALSE(r.svc.selOpen);
+  r.act(Action::Long);  // Nawigacja: DŁUGO = GŁOŚNOŚĆ
+  TEST_ASSERT_EQUAL(Screen::Volume, r.core.screen());
+  TEST_ASSERT_EQUAL(30, r.svc.volume);
+  r.act(Action::RotateRight);  // in GŁOŚNOŚĆ the rotation is volume, whatever the mode
+  TEST_ASSERT_EQUAL(31, r.svc.volume);
+  r.act(Action::Long);
+  r.act(Action::Click);
+  TEST_ASSERT_EQUAL_STRING("playpause", r.last().c_str());
+  r.act(Action::PowerClick);
+  TEST_ASSERT_EQUAL_STRING("mute", r.last().c_str());
+}
+
+void test_player_line_row() {
+  Rig r;
+  r.svc.line = true;
+  r.svc.encoder = config::EncoderMode::Navigation;  // LINE: effective navigation
+  r.wait(10);
+  r.act(Action::PowerClick);  // no MUTE in LINE
+  TEST_ASSERT_EQUAL(0, r.svc.log.size());
+  TEST_ASSERT_FALSE(r.svc.muted);
+  r.act(Action::Long);
+  TEST_ASSERT_EQUAL(Screen::Player, r.core.screen());
+  ui::ViewModel v = r.core.view(r.svc.input(), r.now);
+  TEST_ASSERT_EQUAL_STRING("LINE — stały poziom", v.overlay.c_str());
+  r.wait(1600);
+  v = r.core.view(r.svc.input(), r.now);
+  TEST_ASSERT_TRUE(v.overlay.empty());
+  r.act(Action::RotateLeft);
+  TEST_ASSERT_EQUAL(Screen::Stations, r.core.screen());
+  TEST_ASSERT_EQUAL(0, r.svc.selIndex);  // edge, no wrap
+  r.act(Action::Click);
+  TEST_ASSERT_EQUAL(Screen::Player, r.core.screen());
+  TEST_ASSERT_EQUAL_STRING("confirm-same", r.last().c_str());  // the playing one is not reloaded
+  TEST_ASSERT_EQUAL(0, r.svc.plays);
+}
+
+void test_line_closes_volume_screen() {
+  Rig r;
+  r.act(Action::RotateRight);
+  TEST_ASSERT_EQUAL(Screen::Volume, r.core.screen());
+  r.svc.line = true;  // LINE entered (API) while GŁOŚNOŚĆ is open
+  r.wait(10);
+  TEST_ASSERT_EQUAL(Screen::Player, r.core.screen());
+}
+
+void test_volume_screen_row_and_mute_view() {
+  Rig r;
+  r.act(Action::RotateRight);
+  r.act(Action::Click);  // GŁOŚNOŚĆ: KLIK = MUTE
+  TEST_ASSERT_TRUE(r.svc.muted);
+  TEST_ASSERT_EQUAL(Screen::Volume, r.core.screen());
+  ui::ViewModel v = r.core.view(r.svc.input(), r.now);
+  TEST_ASSERT_EQUAL_STRING("MUTE", v.center.c_str());
+  TEST_ASSERT_EQUAL_STRING("GŁOŚNOŚĆ • MUTE", v.header.c_str());
+  TEST_ASSERT_EQUAL_STRING("IP: 192.0.2.10", v.footerLeft.c_str());
+  const size_t n = r.svc.log.size();
+  r.act(Action::DoubleClick);  // no action, not swallowed into another screen
+  r.act(Action::PowerDouble);
+  TEST_ASSERT_EQUAL(n, r.svc.log.size());
+  TEST_ASSERT_EQUAL(Screen::Volume, r.core.screen());
+  r.act(Action::RotateRight);  // a turn in MUTE ends MUTE (level control)
+  TEST_ASSERT_FALSE(r.svc.muted);
+  v = r.core.view(r.svc.input(), r.now);
+  TEST_ASSERT_EQUAL_STRING("32%", v.center.c_str());
+  TEST_ASSERT_EQUAL_UINT8(32, v.slider);
+  r.act(Action::PowerLong);  // standby not in M5a: ignored
+  TEST_ASSERT_EQUAL(Screen::Volume, r.core.screen());
+}
+
+void test_volume_ip_unknown() {
+  Rig r;
+  r.act(Action::RotateRight);
+  ui::UiInput in = r.svc.input();
+  in.network = false;
+  TEST_ASSERT_EQUAL_STRING("IP: ---", r.core.view(in, r.now).footerLeft.c_str());
+  in.network = true;
+  in.ip.clear();
+  TEST_ASSERT_EQUAL_STRING("IP: ---", r.core.view(in, r.now).footerLeft.c_str());
+}
+
+void test_volume_adaptive_step() {
+  Rig r;
+  r.svc.volume = 10;
+  r.act(Action::RotateRight, 500);  // opens with step 1
+  TEST_ASSERT_EQUAL(11, r.svc.volume);
+  for (int i = 0; i < 3; ++i) r.act(Action::RotateRight, 50);  // streak 2..4
+  TEST_ASSERT_EQUAL_STRING("vol2", r.last().c_str());
+  for (int i = 0; i < 4; ++i) r.act(Action::RotateRight, 50);  // streak 5..8
+  TEST_ASSERT_EQUAL_STRING("vol5", r.last().c_str());
+  r.act(Action::RotateRight, 400);  // slow turn: back to 1
+  TEST_ASSERT_EQUAL_STRING("vol1", r.last().c_str());
+  r.act(Action::RotateLeft, 50);  // direction change: 1
+  TEST_ASSERT_EQUAL_STRING("vol-1", r.last().c_str());
+}
+
+void test_volume_timeout_and_off() {
+  Rig r;
+  r.act(Action::RotateRight);
+  r.wait(9000);
+  TEST_ASSERT_EQUAL(Screen::Volume, r.core.screen());
+  r.act(Action::RotateRight, 10);  // activity restarts the timer
+  r.wait(9990);
+  TEST_ASSERT_EQUAL(Screen::Volume, r.core.screen());
+  r.wait(10);
+  TEST_ASSERT_EQUAL(Screen::Player, r.core.screen());
+  // "Czas powrotu" off: stays until exit
+  Rig q;
+  q.act(Action::RotateRight);
+  ui::UiInput in = q.svc.input();
+  in.returnTimeoutMs = 0;
+  q.now += 600000;
+  q.core.tick(in, q.now);
+  TEST_ASSERT_EQUAL(Screen::Volume, q.core.screen());
+}
+
+void test_station_list_pending_confirm() {
+  Rig r;
+  r.act(Action::Long);
+  r.act(Action::RotateRight);
+  r.act(Action::RotateRight);
+  TEST_ASSERT_EQUAL(2, r.svc.selIndex);
+  TEST_ASSERT_EQUAL(0, r.svc.plays);
+  ui::ViewModel v = r.core.view(r.svc.input(), r.now);
+  TEST_ASSERT_EQUAL_STRING("STACJA", v.header.c_str());
+  TEST_ASSERT_EQUAL_STRING("Trójka", v.center.c_str());
+  TEST_ASSERT_EQUAL_STRING("3/4", v.footerLeft.c_str());
+  TEST_ASSERT_TRUE(v.footerRight.empty());  // GRA only at the one that plays
+  TEST_ASSERT_TRUE(v.hasPrev);
+  TEST_ASSERT_TRUE(v.hasNext);
+  r.act(Action::RotateRight);
+  r.act(Action::RotateRight);  // edge
+  TEST_ASSERT_EQUAL(3, r.svc.selIndex);
+  v = r.core.view(r.svc.input(), r.now);
+  TEST_ASSERT_FALSE(v.hasNext);
+  const size_t n = r.svc.log.size();
+  r.act(Action::DoubleClick);  // no action in STACJA
+  r.act(Action::PowerDouble);
+  r.act(Action::PowerLong);
+  TEST_ASSERT_EQUAL(n, r.svc.log.size());
+  TEST_ASSERT_EQUAL(Screen::Stations, r.core.screen());
+  r.act(Action::Click);
+  TEST_ASSERT_EQUAL(Screen::Player, r.core.screen());
+  TEST_ASSERT_EQUAL(3, r.svc.playing);
+  TEST_ASSERT_EQUAL(1, r.svc.plays);
+  // back on the playing station: GRA
+  r.act(Action::Long);
+  v = r.core.view(r.svc.input(), r.now);
+  TEST_ASSERT_EQUAL_STRING("GRA", v.footerRight.c_str());
+  r.act(Action::Long);
+  TEST_ASSERT_FALSE(r.svc.selOpen);
+  TEST_ASSERT_EQUAL(1, r.svc.plays);
+}
+
+void test_gra_not_shown_when_stopped() {
+  Rig r;
+  r.act(Action::Long);
+  ui::UiInput in = r.svc.input();
+  in.audioState = audio::State::Idle;
+  TEST_ASSERT_TRUE(r.core.view(in, r.now).footerRight.empty());
+  in.audioState = audio::State::Error;
+  TEST_ASSERT_TRUE(r.core.view(in, r.now).footerRight.empty());
+  in.audioState = audio::State::Connecting;
+  TEST_ASSERT_EQUAL_STRING("GRA", r.core.view(in, r.now).footerRight.c_str());
+}
+
+void test_external_selection_and_session_timeout() {
+  Rig r;
+  r.svc.selectionMove(1);  // API "next" (the radio player's selection, shared)
+  r.wait(10);
+  TEST_ASSERT_EQUAL(Screen::Stations, r.core.screen());
+  r.svc.selOpen = false;  // the radio player's session timed out / confirmed by the API
+  r.wait(10);
+  TEST_ASSERT_EQUAL(Screen::Player, r.core.screen());
+  // an external selection while GŁOŚNOŚĆ is open does not steal the screen
+  r.act(Action::RotateRight);
+  r.svc.selectionMove(1);
+  r.wait(10);
+  TEST_ASSERT_EQUAL(Screen::Volume, r.core.screen());
+}
+
+void test_empty_list_and_source_without_list() {
+  Rig r;
+  r.svc.stations.clear();
+  r.svc.playing = -1;
+  r.wait(10);
+  r.act(Action::Long);
+  TEST_ASSERT_EQUAL(Screen::Player, r.core.screen());
+  TEST_ASSERT_EQUAL_STRING("Brak stacji", r.core.view(r.svc.input(), r.now).overlay.c_str());
+  Rig b;
+  b.svc.source = core::Source::Bluetooth;
+  b.svc.encoder = config::EncoderMode::Navigation;
+  b.wait(10);
+  b.act(Action::RotateRight);
+  TEST_ASSERT_EQUAL(Screen::Player, b.core.screen());
+  TEST_ASSERT_FALSE(b.svc.selOpen);
+  TEST_ASSERT_EQUAL_STRING("Brak listy", b.core.view(b.svc.input(), b.now).overlay.c_str());
+}
+
+void test_sources_carousel() {
+  Rig r;
+  r.svc.sources = {core::Source::Radio, core::Source::Bluetooth, core::Source::HomeAssistant};
+  r.act(Action::DoubleClick);
+  ui::ViewModel v = r.core.view(r.svc.input(), r.now);
+  TEST_ASSERT_EQUAL_STRING("ŹRÓDŁA", v.header.c_str());
+  TEST_ASSERT_EQUAL_STRING("Radio internetowe", v.center.c_str());
+  TEST_ASSERT_EQUAL_STRING("AKTYWNE", v.footerRight.c_str());
+  TEST_ASSERT_EQUAL_STRING("1/3", v.footerLeft.c_str());
+  r.act(Action::RotateLeft);  // edge, no wrap
+  TEST_ASSERT_EQUAL_STRING("1/3", r.core.view(r.svc.input(), r.now).footerLeft.c_str());
+  r.act(Action::RotateRight);
+  v = r.core.view(r.svc.input(), r.now);
+  TEST_ASSERT_EQUAL_STRING("VoxOneBT", v.center.c_str());
+  TEST_ASSERT_TRUE(v.footerRight.empty());
+  TEST_ASSERT_EQUAL(core::Source::Radio, r.svc.source);  // highlight alone switches nothing
+  r.act(Action::RotateRight);
+  r.act(Action::RotateRight);
+  TEST_ASSERT_EQUAL_STRING("3/3", r.core.view(r.svc.input(), r.now).footerLeft.c_str());
+  r.act(Action::Long);  // cancel
+  TEST_ASSERT_EQUAL(Screen::Player, r.core.screen());
+  TEST_ASSERT_EQUAL(core::Source::Radio, r.svc.source);
+  r.act(Action::DoubleClick);
+  r.act(Action::Click);  // the active one: no command
+  TEST_ASSERT_EQUAL(Screen::Player, r.core.screen());
+  TEST_ASSERT_EQUAL(0, std::count(r.svc.log.begin(), r.svc.log.end(), std::string("source-RADIO")));
+  r.act(Action::DoubleClick);
+  r.act(Action::RotateRight);
+  r.act(Action::Click);
+  TEST_ASSERT_EQUAL(core::Source::Bluetooth, r.svc.source);
+  r.act(Action::DoubleClick);
+  r.wait(10001);
+  TEST_ASSERT_EQUAL(Screen::Player, r.core.screen());
+  r.act(Action::DoubleClick);
+  r.act(Action::PowerClick);
+  TEST_ASSERT_EQUAL(Screen::Player, r.core.screen());
+}
+
+// Every action on every implemented screen: a sub-screen is entered only from PLAYER and only
+// PLAYER is reachable from a sub-screen (no direct jump between sub-screens).
+void test_no_forbidden_jumps() {
+  const Screen subs[] = {Screen::Volume, Screen::Stations, Screen::Sources};
+  for (Screen from : subs) {
+    for (int a = 0; a < 8; ++a) {
+      Rig r;
+      if (from == Screen::Volume) r.act(Action::RotateRight);
+      if (from == Screen::Stations) r.act(Action::Long);
+      if (from == Screen::Sources) r.act(Action::DoubleClick);
+      TEST_ASSERT_EQUAL(from, r.core.screen());
+      r.act(static_cast<Action>(a));
+      const Screen to = r.core.screen();
+      TEST_ASSERT_TRUE_MESSAGE(to == from || to == Screen::Player, ui::actionId(static_cast<Action>(a)));
+    }
+  }
+}
+
+// --- VU --------------------------------------------------------------------------------------
+
+void test_vu_filter() {
+  ui::VuFilter f;
+  f.update(0, 0, true, 0);
+  f.update(255, 128, true, 15);  // attack: full scale in 15 ms
+  ui::VuLevels l = f.levels();
+  TEST_ASSERT_EQUAL_UINT8(255, l.left);
+  TEST_ASSERT_EQUAL_UINT8(128, l.right);
+  TEST_ASSERT_EQUAL_UINT8(255, l.peakLeft);
+  f.update(0, 0, true, 15 + 175);  // release: half scale in 175 ms
+  l = f.levels();
+  TEST_ASSERT_UINT8_WITHIN(2, 127, l.left);
+  TEST_ASSERT_EQUAL_UINT8(0, l.right);
+  TEST_ASSERT_EQUAL_UINT8(255, l.peakLeft);  // hold
+  f.update(0, 0, true, 15 + 800 + 600);  // hold 800 then half of the 1200 ms fall
+  l = f.levels();
+  TEST_ASSERT_EQUAL_UINT8(0, l.left);
+  TEST_ASSERT_UINT8_WITHIN(3, 127, l.peakLeft);
+  f.update(0, 0, true, 5000);
+  l = f.levels();
+  TEST_ASSERT_EQUAL_UINT8(0, l.peakLeft);
+  // not playing: neutral, whatever the input
+  f.update(255, 255, false, 5100);
+  f.update(255, 255, false, 6000);
+  l = f.levels();
+  TEST_ASSERT_EQUAL_UINT8(0, l.left);
+  TEST_ASSERT_EQUAL_UINT8(0, l.peakRight);
+  // a steady input gives a steady bar (no flicker)
+  for (uint32_t t = 7000; t < 8000; t += 33) f.update(200, 100, true, t);
+  l = f.levels();
+  for (uint32_t t = 8000; t < 9000; t += 33) {
+    f.update(200, 100, true, t);
+    TEST_ASSERT_EQUAL_UINT8(l.left, f.levels().left);
+    TEST_ASSERT_EQUAL_UINT8(l.right, f.levels().right);
+  }
+  // a clock going back or a long gap never overflows
+  f.update(255, 255, true, 100);
+  f.update(255, 255, true, 0xFFFFFFF0u);
+  TEST_ASSERT_LESS_OR_EQUAL_UINT8(255, f.levels().left);
+}
+
+void test_vu_deterministic_and_in_view() {
+  auto run = [] {
+    Rig r;
+    std::string out;
+    for (int i = 0; i < 60; ++i) {
+      ui::UiInput in = r.svc.input();
+      in.vuLeft = static_cast<uint8_t>((i * 37) % 256);
+      in.vuRight = static_cast<uint8_t>((i * 91) % 256);
+      r.now += 33;
+      r.core.tick(in, r.now);
+      const ui::VuLevels l = r.core.view(in, r.now).vu;
+      out += std::to_string(l.left) + "," + std::to_string(l.peakRight) + ";";
+    }
+    return out;
+  };
+  TEST_ASSERT_EQUAL_STRING(run().c_str(), run().c_str());
+}
+
+// --- texts, scrolling, stream title ------------------------------------------------------------
+
+void test_state_and_format_texts() {
+  ui::UiInput in;
+  TEST_ASSERT_EQUAL_STRING("Zatrzymano", ui::stateText(in).c_str());
+  in.audioState = audio::State::Connecting;
+  TEST_ASSERT_EQUAL_STRING("Łączenie…", ui::stateText(in).c_str());
+  in.audioState = audio::State::Retrying;
+  in.retries = 2;
+  in.maxRetries = 5;
+  TEST_ASSERT_EQUAL_STRING("Ponawianie… (2/5)", ui::stateText(in).c_str());
+  in.audioState = audio::State::Error;
+  in.audioError = audio::Error::RetriesExhausted;
+  in.audioCause = audio::Error::HttpStatus;
+  in.httpStatus = 503;
+  TEST_ASSERT_EQUAL_STRING("Błąd: serwer odmówił (HTTP 503)", ui::stateText(in).c_str());
+  in.audioCause = audio::Error::None;
+  TEST_ASSERT_EQUAL_STRING("Błąd: nie udało się połączyć", ui::stateText(in).c_str());
+  in.audioState = audio::State::WaitingNetwork;
+  TEST_ASSERT_EQUAL_STRING("Brak sieci", ui::stateText(in).c_str());
+  in.codec = "AAC";
+  TEST_ASSERT_EQUAL_STRING("AAC", ui::formatText(in).c_str());
+  in.bitrate = 127600;
+  TEST_ASSERT_EQUAL_STRING("AAC · 128 kbit/s", ui::formatText(in).c_str());
+  // format only while playing (no stale codec while connecting)
+  Rig r;
+  ui::UiInput p = r.svc.input();
+  TEST_ASSERT_EQUAL_STRING("MP3 · 128 kbit/s", r.core.view(p, r.now).format.c_str());
+  p.audioState = audio::State::Connecting;
+  TEST_ASSERT_TRUE(r.core.view(p, r.now).format.empty());
+  TEST_ASSERT_EQUAL(ui::ViewModel::Tone::Busy, r.core.view(p, r.now).tone);
+}
+
+void test_stream_title_split() {
+  radio::StreamTitle t = radio::splitStreamTitle("Artysta - Tytuł - wersja");
+  TEST_ASSERT_EQUAL_STRING("Artysta", t.artist.c_str());
+  TEST_ASSERT_EQUAL_STRING("Tytuł - wersja", t.title.c_str());
+  t = radio::splitStreamTitle("  Sam tytuł ");
+  TEST_ASSERT_TRUE(t.artist.empty());
+  TEST_ASSERT_EQUAL_STRING("Sam tytuł", t.title.c_str());
+  t = radio::splitStreamTitle("Artysta - ");
+  TEST_ASSERT_TRUE(t.artist.empty());
+  TEST_ASSERT_EQUAL_STRING("Artysta", t.title.c_str());
+  t = radio::splitStreamTitle("");
+  TEST_ASSERT_TRUE(t.title.empty());
+  t = radio::splitStreamTitle("A-B");
+  TEST_ASSERT_EQUAL_STRING("A-B", t.title.c_str());
+}
+
+void test_scroll_restart_and_marquee() {
+  Rig r;
+  ui::UiInput in = r.svc.input();
+  in.title = "Pierwszy";
+  r.core.tick(in, 5000);
+  TEST_ASSERT_EQUAL_UINT32(5000, r.core.view(in, 5000).titleSinceMs);
+  r.core.tick(in, 9000);
+  TEST_ASSERT_EQUAL_UINT32(5000, r.core.view(in, 9000).titleSinceMs);
+  in.title = "Drugi";
+  r.core.tick(in, 9500);
+  TEST_ASSERT_EQUAL_UINT32(9500, r.core.view(in, 9500).titleSinceMs);
+  // marquee: fits -> 0; long -> pause, move, end pause, restart
+  TEST_ASSERT_EQUAL(0, ui::marqueeOffset(100, 200, 99999, 40, 1500));
+  TEST_ASSERT_EQUAL(0, ui::marqueeOffset(300, 200, 1000, 40, 1500));
+  TEST_ASSERT_EQUAL(20, ui::marqueeOffset(300, 200, 2000, 40, 1500));
+  TEST_ASSERT_EQUAL(100, ui::marqueeOffset(300, 200, 1500 + 2500 + 500, 40, 1500));
+  TEST_ASSERT_EQUAL(0, ui::marqueeOffset(300, 200, 1500 + 2500 + 1500, 40, 1500));
+  // STACJA: a new highlight restarts the centre scroll
+  r.act(Action::Long);
+  const uint32_t s1 = r.core.view(r.svc.input(), r.now).centerSinceMs;
+  r.act(Action::RotateRight, 300);
+  TEST_ASSERT_TRUE(r.core.view(r.svc.input(), r.now).centerSinceMs > s1);
+}
+
+void test_text_fit_and_utf8() {
+  const auto& f = ui::assets::kR24;
+  TEST_ASSERT_TRUE(ui::textWidth(f, "ŻÓŁĆ") > 0);
+  const std::string longText = "Bardzo długi tytuł utworu, który się nie mieści na ekranie";
+  const std::string fit = ui::fitText(f, longText, 200);
+  TEST_ASSERT_TRUE(ui::textWidth(f, fit) <= 200);
+  TEST_ASSERT_TRUE(fit.size() >= 3 && fit.compare(fit.size() - 3, 3, "…") == 0);
+  TEST_ASSERT_EQUAL_STRING("abc", ui::fitText(f, "abc", 200).c_str());
+  size_t i = 0;
+  const std::string bad = "\xC5";  // truncated sequence
+  TEST_ASSERT_EQUAL_UINT32(0xFFFD, ui::nextCodePoint(bad, i));
+  TEST_ASSERT_EQUAL(1, i);
+  // every Polish letter has a glyph in each text font
+  const char* pl = "ĄĆĘŁŃÓŚŹŻąćęłńóśźż";
+  const ui::assets::Font* fonts[] = {&ui::assets::kR10, &ui::assets::kR13, &ui::assets::kB16, &ui::assets::kR18,
+                                     &ui::assets::kR24, &ui::assets::kB24, &ui::assets::kB26, &ui::assets::kR28,
+                                     &ui::assets::kB30, &ui::assets::kB40};
+  for (const auto* font : fonts) {
+    const std::string s = pl;
+    size_t k = 0;
+    while (k < s.size()) TEST_ASSERT_NOT_NULL(ui::assets::findGlyph(*font, ui::nextCodePoint(s, k)));
+  }
+}
+
+void test_setup_code_redacted() {
+  Rig r;
+  ui::UiInput in = r.svc.input();
+  in.setupCode = "K7Q2-9XPA";
+  const ui::ViewModel v = r.core.view(in, r.now);
+  TEST_ASSERT_EQUAL_STRING("K7Q2-9XPA", v.setupCode.c_str());  // for the renderer only
+  const std::string t = v.toText();
+  TEST_ASSERT_NULL(std::strstr(t.c_str(), "K7Q2"));
+  TEST_ASSERT_NOT_NULL(std::strstr(t.c_str(), "setup=<redacted>"));
+}
+
+// --- renderers -------------------------------------------------------------------------------
+
+struct ColorRig {
+  std::vector<uint16_t> buf = std::vector<uint16_t>(480 * 320);
+  ui::Rgb565Canvas canvas{480, 320, buf.data()};
+  ui::ColorRenderer renderer{canvas};
+};
+struct GrayRig {
+  std::vector<uint8_t> buf = std::vector<uint8_t>(256 * 64 / 2);
+  ui::Gray4Canvas canvas{256, 64, buf.data()};
+  ui::GrayRenderer renderer{canvas};
+};
+
+void dumpFrame(const char* name, const void* data, size_t size, int w, int h, int bpp) {
+  const char* dir = std::getenv("VOXONE_UI_DUMP");
+  if (dir == nullptr || *dir == '\0') return;
+  char path[512];
+  std::snprintf(path, sizeof(path), "%s/%s_%dx%d_%d.raw", dir, name, w, h, bpp);
+  FILE* f = std::fopen(path, "wb");
+  if (f == nullptr) return;
+  std::fwrite(data, 1, size, f);
+  std::fclose(f);
+}
+
+int dirtyArea(const ui::Canvas& c) {
+  int a = 0;
+  for (const ui::Rect& r : c.dirty()) a += r.w * r.h;
+  return a;
+}
+
+// Deterministic scenes (golden frames). Stations and titles are invented examples.
+std::vector<std::pair<std::string, ui::ViewModel>> scenes() {
+  std::vector<std::pair<std::string, ui::ViewModel>> out;
+  Rig r;
+  ui::UiInput in = r.svc.input();
+  in.title = "Bardzo długi tytuł utworu, który przewija się w strefie środkowej";
+  in.artist = "Zespół Przykładowy";
+  in.vuLeft = 180;
+  in.vuRight = 140;
+  for (int i = 0; i < 10; ++i) {
+    r.now += 33;
+    r.core.tick(in, r.now);
+  }
+  out.emplace_back("player", r.core.view(in, r.now));
+  out.emplace_back("player_scroll", r.core.view(in, r.now + 4000));
+  ui::UiInput c = in;
+  c.audioState = audio::State::Connecting;
+  c.title.clear();
+  c.artist.clear();
+  c.vuLeft = c.vuRight = 0;
+  out.emplace_back("player_connecting", r.core.view(c, r.now));
+  ui::UiInput e = c;
+  e.audioState = audio::State::Error;
+  e.audioError = audio::Error::HttpStatus;
+  e.httpStatus = 404;
+  out.emplace_back("player_error", r.core.view(e, r.now));
+  ui::UiInput m = in;
+  m.muted = true;
+  out.emplace_back("player_mute", r.core.view(m, r.now));
+  ui::UiInput s = in;
+  s.setupCode = "K7Q2-9XPA";  // example, not a real code
+  out.emplace_back("player_setup", r.core.view(s, r.now));
+  r.act(Action::RotateRight);
+  out.emplace_back("volume", r.core.view(r.svc.input(), r.now));
+  r.act(Action::Click);
+  out.emplace_back("volume_mute", r.core.view(r.svc.input(), r.now));
+  r.act(Action::Click);
+  r.act(Action::Long);
+  r.act(Action::Long);
+  out.emplace_back("stations_playing", r.core.view(r.svc.input(), r.now));
+  r.act(Action::RotateRight);
+  r.act(Action::RotateRight);
+  r.act(Action::RotateRight);
+  out.emplace_back("stations_long", r.core.view(r.svc.input(), r.now));
+  r.act(Action::Long);
+  r.act(Action::DoubleClick);
+  out.emplace_back("sources", r.core.view(r.svc.input(), r.now));
+  r.act(Action::RotateRight);
+  out.emplace_back("sources_bt", r.core.view(r.svc.input(), r.now));
+  ui::UiInput dm = r.svc.input();
+  dm.demo = true;
+  out.emplace_back("sources_demo", r.core.view(dm, r.now));
+  r.act(Action::Long);
+  r.svc.line = true;
+  r.wait(10);
+  r.act(Action::Long);
+  out.emplace_back("player_line_overlay", r.core.view(r.svc.input(), r.now));
+  ui::UiCore boot(r.svc);
+  boot.begin(0);
+  ui::UiInput fw = r.svc.input();
+  fw.firmware = "2.0.6 (0123456789ab)";
+  out.emplace_back("boot", boot.view(fw, 0));
+  ui::UiInput d = r.svc.input();
+  d.demo = true;
+  out.emplace_back("boot_demo", boot.view(d, 0));
+  boot.showSystem(Screen::Goodbye, "", 0);
+  out.emplace_back("goodbye", boot.view(r.svc.input(), 0));
+  return out;
+}
+
+// Golden frame hashes (FNV-1a 64 of the full frame). A deliberate change of the layout, fonts or
+// assets updates these values together with the frames reviewed in the PNGs (scripts/ui_frames.py).
+struct Golden {
+  const char* scene;
+  uint64_t color;
+  uint64_t gray;
+};
+const Golden kGolden[] = {
+#include "golden.inc"
+};
+
+void test_renderers_golden_frames() {
+  const bool print = std::getenv("VOXONE_UI_PRINT") != nullptr;
+  int mismatches = 0;
+  for (const auto& [name, vm] : scenes()) {
+    auto color = std::make_unique<ColorRig>();
+    auto gray = std::make_unique<GrayRig>();
+    color->renderer.render(vm);
+    gray->renderer.render(vm);
+    dumpFrame(name.c_str(), color->buf.data(), color->buf.size() * 2, 480, 320, 16);
+    dumpFrame(name.c_str(), gray->buf.data(), gray->buf.size(), 256, 64, 4);
+    const uint64_t hc = color->canvas.hash();
+    const uint64_t hg = gray->canvas.hash();
+    if (print) std::printf("    {\"%s\", 0x%016llxull, 0x%016llxull},\n", name.c_str(), (unsigned long long)hc, (unsigned long long)hg);
+    bool found = false;
+    for (const Golden& g : kGolden) {
+      if (name != g.scene) continue;
+      found = true;
+      if (g.color != hc || g.gray != hg) {
+        std::printf("golden mismatch: %s\n", name.c_str());
+        ++mismatches;
+      }
+    }
+    if (!found) {
+      std::printf("golden missing: %s\n", name.c_str());
+      ++mismatches;
+    }
+    // the same model drawn again into a fresh canvas gives the same frame
+    auto again = std::make_unique<ColorRig>();
+    again->renderer.render(vm);
+    TEST_ASSERT_EQUAL_UINT64(hc, again->canvas.hash());
+  }
+  TEST_ASSERT_EQUAL(0, mismatches);
+}
+
+void test_renderers_redraw_only_changes() {
+  Rig r;
+  ui::UiInput in = r.svc.input();
+  in.title = "Krótki tytuł";
+  in.vuLeft = 100;
+  in.vuRight = 100;
+  r.core.tick(in, r.now);
+  ColorRig c;
+  GrayRig g;
+  c.renderer.render(r.core.view(in, r.now));
+  g.renderer.render(r.core.view(in, r.now));
+  TEST_ASSERT_EQUAL(480 * 320, dirtyArea(c.canvas));
+  TEST_ASSERT_EQUAL_UINT32(1, c.renderer.stats().fullRedraws);
+  c.canvas.clearDirty();
+  g.canvas.clearDirty();
+  // the same model: nothing drawn
+  c.renderer.render(r.core.view(in, r.now));
+  g.renderer.render(r.core.view(in, r.now));
+  TEST_ASSERT_EQUAL(0, c.canvas.dirty().size());
+  TEST_ASSERT_EQUAL(0, g.canvas.dirty().size());
+  // a VU step: only the VU area (less than a quarter of the panel)
+  in.vuLeft = 250;
+  r.now += 33;
+  r.core.tick(in, r.now);
+  c.renderer.render(r.core.view(in, r.now));
+  g.renderer.render(r.core.view(in, r.now));
+  TEST_ASSERT_TRUE(c.canvas.dirty().size() > 0);
+  TEST_ASSERT_TRUE(dirtyArea(c.canvas) < 480 * 320 / 4);
+  TEST_ASSERT_TRUE(dirtyArea(g.canvas) < 256 * 64 / 4);
+  // the result equals a full redraw of the same model
+  ColorRig fresh;
+  fresh.renderer.render(r.core.view(in, r.now));
+  TEST_ASSERT_EQUAL_UINT64(fresh.canvas.hash(), c.canvas.hash());
+  GrayRig gfresh;
+  gfresh.renderer.render(r.core.view(in, r.now));
+  TEST_ASSERT_EQUAL_UINT64(gfresh.canvas.hash(), g.canvas.hash());
+  // invalidate: everything again (no ghosts of the old frame)
+  c.canvas.clearDirty();
+  std::fill(c.buf.begin(), c.buf.end(), 0xFFFF);
+  c.renderer.invalidate();
+  c.renderer.render(r.core.view(in, r.now));
+  TEST_ASSERT_EQUAL_UINT64(fresh.canvas.hash(), c.canvas.hash());
+  std::fill(g.buf.begin(), g.buf.end(), 0xFF);
+  g.renderer.invalidate();
+  g.renderer.render(r.core.view(in, r.now));
+  TEST_ASSERT_EQUAL_UINT64(gfresh.canvas.hash(), g.canvas.hash());
+}
+
+// Screen changes and overlays, incremental, always end in the same frame as a fresh full draw.
+void test_renderers_incremental_equals_full() {
+  ColorRig c;
+  GrayRig g;
+  for (const auto& [name, vm] : scenes()) {
+    c.renderer.render(vm);
+    g.renderer.render(vm);
+    ColorRig fc;
+    GrayRig fg;
+    fc.renderer.render(vm);
+    fg.renderer.render(vm);
+    TEST_ASSERT_EQUAL_UINT64_MESSAGE(fc.canvas.hash(), c.canvas.hash(), name.c_str());
+    TEST_ASSERT_EQUAL_UINT64_MESSAGE(fg.canvas.hash(), g.canvas.hash(), name.c_str());
+  }
+  // a scrolling title over 10 s: same as fresh at every step
+  auto all = scenes();
+  ui::ViewModel vm = all[0].second;
+  for (uint32_t t = 0; t < 10000; t += 250) {
+    vm.nowMs = all[0].second.nowMs + t;
+    c.renderer.render(vm);
+    ColorRig fc;
+    fc.renderer.render(vm);
+    TEST_ASSERT_EQUAL_UINT64(fc.canvas.hash(), c.canvas.hash());
+    g.renderer.render(vm);
+    GrayRig fg;
+    fg.renderer.render(vm);
+    TEST_ASSERT_EQUAL_UINT64(fg.canvas.hash(), g.canvas.hash());
+  }
+}
+
+void test_renderer_makes_no_port_calls() {
+  Rig r;
+  const size_t n = r.svc.log.size();
+  ColorRig c;
+  GrayRig g;
+  for (const auto& [name, vm] : scenes()) {
+    c.renderer.render(vm);
+    g.renderer.render(vm);
+  }
+  TEST_ASSERT_EQUAL(n, r.svc.log.size());
+}
+
+void test_canvas_clipping() {
+  std::vector<uint16_t> buf(32 * 16, 0);
+  ui::Rgb565Canvas c(32, 16, buf.data());
+  c.fill(ui::Rect{-10, -10, 100, 100}, ui::Rgb{255, 255, 255});
+  for (uint16_t p : buf) TEST_ASSERT_EQUAL_HEX16(0xFFFF, p);
+  c.setClip(ui::Rect{4, 4, 8, 8});
+  c.text(ui::assets::kB40, -20, 40, "ŻÓŁW długi tekst", ui::Rgb{0, 0, 0});  // far out, clipped
+  c.resetClip();
+  for (int y = 0; y < 16; ++y) {
+    for (int x = 0; x < 32; ++x) {
+      if (x < 4 || x >= 12 || y < 4 || y >= 12) TEST_ASSERT_EQUAL_HEX16(0xFFFF, buf[y * 32 + x]);
+    }
+  }
+  std::vector<uint8_t> gb(16 * 8 / 2, 0);
+  ui::Gray4Canvas g(16, 8, gb.data());
+  g.fill(ui::Rect{3, 0, 1, 8}, 15);
+  TEST_ASSERT_EQUAL_HEX8(0x0F, gb[1]);  // x=3: low nibble of byte 1
+  g.fill(ui::Rect{2, 0, 1, 1}, 9);
+  TEST_ASSERT_EQUAL_HEX8(0x9F, gb[1]);  // x=2: high nibble
+  TEST_ASSERT_EQUAL_UINT8(9, g.get(2, 0));
+  g.fill(ui::Rect{14, 6, 10, 10}, 15);  // partly outside
+  TEST_ASSERT_EQUAL_UINT8(15, g.get(15, 7));
+}
+
+// M0 display tester feed: always marked TEST, deterministic VU, the same gesture rules.
+void test_demo_feed() {
+  ui::DemoFeed feed;
+  ui::UiCore core(feed);
+  core.begin(0);
+  core.bootDone(10);
+  ui::UiInput in = feed.input(1000);
+  TEST_ASSERT_TRUE(in.demo);
+  TEST_ASSERT_FALSE(in.network);
+  TEST_ASSERT_EQUAL(1, in.sources.size());
+  ui::ViewModel v = core.view(in, 1000);
+  TEST_ASSERT_NOT_NULL(std::strstr(v.toText().c_str(), "demo=1"));
+  TEST_ASSERT_EQUAL_UINT8(ui::demoVu(5000, 0), ui::demoVu(5000, 0));
+  bool moved = false;
+  for (uint32_t t = 0; t < 4000; t += 33) {
+    if (ui::demoVu(t, 0) != ui::demoVu(t + 33, 0)) moved = true;
+  }
+  TEST_ASSERT_TRUE(moved);
+  core.handle(Action::Long, feed.input(1100), 1100);  // list
+  TEST_ASSERT_EQUAL(Screen::Stations, core.screen());
+  core.handle(Action::RotateRight, feed.input(1200), 1200);
+  core.tick(feed.input(1200), 1200);
+  TEST_ASSERT_EQUAL_STRING("2/4", core.view(feed.input(1200), 1200).footerLeft.c_str());
+  core.handle(Action::Click, feed.input(1300), 1300);
+  TEST_ASSERT_EQUAL(1, feed.station());
+  core.handle(Action::Click, feed.input(1400), 1400);  // play/pause
+  TEST_ASSERT_FALSE(feed.playing());
+  TEST_ASSERT_EQUAL_UINT8(0, feed.input(1500).vuLeft);  // stopped: no level
+}
+
+}  // namespace
+
+int main() {
+  UNITY_BEGIN();
+  RUN_TEST(test_boot_takes_no_gestures);
+  RUN_TEST(test_player_volume_mode_row);
+  RUN_TEST(test_player_navigation_mode_row);
+  RUN_TEST(test_player_line_row);
+  RUN_TEST(test_line_closes_volume_screen);
+  RUN_TEST(test_volume_screen_row_and_mute_view);
+  RUN_TEST(test_volume_ip_unknown);
+  RUN_TEST(test_volume_adaptive_step);
+  RUN_TEST(test_volume_timeout_and_off);
+  RUN_TEST(test_station_list_pending_confirm);
+  RUN_TEST(test_gra_not_shown_when_stopped);
+  RUN_TEST(test_external_selection_and_session_timeout);
+  RUN_TEST(test_empty_list_and_source_without_list);
+  RUN_TEST(test_sources_carousel);
+  RUN_TEST(test_no_forbidden_jumps);
+  RUN_TEST(test_vu_filter);
+  RUN_TEST(test_vu_deterministic_and_in_view);
+  RUN_TEST(test_state_and_format_texts);
+  RUN_TEST(test_stream_title_split);
+  RUN_TEST(test_scroll_restart_and_marquee);
+  RUN_TEST(test_text_fit_and_utf8);
+  RUN_TEST(test_setup_code_redacted);
+  RUN_TEST(test_renderers_golden_frames);
+  RUN_TEST(test_renderers_redraw_only_changes);
+  RUN_TEST(test_renderers_incremental_equals_full);
+  RUN_TEST(test_renderer_makes_no_port_calls);
+  RUN_TEST(test_canvas_clipping);
+  RUN_TEST(test_demo_feed);
+  return UNITY_END();
+}

@@ -21,6 +21,7 @@ class St7796s final : public gfx::Panel {
   void setRotation(gfx::Rotation r) override;
   void fillRect(int x, int y, int w, int h, uint16_t rgb565) override;
   void blit(int x, int y, int w, int h, const uint16_t* rgb565) override;
+  void blitStride(int x, int y, int w, int h, const uint16_t* rgb565, int stride) override;
 
  private:
   void command(uint8_t cmd, const uint8_t* data = nullptr, size_t len = 0);

@@ -1,0 +1,116 @@
+#include "ui/ui_services.h"
+
+#include "radio/stream_title.h"
+
+namespace voxone::ui {
+
+namespace {
+constexpr core::Source kSource = core::Source::Radio;  // the only source in M5a
+}
+
+UiInput buildInput(const Services& s, const audio::Snapshot& snap, const NetInfo& net) {
+  UiInput in;
+  in.audioState = snap.state;
+  in.audioError = snap.error;
+  in.audioCause = snap.cause;
+  in.httpStatus = snap.media.httpStatus;
+  in.retries = snap.retries;
+  in.maxRetries = snap.maxRetries;
+  in.codec = snap.media.codec;
+  in.bitrate = snap.media.bitrate;
+  in.sampleRate = snap.media.sampleRate;
+  in.vuLeft = snap.media.vuLeft;
+  in.vuRight = snap.media.vuRight;
+  const radio::StreamTitle t = radio::splitStreamTitle(snap.media.title);
+  in.artist = t.artist;
+  in.title = t.title;
+  in.source = kSource;
+  in.sources = {kSource};
+  in.network = net.up;
+  in.ip = net.ip;
+  if (s.levels != nullptr) {
+    const audio::LevelView lv = s.levels->view();
+    in.volume = lv.volume;
+    in.muted = lv.muted;
+    in.line = !lv.volumeAdjustable;
+    in.encoder = lv.encoderEffective;
+    in.returnTimeoutMs = s.levels->returnTimeoutMs();
+  }
+  if (s.player != nullptr && s.stations != nullptr) {
+    const radio::StationList& list = s.stations->list();
+    const radio::NowPlaying np = s.player->nowPlaying(snap, list);
+    in.station = np.name;
+    in.temporary = np.temporary;
+    in.playingId = np.stationId;
+    in.stationCount = static_cast<uint32_t>(list.size());
+    const uint32_t now = s.clock ? s.clock() : 0;
+    const radio::SelectionView sel = s.player->selection(kSource, now, in.returnTimeoutMs);
+    in.selectionOpen = sel.open;
+    if (sel.open) {
+      in.selectionIndex = sel.index;
+      in.selectionId = sel.stationId;
+      const radio::Station* st = list.find(sel.stationId);
+      in.selectionName = st != nullptr ? st->name : std::string();
+    }
+  }
+  return in;
+}
+
+// UX-PLY-009: playing (or on the way to it) -> stop; otherwise play the last station again.
+void ServicePort::playPause() {
+  if (s_.player == nullptr) {
+    last_ = "playpause unavailable";
+    return;
+  }
+  const audio::State st = snapshot_ ? snapshot_().state : audio::State::Idle;
+  const bool active = st == audio::State::Playing || st == audio::State::Connecting || st == audio::State::Retrying ||
+                      st == audio::State::WaitingNetwork;
+  const radio::PlayOutcome r = active ? s_.player->stop() : s_.player->resume();
+  last_ = std::string(active ? "stop " : "play ") + radio::playStatusId(r.status);
+}
+
+void ServicePort::toggleMute() {
+  if (s_.levels == nullptr) return;
+  const audio::LevelOutcome r = s_.levels->setMute(!s_.levels->view().muted, now());
+  last_ = std::string("mute ") + audio::levelStatusId(r.status);
+}
+
+void ServicePort::volumeStep(int delta) {
+  if (s_.levels == nullptr) return;
+  int v = static_cast<int>(s_.levels->view().volume) + delta;
+  v = v < 0 ? 0 : v > 100 ? 100 : v;
+  const audio::LevelOutcome r = s_.levels->setVolume(v, now());
+  last_ = "volume " + std::to_string(v) + " " + audio::levelStatusId(r.status);
+}
+
+bool ServicePort::selectionOpen() {
+  if (s_.player == nullptr) return false;
+  const radio::SelectOutcome r = s_.player->browse(kSource, now(), timeout());
+  last_ = std::string("browse ") + radio::selectStatusId(r.status);
+  return r.selection.open;
+}
+
+bool ServicePort::selectionMove(int dir) {
+  if (s_.player == nullptr) return false;
+  const radio::SelectOutcome r = s_.player->move(kSource, dir, now(), timeout());
+  last_ = std::string(dir < 0 ? "previous " : "next ") + radio::selectStatusId(r.status);
+  return r.selection.open;
+}
+
+void ServicePort::selectionConfirm() {
+  if (s_.player == nullptr) return;
+  const radio::PlayOutcome r = s_.player->confirm(kSource, now(), timeout());
+  last_ = std::string("confirm ") + radio::playStatusId(r.status);
+}
+
+void ServicePort::selectionCancel() {
+  if (s_.player == nullptr) return;
+  const radio::SelectOutcome r = s_.player->cancel(kSource, now(), timeout());
+  last_ = std::string("cancel ") + radio::selectStatusId(r.status);
+}
+
+void ServicePort::selectSource(core::Source s) {
+  last_ = std::string("source ") + core::sourceId(s) + " unsupported";  // one source in M5a
+}
+
+}  // namespace voxone::ui
