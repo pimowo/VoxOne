@@ -196,6 +196,24 @@ input[type="range"] { width: 100%; accent-color: var(--accent); min-height: var(
 .settings { display: grid; gap: 22px; }
 .setting { display: grid; gap: 8px; }
 .setting input[type="number"] { max-width: 8em; }
+.setting input[type="text"] { max-width: 6em; }
+.setting .level-val { display: inline-flex; align-items: center; gap: 6px; justify-content: flex-end; }
+.setting > .level-val { justify-content: flex-start; }
+.unit { color: var(--muted); font-size: .9rem; }
+
+/* Wyświetlacz, Sprzęt: "soon" and the input mode */
+.soon-card { opacity: .72; }
+.soon-badge { font-style: normal; font-size: .72rem; font-weight: 600; border: 1px solid var(--line); border-radius: 999px;
+  padding: 1px 8px; margin-left: 6px; color: var(--muted); vertical-align: 2px; }
+.choice-disabled { display: inline-flex; align-items: center; gap: 10px; min-height: var(--touch); color: var(--faint);
+  cursor: not-allowed; }
+.choice-disabled input { width: 18px; height: 18px; margin: 0; }
+.choice.stack { flex-direction: column; }
+.choice.stack label { justify-content: flex-start; min-height: var(--touch); height: auto; padding: 8px 14px;
+  align-items: flex-start; }
+.choice.stack label input { margin-top: 3px; flex: none; }
+.choice-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.choice-text small { color: var(--muted); font-size: .85rem; overflow-wrap: anywhere; }
 .notice { padding: 10px 14px; border-radius: 10px; border: 1px solid var(--accent); background: var(--accent-soft); }
 
 /* Sprzęt */

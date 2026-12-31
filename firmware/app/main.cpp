@@ -356,6 +356,8 @@ struct UiStats {
   uint64_t drawUs = 0;        // window: presentation (canvas drawing)
   uint64_t flushUs = 0;       // window: SPI transfer
   uint64_t flushBytes = 0;    // window: bytes sent to the panel
+  uint64_t waitStartUs = 0;   // panel driver wait counter at the window start (wait_pm: blocked
+                              // on the wire, included in flush_pm, the CPU is free meanwhile)
   uint32_t windowFrames = 0;
   uint32_t windowStartMs = 0;
 };
@@ -404,12 +406,13 @@ voxone::ui::UiInput uiInputLocked(uint32_t now) {
   return in;
 }
 
-// The dirty rectangles of the last frame, widened to an even x and width (the driver's direct
-// path sends 32-bit words with no per-pixel copy), are sent in slices of at most
-// kFlushBudgetPx pixels per loop pass: a full frame (150 kpx, ~60 ms of SPI) no longer holds the
-// loop for one long stretch; the console, housekeeping and the watchdog run between the slices.
-// No new frame is drawn while a flush is pending, so the panel always gets one consistent frame.
-constexpr uint32_t kFlushBudgetPx = 480 * 24;
+// The dirty rectangles of the last frame, widened to an even x and width (32-bit copies into the
+// driver's DMA buffers), are handed to the panel in slices of at most kFlushBudgetPx pixels per
+// loop pass. M5c: a slice is the driver's two DMA bounce buffers, so a pass only copies and
+// queues; the wire time (~1.6 ms per buffer at 40 MHz) runs during the loop's 5 ms pause. The
+// console, housekeeping and the watchdog run between the slices. No new frame is drawn while a
+// flush is pending, so the panel always gets one consistent frame.
+constexpr uint32_t kFlushBudgetPx = 2 * voxone::St7796s::kBouncePixels;
 std::vector<voxone::ui::Rect> gFlushQueue;
 size_t gFlushRect = 0;  // next rectangle in gFlushQueue
 int gFlushRow = 0;      // next row of that rectangle
@@ -681,6 +684,9 @@ void uiPanelPower() {
   if (gBacklightApplied != gWantBacklight) {
     gPanel.setBacklight(gWantBacklight);
     gBacklightApplied = gWantBacklight;
+    char out[40];
+    std::snprintf(out, sizeof(out), "PANEL backlight=%u", static_cast<unsigned>(gWantBacklight));
+    printLine(out);
   }
 }
 
@@ -696,7 +702,7 @@ void printUiStat(uint32_t now) {
   Serial.printf("UISTAT screen=%s frames=%lu fps_x10=%lu cpu_permille=%lu render_us_max=%lu flush_us_max=%lu "
                 "sent=%lu rects=%lu pixels=%llu regions=%lu full=%lu lock_skips=%lu ignored=%lu fb=psram:%u "
                 "loop_stack_free=%lu heap_free=%lu heap_min=%lu psram_free=%lu window_ms=%lu core_pm=%lu draw_pm=%lu "
-                "flush_pm=%lu flush_kb=%lu\n",
+                "flush_pm=%lu flush_kb=%lu wait_pm=%lu\n",
                 voxone::ui::screenId(gUi->screen()), static_cast<unsigned long>(gUiStats.frames),
                 static_cast<unsigned long>(win ? gUiStats.windowFrames * 10000ull / win : 0),
                 static_cast<unsigned long>(win ? gUiStats.busyUs / win : 0),
@@ -712,7 +718,9 @@ void printUiStat(uint32_t now) {
                 static_cast<unsigned long>(win ? gUiStats.coreUs / win : 0),
                 static_cast<unsigned long>(win ? gUiStats.drawUs / win : 0),
                 static_cast<unsigned long>(win ? gUiStats.flushUs / win : 0),
-                static_cast<unsigned long>(gUiStats.flushBytes / 1024));
+                static_cast<unsigned long>(gUiStats.flushBytes / 1024),
+                static_cast<unsigned long>(win ? (gPanel.waitUs() - gUiStats.waitStartUs) / win : 0));
+  gUiStats.waitStartUs = gPanel.waitUs();
   gUiStats.coreUs = gUiStats.drawUs = gUiStats.flushUs = gUiStats.flushBytes = 0;
   gUiStats.renderUsMax = 0;
   gUiStats.flushUsMax = 0;
@@ -1037,6 +1045,127 @@ bool benchInputCommand(const char* line, size_t len) {
 // physical encoder exists, plus a view dump and a frame read-out. The view dump redacts the
 // setup code; the frame read-out is refused while a setup code is on the panel (UX-SEC-001).
 //   VXUI1 <rotl|rotr|click|double|long|pclick|pdouble|plong>   VXUI1 state|stats|snap
+// Bench-only render / flush timing (VXUI1 bench, M5c): fixed scenes on a scratch PSRAM frame with
+// its own renderer (the live screen is not touched), then the live frame re-sent to the panel
+// (identical pixels, invisible): a full frame and a title-sized strip. Times in microseconds;
+// `call` = time in blitStride, `wire` = until the panel driver is idle again.
+void uiBench() {
+  using namespace voxone::ui;
+  uint16_t* buf = static_cast<uint16_t*>(heap_caps_malloc(480 * 320 * sizeof(uint16_t), MALLOC_CAP_SPIRAM));
+  if (buf == nullptr) {
+    printLine("UI result=error code=no_memory");
+    return;
+  }
+  {
+    Rgb565Canvas c(480, 320, buf);
+    ColorRenderer r(c);
+    ViewModel vm;
+    vm.screen = Screen::Player;
+    vm.station = "Radio Przykładowe FM";
+    vm.artist = "Zespół Przykładowy";
+    vm.title = "Bardzo długi tytuł utworu, który przewija się w strefie środkowej";
+    vm.scrollPxPerS = 40;
+    vm.scrollPauseMs = 1500;
+    vm.state = "Gra";
+    vm.format = "MP3 128 kb/s";
+    vm.volume = 25;
+    vm.sourceShort = "RADIO";
+    auto full = [&](const ViewModel& v, int n) {
+      uint32_t sum = 0, mx = 0;
+      for (int i = 0; i < n; ++i) {
+        r.invalidate();
+        const uint32_t t = micros();
+        r.render(v);
+        const uint32_t d = micros() - t;
+        sum += d;
+        mx = std::max(mx, d);
+        c.clearDirty();
+      }
+      return std::make_pair(sum / n, mx);
+    };
+    const auto player = full(vm, 4);
+    // 3 s of scrolling at the frame rate, from the end of the start pause
+    uint32_t steps = 0, stepSum = 0, stepMax = 0;
+    uint64_t px = 0;
+    for (uint32_t ms = 1500; ms < 4500; ms += 33) {
+      vm.nowMs = ms;
+      const uint32_t t = micros();
+      r.render(vm);
+      const uint32_t d = micros() - t;
+      if (!c.dirty().empty()) {
+        ++steps;
+        stepSum += d;
+        stepMax = std::max(stepMax, d);
+        for (const Rect& d2 : c.dirty()) px += static_cast<uint64_t>(d2.w) * d2.h;
+      }
+      c.clearDirty();
+    }
+    ViewModel l;
+    l.screen = Screen::Stations;
+    l.header = "STACJA";
+    l.center = "Bardzo Długa Nazwa Stacji Radiowej";
+    l.footerLeft = "2/12";
+    l.footerRight = "GRA";
+    l.hasPrev = l.hasNext = true;
+    l.scrollPxPerS = 40;
+    l.scrollPauseMs = 1500;
+    const auto list = full(l, 4);
+    ViewModel l2 = l;
+    l2.center = "Krótka";
+    uint32_t moveMax = 0, moveSum = 0;
+    for (int i = 0; i < 6; ++i) {
+      const uint32_t t = micros();
+      r.render(i % 2 ? l : l2);
+      const uint32_t d = micros() - t;
+      moveSum += d;
+      moveMax = std::max(moveMax, d);
+      c.clearDirty();
+    }
+    ViewModel v;
+    v.screen = Screen::Volume;
+    v.header = "GŁOŚNOŚĆ";
+    v.center = "25";
+    v.centerNumber = true;
+    v.slider = 25;
+    const auto volume = full(v, 4);
+    uint32_t t = micros();
+    c.resetClip();
+    c.fill(Rect{0, 0, 480, 320}, Rgb{11, 17, 24});
+    const uint32_t fillUs = micros() - t;
+    t = micros();
+    c.text(assets::kB40, 44, 176, l.center, Rgb{244, 248, 252});
+    const uint32_t textUs = micros() - t;
+    Serial.printf("UI bench render player_full=%lu/%lu scroll_steps=%lu step_avg=%lu step_max=%lu scroll_px=%llu "
+                  "list_full=%lu/%lu list_move=%lu/%lu volume_full=%lu/%lu fill_full=%lu text_b40=%lu\n",
+                  static_cast<unsigned long>(player.first), static_cast<unsigned long>(player.second),
+                  static_cast<unsigned long>(steps), static_cast<unsigned long>(steps ? stepSum / steps : 0),
+                  static_cast<unsigned long>(stepMax), static_cast<unsigned long long>(px),
+                  static_cast<unsigned long>(list.first), static_cast<unsigned long>(list.second),
+                  static_cast<unsigned long>(moveSum / 6), static_cast<unsigned long>(moveMax),
+                  static_cast<unsigned long>(volume.first), static_cast<unsigned long>(volume.second),
+                  static_cast<unsigned long>(fillUs), static_cast<unsigned long>(textUs));
+  }
+  heap_caps_free(buf);
+  if (uiFlushPending()) {
+    printLine("UI bench flush skipped=flush_pending");
+    return;
+  }
+  auto send = [](int x, int y, int w, int h, uint32_t& call, uint32_t& wire) {
+    const uint32_t t0 = micros();
+    gPanel.blitStride(x, y, w, h, gFrameBuf + static_cast<size_t>(y) * 480 + x, 480);
+    call = micros() - t0;
+    gPanel.waitIdle();
+    wire = micros() - t0;
+  };
+  uint32_t fCall, fWire, sCall, sWire;
+  send(0, 0, 480, 320, fCall, fWire);
+  send(16, 136, 448, 32, sCall, sWire);
+  Serial.printf("UI bench flush full_call=%lu full_wire=%lu strip_call=%lu strip_wire=%lu spi_hz=%lu\n",
+                static_cast<unsigned long>(fCall), static_cast<unsigned long>(fWire),
+                static_cast<unsigned long>(sCall), static_cast<unsigned long>(sWire),
+                static_cast<unsigned long>(gBoard.panel.spiHz));
+}
+
 bool benchUiCommand(const char* line, size_t len) {
   while (len > 0 && (line[len - 1] == '\r' || line[len - 1] == ' ')) --len;
   if (len < 6 || std::memcmp(line, "VXUI1 ", 6) != 0) return false;
@@ -1048,6 +1177,10 @@ bool benchUiCommand(const char* line, size_t len) {
   const uint32_t now = millis();
   if (arg == "stats") {
     printUiStat(now);
+    return true;
+  }
+  if (arg == "bench") {
+    uiBench();
     return true;
   }
   if (arg == "snap") {

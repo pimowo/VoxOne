@@ -22,6 +22,30 @@ struct RenderStats {
 
 constexpr int kMaxRegions = 16;
 
+// A marquee text rendered once into an off-screen strip (RGB565, the region's background); a
+// scroll step copies the visible window of the rows that hold ink into the frame and marks only
+// those rows dirty. The pixels equal drawing the text at the offset on the background (M5c: used
+// by the PLAYER title and by the scrolling centre text of the list / menu screens).
+class TextStrip {
+ public:
+  // (Re)renders when text, font or colours differ. Returns false when the text is too wide for a
+  // strip (the caller draws it directly).
+  bool prepare(const assets::Font& f, const std::string& text, int boxW, int h, int baseline, Rgb fg, Rgb bg);
+  // Copies the window at `off` into box (x, y, w = boxW used at prepare, h). allRows: every row
+  // (first draw), otherwise only the ink rows. Returns the rectangle written (empty: nothing).
+  Rect blit(Rgb565Canvas& c, int x, int y, int off, bool allRows) const;
+  int textWidth() const { return textW_; }
+  bool valid() const { return w_ > 0; }
+  void reset();
+
+ private:
+  std::vector<uint16_t> px_;
+  std::string text_;
+  const assets::Font* font_ = nullptr;
+  uint16_t fg_ = 0, bg_ = 0;
+  int w_ = 0, h_ = 0, boxW_ = 0, textW_ = 0, inkTop_ = 0, inkRows_ = 0;
+};
+
 class ColorRenderer {
  public:
   explicit ColorRenderer(Rgb565Canvas& canvas) : c_(canvas) {}
@@ -57,13 +81,14 @@ class ColorRenderer {
   uint8_t vuPeak_[2] = {0, 0};
   std::vector<uint16_t> vuGrad_;  // colour per column of the bar
   // title strip
-  std::vector<uint16_t> strip_;
-  std::string stripText_;
-  int stripW_ = 0;
-  int stripTextW_ = 0;
-  int inkTop_ = 0, inkRows_ = 0;  // rows of the title region with any text pixel
+  TextStrip titleStrip_;
+  std::string titleText_;
+  int titleTextW_ = 0;
   bool titleDrawn_ = false;
   int titleOff_ = -1;
+  // centre marquee of the three-zone screens (station list, sources, menu)
+  TextStrip centerStrip_;
+  int centerOff_ = -1;
 };
 
 class GrayRenderer {

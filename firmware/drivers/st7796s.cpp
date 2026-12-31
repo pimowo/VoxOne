@@ -1,8 +1,10 @@
 #include "drivers/st7796s.h"
 
 #include <Arduino.h>
+#include <esp_heap_caps.h>
 
 #include <algorithm>
+#include <cstring>
 
 namespace voxone {
 
@@ -48,13 +50,22 @@ constexpr InitStep kInit[] = {
     {0xF0, 1, {0x3C}},                    // CSCON: disable command set part 1
 };
 
-// Pixels are sent MSB first; one line of the widest orientation per chunk.
-constexpr size_t kChunkPixels = gfx::kNativeHeight;
+// RGB565 in memory is little-endian; the panel takes the high byte first.
+inline uint32_t swapPair(uint32_t v) { return ((v & 0xFF00FF00u) >> 8) | ((v & 0x00FF00FFu) << 8); }
+
+void copySwapped(uint16_t* dst, const uint16_t* src, size_t n) {
+  size_t i = 0;
+  if (((reinterpret_cast<uintptr_t>(src) | reinterpret_cast<uintptr_t>(dst)) & 3u) == 0) {
+    const uint32_t* s32 = reinterpret_cast<const uint32_t*>(src);
+    uint32_t* d32 = reinterpret_cast<uint32_t*>(dst);
+    for (; i + 1 < n; i += 2) *d32++ = swapPair(*s32++);
+  }
+  for (; i < n; ++i) dst[i] = static_cast<uint16_t>((src[i] >> 8) | (src[i] << 8));
+}
 
 }  // namespace
 
-St7796s::St7796s(const SpiBus& bus, const PanelSpec& spec)
-    : bus_(bus), spec_(spec), rotation_(spec.defaultRotation), spi_(FSPI) {}
+St7796s::St7796s(const SpiBus& bus, const PanelSpec& spec) : bus_(bus), spec_(spec), rotation_(spec.defaultRotation) {}
 
 void St7796s::begin() {
   pinMode(spec_.cs, OUTPUT);
@@ -65,7 +76,27 @@ void St7796s::begin() {
     pinMode(spec_.backlight, OUTPUT);
     digitalWrite(spec_.backlight, LOW);
   }
-  spi_.begin(bus_.sck, bus_.miso, bus_.mosi, kNoPin);
+  spi_bus_config_t bc = {};
+  bc.mosi_io_num = bus_.mosi;
+  bc.miso_io_num = -1;  // write-only panel (MISO is not connected to the LCD)
+  bc.sclk_io_num = bus_.sck;
+  bc.quadwp_io_num = -1;
+  bc.quadhd_io_num = -1;
+  bc.max_transfer_sz = static_cast<int>(kBouncePixels * 2);
+  spi_device_interface_config_t dc = {};
+  dc.clock_speed_hz = static_cast<int>(spec_.spiHz);
+  dc.mode = 0;
+  dc.spics_io_num = -1;  // CS by GPIO: held for a whole burst of queued chunks
+  dc.queue_size = 2;
+  dc.flags = SPI_DEVICE_HALFDUPLEX;
+  for (uint16_t*& b : bounce_) {
+    b = static_cast<uint16_t*>(heap_caps_malloc(kBouncePixels * 2, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL));
+  }
+  if (bounce_[0] == nullptr || bounce_[1] == nullptr || spi_bus_initialize(SPI2_HOST, &bc, SPI_DMA_CH_AUTO) != ESP_OK ||
+      spi_bus_add_device(SPI2_HOST, &dc, &dev_) != ESP_OK) {
+    dev_ = nullptr;
+    return;
+  }
 
   if (spec_.rst != kNoPin) {
     pinMode(spec_.rst, OUTPUT);
@@ -132,111 +163,150 @@ void St7796s::fillRect(int x, int y, int w, int h, uint16_t rgb565) {
   const int y0 = std::max(y, 0);
   const int x1 = std::min(x + w, static_cast<int>(sz.width));
   const int y1 = std::min(y + h, static_cast<int>(sz.height));
-  if (x0 >= x1 || y0 >= y1) return;
-
-  const uint8_t pixel[2] = {static_cast<uint8_t>(rgb565 >> 8), static_cast<uint8_t>(rgb565)};
-  select();
+  if (dev_ == nullptr || x0 >= x1 || y0 >= y1) return;
+  const uint16_t wire = static_cast<uint16_t>((rgb565 >> 8) | (rgb565 << 8));
+  size_t left = static_cast<size_t>(x1 - x0) * (y1 - y0);
   window(x0, y0, x1 - 1, y1 - 1);
-  spi_.writePattern(pixel, sizeof(pixel), static_cast<uint32_t>(x1 - x0) * (y1 - y0));
+  while (left > 0) {
+    const size_t n = std::min(left, kBouncePixels);
+    uint16_t* b = takeBuffer();
+    std::fill_n(b, n, wire);
+    queue(b, n);
+    left -= n;
+  }
+}
+
+void St7796s::blit(int x, int y, int w, int h, const uint16_t* rgb565) { blitStride(x, y, w, h, rgb565, w); }
+
+// One address window for the whole rectangle; its rows are packed into the bounce buffers.
+void St7796s::blitStride(int x, int y, int w, int h, const uint16_t* rgb565, int stride) {
+  const gfx::Size sz = size();
+  if (dev_ == nullptr || w <= 0 || h <= 0 || stride < w || x < 0 || y < 0 || x + w > sz.width || y + h > sz.height)
+    return;
+  window(x, y, x + w - 1, y + h - 1);
+  uint16_t* b = nullptr;
+  size_t used = 0;
+  for (int r = 0; r < h; ++r) {
+    const uint16_t* row = rgb565 + static_cast<size_t>(r) * stride;
+    size_t done = 0;
+    while (done < static_cast<size_t>(w)) {
+      if (b == nullptr) {
+        b = takeBuffer();
+        used = 0;
+      }
+      const size_t n = std::min(static_cast<size_t>(w) - done, kBouncePixels - used);
+      copySwapped(b + used, row + done, n);
+      used += n;
+      done += n;
+      if (used == kBouncePixels) {
+        queue(b, used);
+        b = nullptr;
+      }
+    }
+  }
+  if (b != nullptr && used > 0) queue(b, used);
+}
+
+uint16_t* St7796s::takeBuffer() {
+  const int i = next_;
+  next_ ^= 1;
+  if (busy_[i]) {
+    const uint32_t t0 = micros();
+    // Transactions complete in order: collect results until buffer i is free.
+    while (busy_[i]) {
+      spi_transaction_t* done = nullptr;
+      if (spi_device_get_trans_result(dev_, &done, portMAX_DELAY) != ESP_OK) break;
+      for (int k = 0; k < 2; ++k) {
+        if (done == &trans_[k]) busy_[k] = false;
+      }
+    }
+    waitUs_ += micros() - t0;
+  }
+  return bounce_[i];
+}
+
+void St7796s::queue(uint16_t* buf, size_t pixels) {
+  const int i = buf == bounce_[0] ? 0 : 1;
+  spi_transaction_t& t = trans_[i];
+  t = spi_transaction_t{};
+  t.length = pixels * 16;
+  t.tx_buffer = buf;
+  if (spi_device_queue_trans(dev_, &t, portMAX_DELAY) == ESP_OK) busy_[i] = true;
+}
+
+void St7796s::waitIdle() {
+  if (dev_ == nullptr) return;
+  const uint32_t t0 = micros();
+  bool waited = false;
+  while (busy_[0] || busy_[1]) {
+    waited = true;
+    spi_transaction_t* done = nullptr;
+    if (spi_device_get_trans_result(dev_, &done, portMAX_DELAY) != ESP_OK) {
+      busy_[0] = busy_[1] = false;
+      break;
+    }
+    for (int k = 0; k < 2; ++k) {
+      if (done == &trans_[k]) busy_[k] = false;
+    }
+  }
+  if (waited) waitUs_ += micros() - t0;
   deselect();
 }
 
-void St7796s::blit(int x, int y, int w, int h, const uint16_t* rgb565) {
-  const gfx::Size sz = size();
-  if (w <= 0 || h <= 0 || x < 0 || y < 0 || x + w > sz.width || y + h > sz.height) return;
-
-  uint8_t chunk[kChunkPixels * 2];
-  size_t left = static_cast<size_t>(w) * h;
-  select();
-  window(x, y, x + w - 1, y + h - 1);
-  while (left > 0) {
-    const size_t n = std::min(left, kChunkPixels);
-    for (size_t i = 0; i < n; ++i) {
-      chunk[2 * i] = static_cast<uint8_t>(rgb565[i] >> 8);
-      chunk[2 * i + 1] = static_cast<uint8_t>(rgb565[i]);
-    }
-    spi_.writeBytes(chunk, n * 2);
-    rgb565 += n;
-    left -= n;
+void St7796s::send(const void* data, size_t len) {
+  spi_transaction_t t = {};
+  t.length = len * 8;
+  if (len <= 4) {
+    t.flags = SPI_TRANS_USE_TXDATA;
+    std::memcpy(t.tx_data, data, len);
+  } else {
+    t.tx_buffer = data;  // short command parameters: the driver copies non-DMA memory itself
   }
-  deselect();
+  spi_device_polling_transmit(dev_, &t);
 }
 
 void St7796s::command(uint8_t cmd, const uint8_t* data, size_t len) {
+  if (dev_ == nullptr) return;
+  waitIdle();
   select();
   digitalWrite(spec_.dc, LOW);
-  spi_.write(cmd);
+  send(&cmd, 1);
   digitalWrite(spec_.dc, HIGH);
-  if (len > 0) spi_.writeBytes(data, len);
+  if (len > 0) send(data, len);
   deselect();
 }
 
-// Caller holds the bus (select()).
+// Waits for the pixels in flight, then leaves CS low and DC high for the pixel data that follows.
 void St7796s::window(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1) {
+  waitIdle();
   const uint8_t cols[4] = {static_cast<uint8_t>(x0 >> 8), static_cast<uint8_t>(x0),
                            static_cast<uint8_t>(x1 >> 8), static_cast<uint8_t>(x1)};
   const uint8_t rows[4] = {static_cast<uint8_t>(y0 >> 8), static_cast<uint8_t>(y0),
                            static_cast<uint8_t>(y1 >> 8), static_cast<uint8_t>(y1)};
+  select();
   digitalWrite(spec_.dc, LOW);
-  spi_.write(kColumnSet);
+  send(&kColumnSet, 1);
   digitalWrite(spec_.dc, HIGH);
-  spi_.writeBytes(cols, sizeof(cols));
+  send(cols, sizeof(cols));
   digitalWrite(spec_.dc, LOW);
-  spi_.write(kRowSet);
+  send(&kRowSet, 1);
   digitalWrite(spec_.dc, HIGH);
-  spi_.writeBytes(rows, sizeof(rows));
+  send(rows, sizeof(rows));
   digitalWrite(spec_.dc, LOW);
-  spi_.write(kMemoryWrite);
+  send(&kMemoryWrite, 1);
   digitalWrite(spec_.dc, HIGH);
 }
 
 void St7796s::select() {
-  spi_.beginTransaction(SPISettings(spec_.spiHz, MSBFIRST, SPI_MODE0));
+  if (selected_) return;
   digitalWrite(spec_.cs, LOW);
+  selected_ = true;
 }
 
 void St7796s::deselect() {
+  if (!selected_) return;
   digitalWrite(spec_.cs, HIGH);
-  spi_.endTransaction();
-}
-
-// One address window for the whole rectangle; rows are packed into the same SPI chunks.
-void St7796s::blitStride(int x, int y, int w, int h, const uint16_t* rgb565, int stride) {
-  const gfx::Size sz = size();
-  if (w <= 0 || h <= 0 || stride < w || x < 0 || y < 0 || x + w > sz.width || y + h > sz.height) return;
-
-  // Fast path (M5b): the SPI FIFO loader swaps the bytes of each pixel (Arduino writePixels, the
-  // same wire order as the copy below), so the rows go straight from the frame. It reads 32-bit
-  // words: the start of every row must be 4-byte aligned and the width even (the UI flush aligns
-  // its rectangles to even x and width).
-  if (((reinterpret_cast<uintptr_t>(rgb565) & 3u) == 0) && (stride % 2) == 0 && (w % 2) == 0) {
-    select();
-    window(x, y, x + w - 1, y + h - 1);
-    if (w == stride) {
-      spi_.writePixels(rgb565, static_cast<uint32_t>(w) * h * 2);
-    } else {
-      for (int r = 0; r < h; ++r) spi_.writePixels(rgb565 + static_cast<size_t>(r) * stride, static_cast<uint32_t>(w) * 2);
-    }
-    deselect();
-    return;
-  }
-  uint8_t chunk[kChunkPixels * 2];
-  size_t used = 0;
-  select();
-  window(x, y, x + w - 1, y + h - 1);
-  for (int r = 0; r < h; ++r) {
-    const uint16_t* row = rgb565 + static_cast<size_t>(r) * stride;
-    for (int i = 0; i < w; ++i) {
-      chunk[2 * used] = static_cast<uint8_t>(row[i] >> 8);
-      chunk[2 * used + 1] = static_cast<uint8_t>(row[i]);
-      if (++used == kChunkPixels) {
-        spi_.writeBytes(chunk, used * 2);
-        used = 0;
-      }
-    }
-  }
-  if (used > 0) spi_.writeBytes(chunk, used * 2);
-  deselect();
+  selected_ = false;
 }
 
 }  // namespace voxone

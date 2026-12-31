@@ -10,7 +10,8 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 
 import {
-  displayUrl, readSettingsForm, remoteChanges, searchQueryProblem, settingsConflicts, settingsError, settingsHints,
+  DISPLAY_KEYS, DISPLAY_LABEL, displayHints, displayUrl, inputChoices, inputCurrent, inputStateText, pauseText,
+  readDisplayForm, readSettingsForm, validateDisplay, remoteChanges, searchQueryProblem, settingsConflicts, settingsError, settingsHints,
   settingsPatch, stationError, urlHost, validateSettings, validateStation,
 } from '../../web/forms.mjs';
 import { backoffMs, createLive } from '../../web/live.mjs';
@@ -303,6 +304,81 @@ test('settings: another window changed a key -> announced; the same key -> confl
   // The PATCH never carries keys the user did not touch (encoderMode stays as the other window set it).
   assert.deepEqual(settingsPatch(base, mine), { maxVolume: 60 });
   assert.deepEqual(settingsConflicts(base, remote, readSettingsForm({ ...base, maxVolume: '50', startupVolume: '25' })), []);
+});
+
+// --- M5c: display settings and the local input mode ----------------------------------------
+
+const displayDoc = {
+  revision: 7,
+  settings: { ...settingsDoc.settings, brightness: 100, scrollSpeed: 40, scrollPauseDs: 15 },
+  limits: { ...settingsDoc.limits, brightness: { min: 5, max: 100 }, scrollSpeed: { min: 10, max: 120 },
+    scrollPauseDs: { min: 0, max: 100 } },
+};
+
+test('display: only the changed display keys; pause in seconds; limits from the device', () => {
+  const base = displayDoc.settings;
+  const same = readDisplayForm({ brightness: '100', scrollSpeed: '40', scrollPause: '1,5', returnTimeoutS: '10' });
+  assert.deepEqual(settingsPatch(base, same, DISPLAY_KEYS), {});
+  const v = readDisplayForm({ brightness: '35', scrollSpeed: '40', scrollPause: '0.8', returnTimeoutS: '0' });
+  assert.deepEqual(settingsPatch(base, v, DISPLAY_KEYS), { brightness: 35, scrollPauseDs: 8, returnTimeoutS: 0 });
+  assert.deepEqual(validateDisplay(v, displayDoc), {});
+  // the audio form never sends display keys and the display form never sends audio keys
+  assert.deepEqual(Object.keys(settingsPatch(base, { ...v, maxVolume: 10 }, DISPLAY_KEYS)).sort(),
+    ['brightness', 'returnTimeoutS', 'scrollPauseDs']);
+  assert.deepEqual(settingsPatch(base, { ...base, brightness: 5 }), {});
+  for (const [raw, key] of [[{ brightness: '4' }, 'brightness'], [{ brightness: '101' }, 'brightness'],
+    [{ scrollSpeed: '9' }, 'scrollSpeed'], [{ scrollSpeed: '121' }, 'scrollSpeed'], [{ scrollPause: '10,1' }, 'scrollPauseDs'],
+    [{ scrollPause: '1,55' }, 'scrollPauseDs'], [{ scrollPause: '-1' }, 'scrollPauseDs'], [{ scrollPause: '1e1' }, 'scrollPauseDs'],
+    [{ returnTimeoutS: '121' }, 'returnTimeoutS'], [{ returnTimeoutS: ' ' }, 'returnTimeoutS'], [{ brightness: '<b>' }, 'brightness']]) {
+    const vals = readDisplayForm({ brightness: '100', scrollSpeed: '40', scrollPause: '1,5', returnTimeoutS: '10', ...raw });
+    assert.deepEqual(Object.keys(validateDisplay(vals, displayDoc)), [key], JSON.stringify(raw));
+  }
+  // tighter limits from the device win over the built-in ones
+  const tight = { ...displayDoc, limits: { ...displayDoc.limits, brightness: { min: 20, max: 80 } } };
+  assert.match(validateDisplay(readDisplayForm({ ...same, brightness: '10', scrollPause: '1,5' }), tight).brightness, /20–80/);
+  assert.equal(pauseText(15), '1,5');
+  assert.equal(pauseText(100), '10,0');
+  assert.equal(pauseText(null), '');
+  assert.match(validateDisplay({ ...v, scrollPauseDs: 200 }, displayDoc).scrollPauseDs, /0,0–10,0 s/);
+  // a field named by the device lands on that field; a foreign field name does not
+  const e = settingsError(400, { error: { code: 'invalid_value', field: 'brightness' } }, 0, DISPLAY_LABEL);
+  assert.deepEqual([e.field, /Jasność/.test(e.text)], ['brightness', true]);
+  assert.equal(settingsError(400, { error: { code: 'invalid_value', field: 'maxVolume' } }, 0, DISPLAY_LABEL).field, null);
+  assert.equal(settingsError(400, { error: { code: 'invalid_value', field: '__proto__' } }, 0, DISPLAY_LABEL).field, null);
+  assert.match(settingsError(409, { error: { code: 'conflict' } }, 0, DISPLAY_LABEL).text, /zmieniono w międzyczasie/);
+  assert.match(displayHints({ returnTimeoutS: 0 }).returnTimeoutS, /Bez automatycznego powrotu/);
+  assert.match(displayHints({ returnTimeoutS: 10 }).brightness, /MENU/);
+});
+
+test('display: a change from the MENU or another window -> announced; the same key -> conflict', () => {
+  const base = displayDoc.settings;
+  const remote = { ...base, brightness: 50, maxVolume: 20 };  // the menu changed brightness, audio changed too
+  assert.deepEqual(remoteChanges(base, remote, DISPLAY_KEYS), ['brightness']);
+  const mine = readDisplayForm({ brightness: '70', scrollSpeed: '60', scrollPause: '1,5', returnTimeoutS: '10' });
+  assert.deepEqual(settingsConflicts(base, remote, mine, DISPLAY_KEYS), ['brightness']);
+  const other = readDisplayForm({ brightness: '100', scrollSpeed: '60', scrollPause: '1,5', returnTimeoutS: '10' });
+  assert.deepEqual(settingsConflicts(base, remote, other, DISPLAY_KEYS), []);
+  assert.deepEqual(settingsPatch(base, other, DISPLAY_KEYS), { scrollSpeed: 60 });
+});
+
+test('input: choices from the catalog, current choice, restart text', () => {
+  const catalog = { items: [
+    { id: 'ec11', category: 'input', available: true }, { id: 'buttons3', category: 'input', available: true },
+    { id: 'input_none', category: 'input', available: true }, { id: 'pcm5102a', category: 'audio_out', available: true },
+    { id: 'evil<img>', category: 'input', available: true },
+  ] };
+  assert.deepEqual(inputChoices(catalog).map((c) => [c.id, c.label]),
+    [['ec11', 'EC11'], ['buttons3', 'Buttons3'], ['input_none', 'Brak']]);
+  assert.match(inputChoices(catalog)[2].text, /tylko przycisk POWER/);
+  const noBtn = { items: catalog.items.map((it) => (it.id === 'buttons3' ? { ...it, available: false } : it)) };
+  assert.deepEqual(inputChoices(noBtn).map((c) => c.id), ['ec11', 'input_none']);
+  assert.deepEqual(inputChoices(null), []);
+  const cfg = { stored: { input: null }, effective: { input: 'ec11' }, restartRequired: false };
+  assert.equal(inputCurrent(cfg), 'ec11');  // auto = what runs
+  assert.equal(inputStateText(cfg), 'Teraz działa: EC11.');
+  const next = { stored: { input: 'input_none' }, effective: { input: 'ec11' }, restartRequired: true };
+  assert.equal(inputCurrent(next), 'input_none');
+  assert.equal(inputStateText(next), 'Teraz działa: EC11. Po ponownym uruchomieniu: Brak.');
 });
 
 test('stations: local validation mirrors the device; device errors land on the field', () => {

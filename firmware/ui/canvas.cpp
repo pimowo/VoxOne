@@ -160,14 +160,35 @@ void Rgb565Canvas::fill(const Rect& r, Rgb c) {
   for (int y = a.y; y < a.y + a.h; ++y) std::fill_n(px_ + y * w_ + a.x, a.w, v);
 }
 
+// Text is drawn mostly on one background colour: the blend of (background, alpha) is kept for
+// the last background seen (M5c), so a glyph costs one table lookup per pixel instead of the
+// colour conversions and divisions of blend565. Same arithmetic, identical pixels.
 void Rgb565Canvas::mask(int x, int y, int w, int h, const uint8_t* a4, int stride, Rgb c) {
   const Rect a = intersect(Rect{x, y, w, h}, clip_);
+  const uint16_t full = toRgb565(c);
+  uint16_t cacheBg = 0;
+  uint16_t table[16];
+  uint32_t known = 0;  // bit al: table[al] holds blend565(cacheBg, c, al)
   for (int yy = a.y; yy < a.y + a.h; ++yy) {
     const uint8_t* row = a4 + (yy - y) * stride;
     uint16_t* dst = px_ + yy * w_;
     for (int xx = a.x; xx < a.x + a.w; ++xx) {
       const unsigned al = nibble(row, xx - x);
-      if (al) dst[xx] = blend565(dst[xx], c, al);
+      if (al == 0) continue;
+      if (al >= 15) {
+        dst[xx] = full;
+        continue;
+      }
+      const uint16_t bg = dst[xx];
+      if (bg != cacheBg) {
+        cacheBg = bg;
+        known = 0;
+      }
+      if ((known & (1u << al)) == 0) {
+        table[al] = blend565(bg, c, al);
+        known |= 1u << al;
+      }
+      dst[xx] = table[al];
     }
   }
 }

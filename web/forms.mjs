@@ -1,4 +1,5 @@
-// Form logic of the panel (M4c): audio settings PATCH and the station form. Pure, no DOM.
+// Form logic of the panel (M4c): audio settings PATCH and the station form; M5c: display settings
+// and the local input mode. Pure, no DOM.
 import { errorCode, errorText } from './texts.mjs';
 
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -50,9 +51,9 @@ export function validateSettings(values, doc) {
 // The PATCH body: every key the user changed against `base` (the settings the form was built
 // from), all in one request (the device applies all or nothing). In "last" mode the fixed value
 // is inactive and is not sent unless changed.
-export function settingsPatch(base, values) {
+export function settingsPatch(base, values, keys = SETTINGS_KEYS) {
   const patch = {};
-  for (const k of SETTINGS_KEYS) {
+  for (const k of keys) {
     if (values[k] === null || values[k] === undefined) continue;
     if (values[k] !== base[k]) patch[k] = values[k];
   }
@@ -60,16 +61,16 @@ export function settingsPatch(base, values) {
 }
 
 // Keys another window changed since the form was opened that this form would also change.
-export function settingsConflicts(base, remote, values) {
+export function settingsConflicts(base, remote, values, keys = SETTINGS_KEYS) {
   if (!isObj(remote)) return [];
-  return SETTINGS_KEYS.filter((k) => remote[k] !== base[k] && values[k] !== null && values[k] !== base[k] &&
+  return keys.filter((k) => remote[k] !== base[k] && values[k] !== null && values[k] !== base[k] &&
     values[k] !== remote[k]);
 }
 
 // Keys changed remotely since `base` (shown as a notice; the form is then re-based).
-export function remoteChanges(base, remote) {
+export function remoteChanges(base, remote, keys = SETTINGS_KEYS) {
   if (!isObj(base) || !isObj(remote)) return [];
-  return SETTINGS_KEYS.filter((k) => remote[k] !== base[k]);
+  return keys.filter((k) => remote[k] !== base[k]);
 }
 
 // Explanations shown with the form (effects, from UX_CONTRACT / GEN2_API "Ustawienia").
@@ -93,16 +94,110 @@ export function settingsHints(values, doc) {
 }
 
 // A failed PATCH: the field the device named (invalid_value + field), else a form-level text.
-export function settingsError(status, body, retryAfterS) {
+export function settingsError(status, body, retryAfterS, labels = SETTINGS_LABEL) {
   const code = errorCode(body);
-  const field = isObj(body) && isObj(body.error) && SETTINGS_KEYS.includes(body.error.field) ? body.error.field : null;
+  const f = isObj(body) && isObj(body.error) ? body.error.field : null;
+  const field = typeof f === 'string' && Object.hasOwn(labels, f) ? f : null;
   if (code === 'invalid_value' && field) {
-    return { field, text: `${SETTINGS_LABEL[field]}: wartość odrzucona przez urządzenie.` };
+    return { field, text: `${labels[field]}: wartość odrzucona przez urządzenie.` };
   }
   if (status === 409 && code === 'conflict') {
     return { field: null, text: 'Ustawienia zmieniono w międzyczasie (menu urządzenia lub inne okno). Sprawdź i zapisz ponownie.' };
   }
   return { field: null, text: errorText(status, body, retryAfterS) };
+}
+
+// --- display settings (M5c) ----------------------------------------------------------------
+// The keys of PATCH /api/v2/settings edited by the "Wyświetlacz" form. The same keys are edited
+// by the local MENU (Wyświetlacz) - one store, the revision guards against silent overwrites.
+export const DISPLAY_KEYS = ['brightness', 'scrollSpeed', 'scrollPauseDs', 'returnTimeoutS'];
+
+export const DISPLAY_LABEL = {
+  brightness: 'Jasność podświetlenia',
+  scrollSpeed: 'Prędkość przewijania',
+  scrollPauseDs: 'Pauza przewijania',
+  returnTimeoutS: 'Czas powrotu',
+};
+
+const DISPLAY_FALLBACK = {
+  brightness: [5, 100], scrollSpeed: [10, 120], scrollPauseDs: [0, 100], returnTimeoutS: [0, 120],
+};
+
+// Inputs (strings) -> typed values. The pause is entered in seconds with at most one decimal
+// ("1,5" or "1.5") and sent in tenths of a second (scrollPauseDs).
+export function readDisplayForm(raw) {
+  const num = (v) => (typeof v === 'string' && /^\d{1,3}$/.test(v.trim()) ? Number(v.trim()) : null);
+  const ds = (v) => {
+    if (typeof v !== 'string') return null;
+    const m = /^(\d{1,2})(?:[.,](\d))?$/.exec(v.trim());
+    return m ? Number(m[1]) * 10 + Number(m[2] ?? 0) : null;
+  };
+  return {
+    brightness: num(raw.brightness), scrollSpeed: num(raw.scrollSpeed), scrollPauseDs: ds(raw.scrollPause),
+    returnTimeoutS: num(raw.returnTimeoutS),
+  };
+}
+
+// Tenths of a second -> the text of the pause field ("1,5").
+export const pauseText = (ds) => (Number.isInteger(ds) ? `${Math.floor(ds / 10)},${ds % 10}` : '');
+
+export function validateDisplay(values, doc) {
+  const errors = {};
+  const lim = isObj(doc) && isObj(doc.limits) ? doc.limits : {};
+  for (const k of DISPLAY_KEYS) {
+    const [lo, hi] = isObj(lim[k]) ? [lim[k].min, lim[k].max] : DISPLAY_FALLBACK[k];
+    const v = values[k];
+    if (Number.isInteger(v) && v >= lo && v <= hi) continue;
+    errors[k] = k === 'scrollPauseDs'
+      ? `Podaj czas ${pauseText(lo)}–${pauseText(hi)} s (co 0,1 s).`
+      : `Podaj liczbę ${lo}–${hi}.`;
+  }
+  return errors;
+}
+
+export function displayHints(values) {
+  return {
+    brightness: 'Podświetlenie panelu w procentach (5–100 %). Zmiana widoczna od razu; to samo ustawienie co ' +
+      'MENU → Wyświetlacz → Jasność.',
+    scrollSpeed: 'Prędkość przewijania długich tytułów i nazw (piksele na sekundę).',
+    scrollPauseDs: 'Postój tekstu przed i po każdym przebiegu przewijania.',
+    returnTimeoutS: values.returnTimeoutS === 0
+      ? 'Bez automatycznego powrotu: ekran podrzędny (lista, głośność, MENU) zostaje do zamknięcia.'
+      : 'Po tylu sekundach bez akcji ekran wraca do odtwarzacza (0 = bez powrotu).',
+    applies: 'Zmiany działają od razu, bez restartu.',
+  };
+}
+
+// --- local input (M5c; PUT /api/v2/config/hardware {input}, applied after a restart) ---------
+
+export const INPUT_CHOICES = [
+  ['ec11', 'EC11', 'Enkoder obrotowy z przyciskiem (KEY) oraz przycisk POWER.'],
+  ['buttons3', 'Buttons3', 'Trzy przyciski zamiast enkodera (A = obrót w lewo, B = obrót w prawo, KEY = klik) oraz przycisk POWER.'],
+  ['input_none', 'Brak', 'Enkoder i KEY wyłączone; działa tylko przycisk POWER. Sterowanie z WWW.'],
+];
+
+// The input id the form starts from: the stored choice, else what runs now (auto = default).
+export function inputCurrent(config) {
+  if (!isObj(config)) return null;
+  return config.stored?.input ?? config.effective?.input ?? null;
+}
+
+// Choices offered: the known ids available in the catalog of this image, in a fixed order.
+export function inputChoices(catalog) {
+  const ok = new Set(isObj(catalog) && Array.isArray(catalog.items)
+    ? catalog.items.filter((it) => it.category === 'input' && it.available).map((it) => it.id) : []);
+  return INPUT_CHOICES.filter(([id]) => ok.has(id)).map(([id, label, text]) => ({ id, label, text }));
+}
+
+// What happens after a restart, compared with what runs now.
+export function inputStateText(config) {
+  if (!isObj(config)) return '';
+  const name = (id) => INPUT_CHOICES.find((c) => c[0] === id)?.[1] ?? '—';
+  const now = name(config.effective?.input);
+  const next = name(inputCurrent(config));
+  return config.restartRequired && now !== next
+    ? `Teraz działa: ${now}. Po ponownym uruchomieniu: ${next}.`
+    : `Teraz działa: ${now}.`;
 }
 
 // --- stations -----------------------------------------------------------------------------

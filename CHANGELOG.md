@@ -6,6 +6,41 @@ kodu jest w pliku [VERSION](VERSION); każdy wpis ma tag git o tej samej nazwie.
 
 ## [Unreleased]
 
+## [2.0.9] - 2026-12-31
+
+Wersja rozwojowa (VOX-GEN2-23, M5c): koszt przewijania i list na wyświetlaczu oraz ustawienia
+wyświetlacza i wejścia w panelu WWW. Nadal etap rozwojowy, nie wydanie Stable.
+
+### Changed
+
+- Sterownik ST7796S (`firmware/drivers/st7796s`) wysyła piksele przez ESP-IDF `spi_master` z DMA
+  (dwa bufory 8 KiB w pamięci wewnętrznej, 40 MHz): pętla UI kopiuje i zamienia bajty, a
+  transfer idzie w tle. Wcześniej `writePixels` czekało na każde 64 B FIFO, więc CPU było zajęte
+  przez cały przesył (~3,2 MB/s). Porcja flush na przebieg pętli: 8192 px.
+- Przewijany środek listy (STACJE, ŹRÓDŁA, MENU): przesunięcie nie jest już częścią klucza
+  regionu; krok przewijania kopiuje gotowy pasek tekstu (`TextStrip`) do pasa 392×60 zamiast
+  przerysowania i wysłania całej strefy 480×192 (host: 2,17 → 0,37 Mpx/s). Tytuł PLAYER korzysta
+  z tego samego paska. Wysyłane tylko, gdy tekst przesunął się o piksel.
+- `Rgb565Canvas::mask`: tablica mieszania 16 poziomów alfa dla bieżącego tła (bez dzielenia
+  na każdy piksel); ekrany inne niż PLAYER nie wypełniają już ramki dwa razy. Klatki wzorcowe
+  bez zmian.
+
+### Added
+
+- Panel WWW, sekcja „Wyświetlacz” (WWW-060): jasność, prędkość i pauza przewijania, czas powrotu
+  (`PATCH /api/v2/settings` tylko zmienionych pól, z `revision`; konflikt z MENU / innym oknem
+  bez cichego nadpisania), obsługiwane panele, „Spectrum — wkrótce” (nieaktywne).
+- Panel WWW, „Sprzęt → Wejście lokalne”: EC11 / Buttons3 / Brak (`PUT /api/v2/config/hardware
+  {"input"}`, po restarcie), opis skutku (POWER działa zawsze), ostrzeżenie o zmianie z innego okna.
+- Konsola: `PANEL backlight=<n>` przy każdej zmianie podświetlenia; `UISTAT … wait_pm=` (czas
+  czekania na wolny bufor DMA); tylko bench: `VXUI1 bench` (czasy rysowania stałych scen i flush).
+- Testy: region kroku przewijania listy, glify kB40 w pasie, formularze wyświetlacza i wejścia
+  (walidacja, konflikty, XSS, nazwy dostępności), Chromium komputer i telefon.
+
+### Fixed
+
+- `docs/GEN2_API.md`: identyfikator braku wejścia to `input_none` (był podany `none`).
+
 ## [2.0.8] - 2026-12-31
 
 Wersja rozwojowa (VOX-GEN2-22, G2-INPUT-L0): poprawka wejścia lokalnego na L0. Po 2.0.7 enkoder

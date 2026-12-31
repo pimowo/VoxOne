@@ -22,6 +22,7 @@
 #include "core/power_state.h"
 #include "radio/stream_title.h"
 #include "ui/demo_feed.h"
+#include "ui/assets.h"
 #include "ui/canvas.h"
 #include "ui/renderers.h"
 #include "ui/ui_core.h"
@@ -954,6 +955,63 @@ void test_color_vu_and_title_incremental() {
   TEST_ASSERT_EQUAL(448, c.canvas.dirty()[0].w);
 }
 
+// VOX-GEN2-23: a marquee step of the list centre redraws only the centre band (ink rows of the
+// strip), not the whole centre zone; a frame without a pixel of movement sends nothing.
+void test_center_marquee_steps_touch_only_the_band() {
+  ui::ViewModel vm{};
+  bool found = false;
+  for (const auto& [name, v] : scenes())
+    if (name == "stations_long") {
+      vm = v;
+      found = true;
+    }
+  TEST_ASSERT_TRUE(found);
+  vm.center = "Bardzo długa nazwa stacji radiowej, która na pewno się nie mieści";
+  vm.centerSinceMs = vm.nowMs;
+  ColorRig c;
+  c.renderer.render(vm);
+  c.canvas.clearDirty();
+  const ui::Rect band{44, 132, 392, 60};
+  int moved = 0;
+  long total = 0;
+  for (int i = 0; i < 200; ++i) {
+    vm.nowMs += 33;
+    c.renderer.render(vm);
+    long area = 0;
+    for (const auto& r : c.canvas.dirty()) {
+      TEST_ASSERT_TRUE(r.x >= band.x && r.y >= band.y);
+      TEST_ASSERT_TRUE(r.x + r.w <= band.x + band.w && r.y + r.h <= band.y + band.h);
+      area += long(r.w) * r.h;
+    }
+    if (area) ++moved;
+    total += area;
+    c.canvas.clearDirty();
+    if (i % 20 == 0) {
+      ColorRig fresh;
+      fresh.renderer.render(vm);
+      TEST_ASSERT_EQUAL_UINT64_MESSAGE(fresh.canvas.hash(), c.canvas.hash(), std::to_string(i).c_str());
+    }
+  }
+  TEST_ASSERT_TRUE(moved > 50);                  // it really scrolls (after the start pause)
+  TEST_ASSERT_TRUE(total <= long(moved) * 392 * 60);  // never more than the band per step
+  // the same instant again: nothing to send
+  c.renderer.render(vm);
+  TEST_ASSERT_EQUAL(0, c.canvas.dirty().size());
+}
+
+// The centre band must hold every kB40 glyph drawn at the centre baseline (the strip and the
+// direct band redraw clear only this band).
+void test_center_band_holds_every_b40_glyph() {
+  namespace a = voxone::ui::assets;
+  const int top = 132 - 176, bottom = 132 + 60 - 176;  // relative to the baseline
+  for (size_t i = 0; i < a::kB40.count; ++i) {
+    const a::Glyph& g = a::kB40.glyphs[i];
+    if (!g.h) continue;
+    TEST_ASSERT_TRUE_MESSAGE(g.yoff >= top, std::to_string(g.code).c_str());
+    TEST_ASSERT_TRUE_MESSAGE(g.yoff + g.h <= bottom, std::to_string(g.code).c_str());
+  }
+}
+
 void test_renderer_makes_no_port_calls() {
   Rig r;
   const size_t n = r.svc.log.size();
@@ -1327,6 +1385,8 @@ int main() {
   RUN_TEST(test_headless_power_rules);
   RUN_TEST(test_menu_and_standby_frames_render);
   RUN_TEST(test_power_state_hooks_see_the_cause);
+  RUN_TEST(test_center_marquee_steps_touch_only_the_band);
+  RUN_TEST(test_center_band_holds_every_b40_glyph);
   RUN_TEST(test_renderer_makes_no_port_calls);
   RUN_TEST(test_canvas_clipping);
   RUN_TEST(test_demo_feed);

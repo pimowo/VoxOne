@@ -9,6 +9,11 @@
 //                        conflict from a second tab, second tab follows over the WebSocket, delete
 //                        of the playing station refused (409), keyboard, no horizontal scroll on
 //                        desktop and phone, screenshots, logout without traces.
+//   VOXONE_L0_MODE=display  (M5c) login, Wyświetlacz: brightness 40 % saved from the form (the
+//                        orchestrator times the panel's PANEL backlight=40 line against the
+//                        click), scroll speed 80 px/s + pause 0,5 s, field error for 3 %; Sprzęt:
+//                        input mode Buttons3 saved (restart text). Click times (ms since the epoch)
+//                        in <artifacts>/display.json; desktop and phone screenshots.
 //   VOXONE_L0_MODE=idle  login, then the panel only listens for VOXONE_L0_IDLE_S seconds (no
 //                        REST; WebSocket ping/pong only); result in <artifacts>/keepalive.json:
 //                        link states seen, HTTP requests sent by the page, session still alive.
@@ -251,6 +256,60 @@ test('L0 panel flow in Chromium over Wi-Fi', { skip: MODE !== 'flow', timeout: 6
     writeFileSync(join(ARTIFACTS, 'panel_steps.json'), `${JSON.stringify(steps)}\n`);
     await b.close();
   }
+});
+
+test('L0 panel: display settings and input mode (M5c)', { skip: MODE !== 'display', timeout: 300000 }, async () => {
+  const pw = await password();
+  const b = await launch(CHROMIUM, { width: 1280, height: 900 });
+  const t = b.tab;
+  const h = panelHelpers(t);
+  const out = { marks: {} };
+  const saved = async (msg, label) => {
+    await t.waitFor(`/Zapisano/.test(document.getElementById(${JSON.stringify(msg)}).textContent)`, label, 20000);
+  };
+  try {
+    await login(t, h, pw);
+    await h.section('display');
+    await t.waitFor("!document.getElementById('display-form').hidden", 'display form', 20000);
+    await t.waitFor("/ST7796S/.test(document.getElementById('display-support').textContent)", 'panel support');
+    out.start = await t.evaluate("JSON.stringify(['set-brightness','set-scrollSpeed','set-scrollPauseDs','set-returnTimeoutS'].map((id) => document.getElementById(id).value))");
+    await h.fill('set-brightness', 3);
+    await h.click('#display-save');
+    await t.waitFor("!document.getElementById('err-brightness').hidden", 'field error');
+    await h.fill('set-brightness', 40);
+    out.marks.brightnessClick = Date.now();
+    await h.click('#display-save');
+    await saved('display-msg', 'brightness saved');
+    out.marks.brightnessSaved = Date.now();
+    await sleep(1500);
+    await h.fill('set-scrollSpeed', 80);
+    await h.fill('set-scrollPauseDs', '0,5');
+    out.marks.scrollClick = Date.now();
+    await h.click('#display-save');
+    await saved('display-msg', 'scroll saved');
+    out.marks.scrollSaved = Date.now();
+    await t.screenshot(join(ARTIFACTS, 'l0_panel_desktop_display.png'));
+    await h.section('hardware');
+    await t.waitFor("!document.getElementById('input-form').hidden && document.querySelectorAll('input[name=input]').length === 3", 'input form', 20000);
+    out.inputBefore = await t.evaluate("document.querySelector('input[name=input]:checked')?.value ?? null");
+    await h.check('input', 'buttons3');
+    await h.click('#input-save');
+    await t.waitFor("/ponownym uruchomieniu/.test(document.getElementById('input-msg').textContent)", 'input saved', 20000);
+    out.inputState = await h.text('#input-state');
+    await t.screenshot(join(ARTIFACTS, 'l0_panel_desktop_hardware_input.png'));
+    await t.viewport(390, 844, true);
+    await h.section('display');
+    await sleep(300);
+    out.phoneNoHScroll = await h.noHScroll();
+    await t.screenshot(join(ARTIFACTS, 'l0_panel_phone_display.png'));
+    out.problems = b.problems();
+    out.pass = out.inputBefore === 'ec11' && /Buttons3/.test(out.inputState ?? '') && out.phoneNoHScroll === true &&
+      out.problems.length === 0;
+  } finally {
+    writeFileSync(join(ARTIFACTS, 'display.json'), `${JSON.stringify(out)}\n`);
+    await b.close();
+  }
+  assert.equal(out.pass, true, JSON.stringify(out));
 });
 
 test('L0 panel keeps the session alive by listening only', { skip: MODE !== 'idle', timeout: (IDLE_S + 180) * 1000 }, async () => {

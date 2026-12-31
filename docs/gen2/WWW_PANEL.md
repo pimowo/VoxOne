@@ -227,11 +227,28 @@ pierwszy docelowy panel, jeszcze nie Stable.
 - [F] Audio (WWW-050): „Maksymalna głośność” / „Poziom LINE”, tryb wyjścia, głośność po
   starcie, tryb enkodera — jednym `PATCH` tylko zmienionych pól, z błędem przy polu i
   ostrzeżeniem, gdy inne okno zmieniło te same ustawienia (bez cichego nadpisania).
-- [F] Sprzęt (WWW-070): katalog z dostępnością i wybór `audio_out` z jawnym `restartRequired`.
+- [F] Wyświetlacz (WWW-060, 2.0.9, M5c): jasność podświetlenia 5–100 %, prędkość
+  przewijania 10–120 px/s, pauza przewijania 0–10 s (pole w sekundach z jednym miejscem po
+  przecinku, wysyłane jako `scrollPauseDs`), czas powrotu 0–120 s (0 = bez powrotu). To ten sam
+  magazyn co MENU → WYŚWIETLACZ: `PATCH /api/v2/settings` tylko ze zmienionymi polami tej
+  sekcji i z `revision` (`409 conflict` zamiast cichego nadpisania), błąd przy polu
+  (`aria-invalid`, `role=alert`), zmiana z MENU albo z innego okna pokazana jako komunikat,
+  ten sam klucz zmieniony z obu stron wymaga drugiego „Zapisz”. Zmiana działa od razu (L0:
+  `PANEL backlight=` po kliknięciu). Karta „Obsługiwane panele” według `config.effective.display`
+  (ST7796S 480×320 — wszystkie cztery ustawienia; OLED planowane). „Wizualizacja: Analizator
+  widma (Spectrum)” — nieaktywne, znacznik „wkrótce”, bez makiety. Kontrast, inwersja i motyw
+  TFT nie są w API — brak w panelu.
+- [F] Sprzęt (WWW-070): katalog z dostępnością i wybór `audio_out` z jawnym `restartRequired`;
+  od 2.0.9 „Wejście lokalne”: EC11 / Buttons3 / Brak (`PUT /api/v2/config/hardware
+  {"input":"ec11"|"buttons3"|"input_none"}`, po restarcie) z opisem skutku — „Brak” wyłącza
+  enkoder i KEY, POWER działa zawsze. Stan „Teraz działa: … / Po ponownym uruchomieniu: …”.
+  Zmiana z innego okna (WebSocket `config`) jest ogłaszana, a zapis ponad nią wymaga drugiego
+  „Zapisz” (konfiguracja sprzętu nie ma rewizji w API — sprawdzenie po stronie panelu na
+  podstawie stanu z WebSocket).
 - [F] System (część WWW-080): firmware, build, płyta, adres IP, czas pracy, pamięć, stan sieci.
-- [F] Nieaktywne pozycje „wkrótce” w nawigacji: Biblioteka, Wyświetlacz, Sieć, Home
-  Assistant, Aktualizacja — bez kontrolek.
+- [F] Nieaktywne pozycje „wkrótce” w nawigacji: Biblioteka, Sieć, Home Assistant,
+  Aktualizacja — bez kontrolek.
 - Brakuje do Stable: import/eksport i zamiana
-  „Artysta - Tytuł” (WWW-032, WWW-033), biblioteka SD/DLNA (WWW-040), wyświetlacz (WWW-060),
-  Wi-Fi, RTC, OTA i restart z panelu (WWW-080…083), HA (§6), źródła inne niż radio w pilocie,
+  „Artysta - Tytuł” (WWW-032, WWW-033), biblioteka SD/DLNA (WWW-040), z WWW-060 kontrast/inwersja/motyw
+  (gdy panel i API je obsłużą), Wi-Fi, RTC, OTA i restart z panelu (WWW-080…083), HA (§6), źródła inne niż radio w pilocie,
   odbiór wyglądu i obsługi przez OWNERA. HTTP bez TLS w LAN.

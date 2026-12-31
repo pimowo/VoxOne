@@ -94,7 +94,73 @@ Rgb vuColor(int x, int w) {
 constexpr int kStripMargin = 16;   // room for glyphs reaching left of the pen / right of the advance
 constexpr int kStripMaxW = 4096;   // wider titles are drawn directly (no strip)
 
+// Centre text band of the three-zone screens: rows that can hold kB40 ink around its baseline.
+constexpr int kCenterBaseline = 176;
+constexpr int kCenterBoxX = 44;
+constexpr int kCenterBoxW = kW - 2 * 44;
+const Rect kCenterBandR{kCenterBoxX, kCenterBaseline - 38 - 6, kCenterBoxW, 38 + 10 + 12};
+
 }  // namespace
+
+void TextStrip::reset() {
+  px_.clear();
+  px_.shrink_to_fit();
+  text_.clear();
+  font_ = nullptr;
+  w_ = 0;
+}
+
+bool TextStrip::prepare(const Font& f, const std::string& text, int boxW, int h, int baseline, Rgb fg, Rgb bg) {
+  const uint16_t fg565 = toRgb565(fg), bg565 = toRgb565(bg);
+  if (w_ > 0 && font_ == &f && text == text_ && boxW == boxW_ && h == h_ && fg565 == fg_ && bg565 == bg_) return true;
+  const int tw = voxone::ui::textWidth(f, text);
+  const int w = std::max(tw, boxW) + 2 * kStripMargin;  // the window never leaves the strip
+  text_ = text;
+  font_ = &f;
+  fg_ = fg565;
+  bg_ = bg565;
+  boxW_ = boxW;
+  h_ = h;
+  textW_ = tw;
+  if (w > kStripMaxW) {
+    px_.clear();
+    px_.shrink_to_fit();
+    w_ = 0;
+    return false;
+  }
+  px_.assign(static_cast<size_t>(w) * h, bg565);
+  Rgb565Canvas sc(w, h, px_.data());
+  sc.text(f, kStripMargin, baseline, text, fg);
+  w_ = w;
+  inkTop_ = 0;
+  int last = -1;
+  for (int y = 0; y < h; ++y) {
+    const uint16_t* row = px_.data() + static_cast<size_t>(y) * w;
+    if (std::any_of(row, row + w, [bg565](uint16_t p) { return p != bg565; })) {
+      if (last < 0) inkTop_ = y;
+      last = y;
+    }
+  }
+  inkRows_ = last < 0 ? 0 : last - inkTop_ + 1;
+  return true;
+}
+
+Rect TextStrip::blit(Rgb565Canvas& c, int x, int y, int off, bool allRows) const {
+  if (w_ == 0) return Rect{};
+  off = std::max(0, std::min(off, w_ - 2 * kStripMargin - boxW_ + kStripMargin));
+  const int y0 = allRows ? 0 : inkTop_;
+  const int rows = allRows ? h_ : inkRows_;
+  const int stride = c.width();
+  // Frame column x of the box shows strip column x + off + margin (the pen sits at the margin).
+  for (int r = y0; r < y0 + rows; ++r) {
+    std::memcpy(c.pixels() + static_cast<size_t>(y + r) * stride + x,
+                px_.data() + static_cast<size_t>(r) * w_ + off + kStripMargin, static_cast<size_t>(boxW_) * 2);
+  }
+  if (rows <= 0) return Rect{};
+  const Rect d{x, y + y0, boxW_, rows};
+  c.markDirty(d);
+  return d;
+}
 
 bool ColorRenderer::region(int id, uint64_t key, const Rect& r) {
   if (valid_ && keys_[id] == key) return false;
@@ -116,7 +182,9 @@ void ColorRenderer::render(const ViewModel& vm) {
   if (!valid_) {
     ++stats_.fullRedraws;
     c_.resetClip();
-    c_.fill(Rect{0, 0, kW, kH}, kBg);
+    // Only PLAYER has gaps between its regions; every other screen's regions cover the panel and
+    // fill themselves first (M5c: no second 300 KiB fill of the PSRAM frame).
+    if (vm.screen == Screen::Player) c_.fill(Rect{0, 0, kW, kH}, kBg);
     c_.markDirty(Rect{0, 0, kW, kH});
   }
   screen_ = vm.screen;
@@ -255,41 +323,19 @@ bool ColorRenderer::vuBar(int bar, const Rect& r, uint8_t level, uint8_t peak) {
 
 bool ColorRenderer::title(const ViewModel& vm) {
   const Rect& r = kTitleR;
-  const bool changed = !valid_ || !titleDrawn_ || vm.title != stripText_;
-  const int tw = changed ? textWidth(kR28, vm.title) : stripTextW_;
+  const bool changed = !valid_ || !titleDrawn_ || vm.title != titleText_;
+  const int tw = changed ? textWidth(kR28, vm.title) : titleTextW_;
   const int off = marqueeOffset(tw, r.w, vm.nowMs - vm.titleSinceMs, vm.scrollPxPerS, vm.scrollPauseMs);
   if (!changed && off == titleOff_) return false;
   ++stats_.regionsDrawn;
   if (changed) {
-    stripText_ = vm.title;
-    stripTextW_ = tw;
+    titleText_ = vm.title;
+    titleTextW_ = tw;
     titleDrawn_ = true;
-    const int w = std::max(tw, r.w) + 2 * kStripMargin;  // the window never leaves the strip
-    const uint16_t bg = toRgb565(kBg);
-    if (w <= kStripMaxW) {
-      strip_.assign(static_cast<size_t>(w) * r.h, bg);
-      Rgb565Canvas sc(w, r.h, strip_.data());
-      sc.text(kR28, kStripMargin, 30, vm.title, kText);
-      stripW_ = w;
-      inkTop_ = 0;
-      inkRows_ = 0;
-      int last = -1;
-      for (int y = 0; y < r.h; ++y) {
-        const uint16_t* row = strip_.data() + static_cast<size_t>(y) * w;
-        if (std::any_of(row, row + w, [bg](uint16_t p) { return p != bg; })) {
-          if (last < 0) inkTop_ = y;
-          last = y;
-        }
-      }
-      inkRows_ = last < 0 ? 0 : last - inkTop_ + 1;
-    } else {
-      strip_.clear();
-      strip_.shrink_to_fit();
-      stripW_ = 0;
-    }
+    titleStrip_.prepare(kR28, vm.title, r.w, r.h, 30, kText, kBg);
   }
   titleOff_ = off;
-  if (stripW_ == 0) {  // very long title: drawn directly at the offset
+  if (!titleStrip_.valid()) {  // very long title: drawn directly at the offset
     c_.setClip(r);
     c_.markDirty(r);
     c_.fill(r, kBg);
@@ -297,15 +343,7 @@ bool ColorRenderer::title(const ViewModel& vm) {
     c_.resetClip();
     return true;
   }
-  // Frame column x of the region shows strip column x + off + margin (the pen sits at the margin).
-  const int y0 = changed ? 0 : inkTop_;
-  const int rows = changed ? r.h : inkRows_;
-  const int stride = c_.width();
-  for (int y = y0; y < y0 + rows; ++y) {
-    std::memcpy(c_.pixels() + static_cast<size_t>(r.y + y) * stride + r.x,
-                strip_.data() + static_cast<size_t>(y) * stripW_ + off + kStripMargin, static_cast<size_t>(r.w) * 2);
-  }
-  if (rows > 0) c_.markDirty(Rect{r.x, r.y + y0, r.w, rows});
+  titleStrip_.blit(c_, r.x, r.y, off, changed);
   return true;
 }
 
@@ -325,14 +363,18 @@ void ColorRenderer::threeZone(const ViewModel& vm) {
     centered(c_, kB26, 42, vm.header, error ? kErr : kText);
     if (vm.demo) c_.text(kR18, kPad, 40, "TEST", kWarn);  // synthetic feed marker
   }
+  // Centre: the key holds the content, not the marquee offset; a scroll step of a long centre text
+  // copies only the ink rows of its band from a strip (M5c) instead of redrawing the 480x192 zone.
   uint64_t ckey;
   int off = 0;
+  bool scrolls = false;
   if (vm.centerNumber) {
     ckey = Key().add(vm.center).add(vm.slider).value();
   } else {
     const int tw = textWidth(kB40, vm.center);
-    off = marqueeOffset(tw, kW - 2 * 44, vm.nowMs - vm.centerSinceMs, vm.scrollPxPerS, vm.scrollPauseMs);
-    ckey = Key().add(vm.center).add(static_cast<uint64_t>(off)).add(vm.hasPrev).add(vm.hasNext).value();
+    scrolls = tw > kCenterBoxW;
+    off = marqueeOffset(tw, kCenterBoxW, vm.nowMs - vm.centerSinceMs, vm.scrollPxPerS, vm.scrollPauseMs);
+    ckey = Key().add(vm.center).add(vm.hasPrev).add(vm.hasNext).value();
   }
   if (region(kCenter, ckey, kCenterR)) {
     c_.fill(kCenterR, kBg);
@@ -342,17 +384,30 @@ void ColorRenderer::threeZone(const ViewModel& vm) {
       const Rect track{60, 214, kW - 120, 12};
       c_.fill(track, kTrack);
       c_.fill(Rect{track.x, track.y, track.w * vm.slider / 100, track.h}, mute ? kDim : kAccent);
-    } else {
-      const int boxW = kW - 2 * 44;
+      centerStrip_.reset();
+    } else {  // the strip is made at the first scroll step (a list move does not pay for it)
       const int tw = textWidth(kB40, vm.center);
-      Rect box{44, kCenterR.y, boxW, kCenterR.h};
-      c_.setClip(intersect(box, kCenterR));
-      const int x = tw <= boxW ? 44 + (boxW - tw) / 2 : 44 - off;
-      c_.text(kB40, x, 176, vm.center, kText);
-      c_.setClip(kCenterR);
-      if (vm.hasPrev) chevron(c_, 14, 146, -1, kDim);
-      if (vm.hasNext) chevron(c_, kW - 26, 146, +1, kDim);
+      c_.setClip(Rect{kCenterBoxX, kCenterR.y, kCenterBoxW, kCenterR.h});
+      const int x = tw <= kCenterBoxW ? kCenterBoxX + (kCenterBoxW - tw) / 2 : kCenterBoxX - off;
+      c_.text(kB40, x, kCenterBaseline, vm.center, kText);
+      centerStrip_.reset();
+      centerOff_ = off;
     }
+    c_.setClip(kCenterR);
+    if (!vm.centerNumber && vm.hasPrev) chevron(c_, 14, 146, -1, kDim);
+    if (!vm.centerNumber && vm.hasNext) chevron(c_, kW - 26, 146, +1, kDim);
+  } else if (scrolls && off != centerOff_) {
+    if (centerStrip_.prepare(kB40, vm.center, kCenterBoxW, kCenterBandR.h, kCenterBaseline - kCenterBandR.y, kText,
+                             kBg)) {
+      centerStrip_.blit(c_, kCenterBandR.x, kCenterBandR.y, off, false);
+    } else {  // too wide for a strip: the text band only, drawn directly
+      c_.setClip(kCenterBandR);
+      c_.markDirty(kCenterBandR);
+      c_.fill(kCenterBandR, kBg);
+      c_.text(kB40, kCenterBoxX - off, kCenterBaseline, vm.center, kText);
+    }
+    centerOff_ = off;
+    ++stats_.regionsDrawn;
   }
   if (region(kFooter, Key().add(vm.footerLeft).add(vm.footerRight).value(), kFooterR)) {
     c_.fill(kFooterR, kBar);

@@ -695,7 +695,7 @@ i `level_target=`. `VXAUDIO1 volume <0-100>` działa w skali użytkownika; w LIN
   (odtwarza). Po wybudzeniu MUTE wyłączony, głośność według reguły startu. `GET /api/v2/system`:
   `power{state:"on"|"standby", cause:"none"|"button"|"api"|"play"}`.
 - **Wejście lokalne:** `PUT /api/v2/config/hardware` przyjmuje dokładnie jeden z kluczy
-  `audio_out` albo `input` (`ec11`, `buttons3`, `none`); `writableKeys: ["audio_out","input"]`,
+  `audio_out` albo `input` (`ec11`, `buttons3`, `input_none` — identyfikatory katalogu); `writableKeys: ["audio_out","input"]`,
   zmiana działa po restarcie. Katalog: `ec11`, `buttons3`, `soft_standby` są `supported`.
 - **Konsola:** przy starcie `INPUT service=… kind=… active=… probe_a=… probe_b=… probe_key=…
   power_released=… reverse=0|1 pins=… sample_ms=1` (`probe_*` = `high|low|open`, od 2.0.8); na każde zdarzenie `INPUT event=… age_ms=…

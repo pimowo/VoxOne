@@ -3,8 +3,10 @@
 //    play from the list, PLAY held back (no "Gra" before the device), NEXT = pending only,
 //    confirm, same station without a restart, STOP, volume/MUTE, LINE blocks the level controls,
 //    PATCH with field errors and a conflict from another tab, second tab follows the first over
-//    the WebSocket, delete (409 while playing), keyboard, no horizontal scroll, desktop + phone
-//    screenshots, logout without traces.
+//    the WebSocket, M5c display settings (field errors, hostile text, MENU/other-tab conflict,
+//    stale revision) and the input mode (PUT, restart, conflict), a11y names of the new forms,
+//    delete (409 while playing), keyboard, no horizontal scroll, desktop + phone screenshots,
+//    logout without traces.
 // 2) Own server (VOXONE_HOST_SERVER, short idle/absolute age, fixed --port): the stream keeps the
 //    session past the idle time without REST, absolute session end -> login,
 //    device gone -> offline with the last state marked stale, device back without the session ->
@@ -258,6 +260,101 @@ test('panel: stations, pilot, level, LINE, settings, two tabs, delete, keyboard,
     assert.equal((await h.api('/api/v2/settings')).body.settings.maxVolume, 50);
     await h.click('#settings-reload');
     assert.equal(await t.evaluate("document.getElementById('set-maxVolume').value"), '50');
+
+    // --- M5c: Wyświetlacz (PATCH only the display keys, field errors, WS, MENU/other-tab conflict) --
+    await h.section('display');
+    await h2.section('display');
+    await t.waitFor("!document.getElementById('display-form').hidden", 'display form');
+    await t.waitFor("!/Czekam/.test(document.getElementById('display-support').textContent)", 'panel support text');
+    assert.match(await h.text('#display-support'), /ST7796S 480×320/);
+    assert.equal(await t.evaluate("document.getElementById('display-spectrum').disabled"), true);
+    assert.match(await h.text('#display-soon'), /wkrótce/);
+    assert.equal(await t.evaluate("document.getElementById('set-brightness').value"), '100');
+    assert.equal(await t.evaluate("document.getElementById('set-scrollPauseDs').value"), '1,5');
+    const before = (await h.api('/api/v2/settings')).body;
+    await h.fill('set-brightness', 3);
+    await h.fill('set-scrollPauseDs', EVIL);  // hostile text in the only free-text field: shown as nothing but an error
+    await h.click('#display-save');
+    await t.waitFor("!document.getElementById('err-brightness').hidden && !document.getElementById('err-scrollPauseDs').hidden", 'display field errors');
+    assert.equal(await t.evaluate("document.getElementById('set-brightness').getAttribute('aria-invalid')"), 'true');
+    assert.equal(await t.evaluate("document.querySelector('#sec-display img')"), null);
+    assert.equal((await h.api('/api/v2/settings')).body.revision, before.revision);  // nothing sent
+    await h.fill('set-brightness', 40);
+    await h.fill('set-scrollPauseDs', '0,5');
+    await h.click('#display-save');
+    await t.waitFor("/Zapisano/.test(document.getElementById('display-msg').textContent)", 'display saved');
+    assert.equal(await t.evaluate("document.getElementById('set-brightness').hasAttribute('aria-invalid')"), false);
+    const ds = (await h.api('/api/v2/settings')).body.settings;
+    assert.deepEqual([ds.brightness, ds.scrollPauseDs, ds.scrollSpeed, ds.returnTimeoutS, ds.maxVolume],
+      [40, 5, before.settings.scrollSpeed, before.settings.returnTimeoutS, before.settings.maxVolume]);
+    await t2.waitFor("document.getElementById('set-brightness').value === '40' && document.getElementById('set-scrollPauseDs').value === '0,5'", 'tab 2 follows display');
+    // unsaved edit in tab 1; the same key changed elsewhere (as the local MENU does) -> announced, never replaced
+    await h.fill('set-brightness', 60);
+    const menu = await h2.api('/api/v2/settings', 'PATCH', { brightness: 25 });
+    assert.equal(menu.status, 200);
+    await t.waitFor("!document.getElementById('display-notice').hidden", 'display notice');
+    assert.equal(await t.evaluate("document.getElementById('set-brightness').value"), '60');
+    await h.click('#display-save');  // first press: conflict named, nothing sent
+    await t.waitFor("/nadpisać/.test(document.getElementById('display-notice').textContent)", 'display conflict');
+    assert.equal((await h.api('/api/v2/settings')).body.settings.brightness, 25);
+    await h.click('#display-save');  // explicit overwrite of the one key
+    await t.waitFor("/Zapisano/.test(document.getElementById('display-msg').textContent)", 'display overwrite');
+    assert.equal((await h.api('/api/v2/settings')).body.settings.brightness, 60);
+    // a stale revision (saved in between, no WS update yet) answers 409, shown, nothing changed
+    const stale = await h.api('/api/v2/settings', 'PATCH', { brightness: 70, revision: before.revision });
+    assert.deepEqual([stale.status, stale.body.error.code], [409, 'conflict']);
+    // the audio form did not pick up a display key as a change
+    await h.section('audio');
+    assert.equal(await t.evaluate("document.getElementById('settings-save').disabled"), true);
+    await shot(t, 'desktop_audio');
+    await h.section('display');
+    await shot(t, 'desktop_display');
+    await h.fill('set-brightness', 100);
+    await h.fill('set-scrollPauseDs', '1,5');
+    await h.click('#display-save');
+    await t.waitFor("/Zapisano/.test(document.getElementById('display-msg').textContent)", 'display restored');
+
+    // --- M5c: Sprzęt -> input mode (one key PUT, after a restart, conflict with another tab) -------
+    await h.section('hardware');
+    await h2.section('hardware');
+    await t.waitFor("!document.getElementById('input-form').hidden && document.querySelectorAll('input[name=input]').length === 3", 'input form');
+    assert.match(await h.text('#hint-input'), /POWER działa zawsze/);
+    assert.equal(await t.evaluate("document.querySelector('input[name=input]:checked').value"), 'ec11');
+    assert.equal(await t.evaluate("document.getElementById('input-save').disabled"), true);
+    await h.check('input', 'buttons3');
+    await h.click('#input-save');
+    await t.waitFor("/ponownym uruchomieniu/.test(document.getElementById('input-msg').textContent)", 'input saved');
+    let hw = (await h.api('/api/v2/config')).body;
+    assert.deepEqual([hw.stored.input, hw.restartRequired], ['buttons3', true]);
+    assert.match(await h.text('#input-state'), /Po ponownym uruchomieniu: Buttons3/);
+    await t2.waitFor("document.querySelector('input[name=input]:checked')?.value === 'buttons3'", 'tab 2 follows input');
+    await h.check('input', 'input_none');  // unsaved in tab 1
+    const other = await h2.api('/api/v2/config/hardware', 'PUT', { input: 'ec11' });
+    assert.equal(other.status, 200);
+    await t.waitFor("!document.getElementById('input-notice').hidden", 'input notice');
+    assert.equal(await t.evaluate("document.querySelector('input[name=input]:checked').value"), 'input_none');
+    await h.click('#input-save');  // first press: conflict named, nothing sent
+    await t.waitFor("/nadpisać/.test(document.getElementById('input-notice').textContent)", 'input conflict');
+    assert.equal((await h.api('/api/v2/config')).body.stored.input, 'ec11');
+    await h.click('#input-reload');
+    assert.equal(await t.evaluate("document.querySelector('input[name=input]:checked').value"), 'ec11');
+    const bad = await h.api('/api/v2/config/hardware', 'PUT', { input: EVIL });
+    assert.equal(bad.status, 400);
+    hw = (await h.api('/api/v2/config')).body;
+    assert.equal(hw.stored.input, 'ec11');
+    await shot(t, 'desktop_hardware_input');
+
+    // --- a11y of the new forms: every control has a name, errors are alerts, groups are labelled ---
+    const unnamed = await t.evaluate(`(() => {
+      const name = (e) => (e.getAttribute('aria-label') || (e.getAttribute('aria-labelledby') || '').split(' ')
+        .map((id) => document.getElementById(id)?.textContent ?? '').join(' ') || e.closest('label')?.textContent ||
+        e.textContent || '').trim();
+      const sel = '#display-form input, #display-form button, #display-panels input, #display-soon input, #input-form input, #input-form button';
+      return [...document.querySelectorAll(sel)].filter((e) => !name(e)).map((e) => e.id || e.name);
+    })()`);
+    assert.deepEqual(unnamed, []);
+    assert.equal(await t.evaluate("[...document.querySelectorAll('#display-form .field-error, #input-form .field-error')].every((e) => e.getAttribute('role') === 'alert')"), true);
+    assert.equal(await t.evaluate("['set-input'].every((id) => document.getElementById(id).getAttribute('role') === 'radiogroup' && !!document.getElementById(document.getElementById(id).getAttribute('aria-labelledby')))"), true);
     await t2.close();
 
     // --- delete: 409 while playing, row stays; after STOP it goes -----------------------------
@@ -292,18 +389,18 @@ test('panel: stations, pilot, level, LINE, settings, two tabs, delete, keyboard,
     await h.section('hardware');
     await t.waitFor("document.querySelectorAll('#catalog [data-category]').length > 0", 'catalog');
     await shot(t, 'desktop_hardware');
-    for (const sec of ['pilot', 'stations', 'audio', 'hardware', 'system']) {
+    for (const sec of ['pilot', 'stations', 'audio', 'display', 'hardware', 'system']) {
       await h.section(sec);
       assert.equal(await h.noHScroll(), true, `desktop ${sec}`);
     }
 
     // --- phone ---------------------------------------------------------------------------------
     await t.viewport(390, 844, true);
-    for (const sec of ['pilot', 'stations', 'audio', 'hardware', 'system']) {
+    for (const sec of ['pilot', 'stations', 'audio', 'display', 'hardware', 'system']) {
       await h.section(sec);
       await sleep(150);
       assert.equal(await h.noHScroll(), true, `phone ${sec}`);
-      if (['pilot', 'stations', 'audio'].includes(sec)) await shot(t, `phone_${sec}`);
+      if (['pilot', 'stations', 'audio', 'display', 'hardware'].includes(sec)) await shot(t, `phone_${sec}`);
     }
     const navPos = await t.evaluate("getComputedStyle(document.getElementById('nav')).position");
     assert.equal(navPos, 'fixed');  // bottom navigation

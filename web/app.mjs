@@ -8,7 +8,7 @@ import { createLive } from './live.mjs';
 import { createPilot } from './pilot.mjs';
 import { createRest } from './rest.mjs';
 import { createSearch } from './search.mjs';
-import { createSettings } from './settings.mjs';
+import { createDisplay, createSettings } from './settings.mjs';
 import { createStations } from './stations.mjs';
 import { createSystem } from './system.mjs';
 import { errorText, LINK } from './texts.mjs';
@@ -20,13 +20,14 @@ const NAV = [
   ['pilot', 'Teraz gra', 'radio'],
   ['stations', 'Stacje', 'list'],
   ['audio', 'Audio', 'sliders'],
+  ['display', 'Wyświetlacz', 'display'],
   ['hardware', 'Sprzęt', 'chip'],
   ['system', 'System', 'info'],
 ];
 // Future sections: listed, not clickable (no mock-ups).
-const SOON = ['Biblioteka', 'Wyświetlacz', 'Sieć', 'Home Assistant', 'Aktualizacja'];
+const SOON = ['Biblioteka', 'Sieć', 'Home Assistant', 'Aktualizacja'];
 
-let panel = null;  // { live, pilot, stations, search, settings, hardware, system, current, tab }
+let panel = null;  // { live, pilot, stations, search, settings, display, hardware, system, current, tab }
 let toastTimer = null;
 
 function toast(text, error = false) {
@@ -210,6 +211,7 @@ function onState(store) {
   panel.stations.update(s);
   panel.search.update(s);
   panel.settings.update(s);
+  panel.display.update(s);
   panel.hardware.update(s);
   panel.system.update(s);
   renderHeader();
@@ -228,6 +230,7 @@ function enterPanel(session) {
   const ctx = { rest, toast };
   const p = {
     pilot: createPilot(ctx), stations: createStations(ctx), search: createSearch(ctx), settings: createSettings(ctx),
+    display: createDisplay(ctx),
     hardware: createHardware(ctx), system: createSystem(ctx), current: 'pilot', seen: false, tab: 'mine',
   };
   panel = p;
@@ -235,6 +238,7 @@ function enterPanel(session) {
   p.pilot.buildHeader($('hdr-level'));
   buildStationsSection($('sec-stations'), p);
   p.settings.build($('sec-audio'));
+  p.display.build($('sec-display'));
   p.hardware.build($('sec-hardware'));
   p.system.build($('sec-system'));
   buildNav('pilot');
@@ -269,6 +273,7 @@ async function leave(note, cls) {
     p.stations.clear();
     p.search.clear();
     p.settings.clear();
+    p.display.clear();
     for (const [sid] of NAV) $(`sec-${sid}`).replaceChildren();
     $('hdr-level').replaceChildren();
   }
