@@ -9,7 +9,12 @@ kodu jest w pliku [VERSION](VERSION); każdy wpis ma tag git o tej samej nazwie.
 ## [2.0.9] - 2026-12-31
 
 Wersja rozwojowa (VOX-GEN2-23, M5c): koszt przewijania i list na wyświetlaczu oraz ustawienia
-wyświetlacza i wejścia w panelu WWW. Nadal etap rozwojowy, nie wydanie Stable.
+wyświetlacza i wejścia w panelu WWW. Nadal etap rozwojowy, nie wydanie Stable. HIL L0 obrazu
+`9095756` wobec obrazu kontrolnego 2.0.8 (to samo radio, tytuł 48 znaków): CPU pętli UI przy
+długim przewijanym tytule 418 → 290 ‰ (242 ‰ bez czekania na DMA), gesty na listach 369 → 232 ‰
+i najdłuższa klatka 57 → 28 ms, radio + 4 WS + HTTP 442 → 330 ‰; przerwy I2S 0; ustawienia z WWW
+na panelu po ~0,45 s; tryb wejścia trwały po restarcie; NVS bez zmian VoxOne (tylko kalibracja
+`phy` ESP-IDF). Odbiór płynności i wyglądu: PENDING OWNER ([docs/TODO.md](docs/TODO.md), G2-UX).
 
 ### Changed
 
@@ -21,9 +26,14 @@ wyświetlacza i wejścia w panelu WWW. Nadal etap rozwojowy, nie wydanie Stable.
   regionu; krok przewijania kopiuje gotowy pasek tekstu (`TextStrip`) do pasa 392×60 zamiast
   przerysowania i wysłania całej strefy 480×192 (host: 2,17 → 0,37 Mpx/s). Tytuł PLAYER korzysta
   z tego samego paska. Wysyłane tylko, gdy tekst przesunął się o piksel.
-- `Rgb565Canvas::mask`: tablica mieszania 16 poziomów alfa dla bieżącego tła (bez dzielenia
-  na każdy piksel); ekrany inne niż PLAYER nie wypełniają już ramki dwa razy. Klatki wzorcowe
-  bez zmian.
+- Przewijanie (tytuł i środek list) co najwyżej co 50 ms — 20 kroków/s, krok 2 px przy 40 px/s;
+  VU dalej 30 FPS. Zmienia się tylko klatka wzorcowa `player_scroll` (przesunięcie kwantowane do
+  50 ms); pozostałe klatki bez zmian.
+- Pełne przerysowanie nie wypełnia już całej ramki 300 KiB: PLAYER wypełnia tylko szczeliny
+  między regionami, inne ekrany pokrywają panel regionami; `Rgb565Canvas::fill` zapisuje słowa
+  32‑bit, `mask` używa tablicy mieszania 16 poziomów alfa dla bieżącego tła (te same piksele).
+- Porcja flush kończy się na ostatnim całym wierszu, który mieści się w budżecie (kandydat
+  `6530f95` dokładał wiersz i czekał na DMA poprzedniej porcji).
 
 ### Added
 
@@ -33,8 +43,9 @@ wyświetlacza i wejścia w panelu WWW. Nadal etap rozwojowy, nie wydanie Stable.
 - Panel WWW, „Sprzęt → Wejście lokalne”: EC11 / Buttons3 / Brak (`PUT /api/v2/config/hardware
   {"input"}`, po restarcie), opis skutku (POWER działa zawsze), ostrzeżenie o zmianie z innego okna.
 - Konsola: `PANEL backlight=<n>` przy każdej zmianie podświetlenia; `UISTAT … wait_pm=` (czas
-  czekania na wolny bufor DMA); tylko bench: `VXUI1 bench` (czasy rysowania stałych scen i flush).
-- Testy: region kroku przewijania listy, glify kB40 w pasie, formularze wyświetlacza i wejścia
+  czekania na wolny bufor DMA) i `render_max_screen=`; tylko bench: `VXUI1 bench` (czasy rysowania stałych scen i flush).
+- Testy: region kroku przewijania listy, glify kB40 w pasie, ≤ 20 kroków tytułu na sekundę,
+  pełne przerysowanie każdej sceny na śmieciach = świeża ramka, formularze wyświetlacza i wejścia
   (walidacja, konflikty, XSS, nazwy dostępności), Chromium komputer i telefon.
 
 ### Fixed

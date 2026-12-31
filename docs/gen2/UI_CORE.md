@@ -263,3 +263,43 @@ MENU i STANDBY w `firmware/ui/ui_core`, testy `test/test_input`, `test/test_ui`,
   2592 B wolnego, sterta min. 121 KB.
 - **Konsola bench:** `VXIN1 <skrypt>|stat|pins` — wstrzyknięcie poziomów linii (z drganiami)
   do tego samego `InputEngine`; `INPUTSTAT` co 10 s. Tylko obraz bench.
+
+
+## 11. Wdrożenie M5c (2.0.9)
+
+Koszt przewijania i list na L0 (VOX-GEN2-23) oraz ustawienia wyświetlacza i wejścia w WWW
+(`docs/gen2/WWW_PANEL.md` §8).
+
+- **Gdzie szedł czas (pomiar 2.0.8 na L0, `VXUI1 bench` + UISTAT):** wysyłanie pikseli
+  (`writePixels` czekało na każde 64 B FIFO — CPU zajęte przez cały transfer, ~3,2 MB/s; pełna
+  ramka 97 ms, pasek tytułu 9 ms), pełne wypełnianie ramki 300 KiB w PSRAM (9,5 ms) dwa razy na
+  zmianę ekranu, przewijany środek list przerysowywał i wysyłał całą strefę 480×192 na każdy
+  krok, a przewijany tytuł wysyła cały pas tekstu (448 × ~42 px) na każdy krok. Na L0 każdy
+  wysłany bajt jest czytany z ramki w PSRAM (~6 MB/s z kopiowaniem), więc koszt zależy od liczby
+  kroków, nie od prędkości.
+- **Zmiany:** ST7796S przez `spi_master` z DMA (dwa bufory 8 KiB w pamięci wewnętrznej; pętla
+  kopiuje i zamienia bajty, transfer idzie w tle; porcja flush na przebieg = 8192 px, tylko całe
+  wiersze); `TextStrip` — gotowy pasek tekstu dla tytułu PLAYER i środka list (klucz regionu bez
+  przesunięcia, krok = kopia pasa 392×60 lub 448×42); marquee co najwyżej co 50 ms (20 kroków/s,
+  krok 2 px przy 40 px/s; VU dalej 30 FPS); pełne przerysowanie bez wypełniania całej ramki
+  (PLAYER wypełnia tylko szczeliny między regionami; test: każda scena narysowana na śmieciach =
+  świeża ramka); tablica mieszania alfa dla bieżącego tła; wypełnienia słowami 32‑bit.
+- **Wynik HIL L0 (to samo radio, tytuł 48 znaków przez przekaźnik ICY hosta; 2.0.8 → 2.0.9):**
+  długi tytuł 40 px/s: CPU pętli UI 418 → 290 ‰ (bez blokującego czekania na DMA 242 ‰), przesył
+  630 → 459 KB/s; krótki tytuł (bez przewijania) 140 → 174 ‰ (148 ‰ bez czekania DMA); długi tytuł
+  120 px/s 315 → 248 ‰; gesty na listach 369 → 232 ‰, najdłuższa klatka 57 → 28 ms, 23,8 → 25,7 FPS;
+  radio + 4 WS + HTTP 442 → 330 ‰, 27,6 → 28,7 FPS. Bench: pełny PLAYER 33,8 → 17,5 ms, pełna
+  lista 24,7 → 13,4 ms, GŁOŚNOŚĆ 23,3 → 12,5 ms, pełna ramka na przewodzie 97 → 64 ms (granica
+  40 MHz). Przerwy I2S poza startem: 0 (P12 bez regresji). `cpu_permille` liczy czas ścienny pracy
+  UI razem z blokującym czekaniem na DMA (`wait_pm`), gdy rdzeń jest wolny dla innych zadań.
+- **Zostaje:** krótki tytuł kosztuje ~15 % (VU 30 FPS, rdzeń UI ~7 %); długi tytuł dalej
+  przesyła cały pas na krok — dalsze zejście wymaga ramki/paska w pamięci wewnętrznej, DMA prosto
+  z PSRAM (ramka w kolejności bajtów panelu) albo rzadszego kroku; pełna zmiana ekranu to nadal
+  ~25–28 ms rysowania w jednej klatce i ~64 ms przesyłu porcjami.
+- **Konsola:** `UISTAT … wait_pm=<‰> render_max_screen=<ekran>`; `PANEL backlight=<n>` przy
+  każdej zmianie podświetlenia (WWW, MENU, wybudzenie); tylko bench: `VXUI1 bench` → `UI bench
+  render player_full=<avg/max µs> scroll_steps= step_avg= step_max= scroll_px= list_full=
+  list_move= volume_full= fill_full= text_b40=` i `UI bench flush full_call= full_wire=
+  strip_call= strip_wire= spi_hz=` (sceny na osobnym płótnie, potem ponowne wysłanie bieżącej
+  ramki).
+

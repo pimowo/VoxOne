@@ -194,16 +194,22 @@ ten kod nie istnieje. Wersjonowanie i checkpointy: [gen2/VERSIONING.md](gen2/VER
     widocznych drgań (najkrótszy odcinek A/B 68 ms, KEY 105 ms); pomiar szybkiego obrotu
     (adaptacja kroku 1→2→5) fizycznie — PENDING OWNER;
   - odsłuch OWNERA wejścia i wyjścia ze standby (brak trzasku przy rampie i stopie) oraz odbiór
-    wizualny MENU, GOODBYE i czarnego standby na TFT (podświetlenie 0) — PENDING OWNER;
-  - panel WWW: ustawienia wyświetlacza (jasność, przewijanie, WWW-060) i wybór wejścia
-    (`input`) — dziś tylko przez API;
-  - koszt rysowania na L0: zmiana ekranu (pełna lista) to do ~56 ms rysowania w pętli (przesył
-    już porcjami ≤ 480×24 px), a przewijany tytuł wysyła pasek co klatkę (~15 % CPU UI przy
-    grze, ~25 % przy przełączaniu ekranów). Stos pętli: min. 2560 B wolnego. Obserwacja z HIL
-    2.0.8 (przebieg 2): przy tytule ok. 49 znaków CPU pętli UI 355–546 ‰ i ~3–3,7 MB przesyłu na
-    okno pomiaru (przy tytule 23 znaki 146–158 ‰) — zmierzyć to samo na tym samym tytule przed
-    zmianą przewijania. Dalsze kroki tylko po pomiarze: rysowanie listy porcjami, rzadszy krok
-    przewijania.
+    wizualny MENU, GOODBYE i czarnego standby na TFT (podświetlenie 0) — PENDING OWNER.
+  Zrobione w 2.0.9 (M5c, host + HIL L0; `docs/gen2/UI_CORE.md` §11, `WWW_PANEL.md` §8): koszt
+  przewijania i list (ST7796S przez DMA, pasek tekstu dla tytułu i środka list, krok marquee co
+  50 ms, pełne przerysowanie bez wypełniania całej ramki) — L0 z tym samym radiem i tytułem
+  48 znaków: CPU pętli UI 418 → 290 ‰ (242 ‰ bez czekania na DMA), gesty na listach 369 → 232 ‰,
+  najdłuższa klatka 57 → 28 ms, przerwy I2S 0; panel WWW: sekcja „Wyświetlacz” (jasność,
+  przewijanie, czas powrotu; na L0 `PANEL backlight=` ~0,45 s po kliknięciu, MENU pokazuje te same
+  wartości) i „Sprzęt → Wejście lokalne” (EC11 / Buttons3 / Brak, trwałe po restarcie). Pakiet
+  `VOXONE-GEN2-23-M5C-20261231T200714Z`.
+  Z M5c zostaje:
+  - długi przewijany tytuł nadal ~24–29 % pętli UI (cały pas na krok, odczyt z PSRAM ~6 MB/s);
+    dalsze zejście tylko po decyzji: pasek w pamięci wewnętrznej, DMA prosto z PSRAM albo
+    rzadszy krok; pełna zmiana ekranu ~25–28 ms rysowania w jednej klatce;
+  - odbiór OWNERA: płynność przewijania przy 20 krokach/s i odsłuch (bez trzasków przy
+    przewijaniu), wygląd sekcji „Wyświetlacz” i „Wejście lokalne” na komputerze i telefonie — PENDING OWNER;
+  - WWW-060 dalej bez kontrastu, inwersji i motywu (brak w API i w panelach), Spectrum „wkrótce”.
 - [ ] <a id="g2-upstream"></a> **G2-UPSTREAM** Przy każdej aktualizacji ESP32-audioI2S sprawdzić
   kryteria usunięcia P0–P12 z [rejestru](../third_party/UPSTREAM-AUDIO.md); defekty P2, P4, P5,
   P7, P8, P12 są nadal w upstream master 60148c1. Zgłoszenia upstream tylko po decyzji OWNER.
