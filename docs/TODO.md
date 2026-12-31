@@ -133,7 +133,7 @@ ten kod nie istnieje. Wersjonowanie i checkpointy: [gen2/VERSIONING.md](gen2/VER
   głośność” / „Poziom LINE”, MUTE, LINE i sesja wyboru stacji w API (`docs/GEN2_API.md`). Z M4a
   zostaje: odsłuch OWNERA na L0 (poziom, brak trzasku przy MUTE i wejściu/wyjściu z LINE);
   `unsupported_for_source` sprawdzone tylko na hoście (na urządzeniu jest jedynie radio) —
-  potwierdzić na L0 razem z VoxOneBT i HA; zapis `last` przy standby razem z SOFT_STANDBY.
+  potwierdzić na L0 razem z VoxOneBT i HA; zapis `last` przy standby (host PASS w 2.0.7; HIL L0 2.0.7 tylko w trybie `fixed`).
   Zrobione w 2.0.2 (M4b, host + HIL L0): kanał stanu WebSocket `GET /api/v2/ws` tylko do odczytu
   (`docs/GEN2_API.md`). Z M4b zostaje: schemat transportu do HA na tym kanale i test
   z prawdziwym HA; ewentualne komendy przez WS (dziś 1008).
@@ -164,16 +164,26 @@ ten kod nie istnieje. Wersjonowanie i checkpointy: [gen2/VERSIONING.md](gen2/VER
   - fizyczny odbiór OWNERA obu wyświetlaczy (czytelność, kolory/kontrast, płynność
     przewijania i VU, logo, kod SETUP na TFT, przesunięcie i 16 poziomów szarości SSD1322,
     brak duchów) — PENDING OWNER;
-  - wejścia fizyczne (EC11, POWER, Buttons3) i rozpoznawacz gestów z kalibracją z pomiaru;
-  - MENU (szkic, INFORMACJE), SOFT_STANDBY i wybudzenie (POWER‑DŁUGO dziś bez skutku), ekrany
-    ERROR/UPDATE/GOODBYE w użyciu (dziś tylko w modelu), OTA;
-  - `MONO128x64`, motywy (Spectrum), ikony źródeł, źródła inne niż radio na ŹRÓDŁA;
-  - ustawienia przewijania i jasności z MENU/WWW (dziś stałe wartości z UI_CORE §9);
-  - koszt rysowania na L0 (HIL 2.0.6, `e81d34b`). Pełna ramka przy zmianie ekranu to do 110 ms
-    przesyłu SPI 40 MHz, a w takim oknie 10 s FPS spada do ~24. Podczas gry UI zajmuje
-    45–50% pętli (VU i przewijany tytuł co ramkę), stos pętli ma min. 2820 B wolnego. Przed
-    MENU i wejściami fizycznymi zmierzyć i ewentualnie ograniczyć: DMA/asynchroniczny przesył,
-    mniejsze regiony VU, rzadsze przewijanie. Bez zmiany progów odbioru bez decyzji.
+  - `MONO128x64`, motywy (Spectrum), ikony źródeł, źródła inne niż radio na ŹRÓDŁA; ekrany
+    ERROR/UPDATE w użyciu (dziś tylko w modelu), OTA.
+  Zrobione w 2.0.7 (M5b, host + HIL L0; `docs/gen2/UI_CORE.md` §10, `DISPLAY_LAYOUTS.md` §9,
+  `docs/GEN2_API.md`): warstwa wejść EC11 / Buttons3 / POWER z jednym rozpoznawaczem, gesty POWER
+  (MUTE, MENU, SOFT_STANDBY), MENU AUDIO / WYŚWIETLACZ / INFORMACJE ze szkicem i rewizją ustawień
+  (`409 conflict`), SOFT_STANDBY z wygaszeniem panelu i wybudzeniem, jasność i przewijanie
+  z MENU/API, przyrostowe rysowanie VU i tytułu. HIL L0: gesty wstrzykiwane `VXIN1` do tego
+  samego silnika wejść (logika i ścieżka zdarzeń, nie elektryka). Z M5b zostaje:
+  - fizyczny moduł EC11 / Buttons3 i przycisk POWER na L0 — PENDING OWNER. Sonda przy starcie
+    (A/B/KEY z pull-down) na L0 daje A=0, B=1, KEY=1, więc moduł nie jest wykryty (`active=none`),
+    a dwie linie są czymś podciągane. Ustalić okablowanie (bez zgadywania pinów), potem pomiar
+    drgań i kalibracja debounce (UX_CONTRACT §15.2), kierunek obrotu, guard wybudzenia;
+  - odsłuch OWNERA wejścia i wyjścia ze standby (brak trzasku przy rampie i stopie) oraz odbiór
+    wizualny MENU, GOODBYE i czarnego standby na TFT (podświetlenie 0) — PENDING OWNER;
+  - panel WWW: ustawienia wyświetlacza (jasność, przewijanie, WWW-060) i wybór wejścia
+    (`input`) — dziś tylko przez API;
+  - koszt rysowania na L0: zmiana ekranu (pełna lista) to do ~56 ms rysowania w pętli (przesył
+    już porcjami ≤ 480×24 px), a przewijany tytuł wysyła pasek co klatkę (~15 % CPU UI przy
+    grze, ~25 % przy przełączaniu ekranów). Stos pętli: min. 2592 B wolnego. Dalsze kroki tylko po
+    pomiarze: rysowanie listy porcjami, rzadszy krok przewijania.
 - [ ] <a id="g2-upstream"></a> **G2-UPSTREAM** Przy każdej aktualizacji ESP32-audioI2S sprawdzić
   kryteria usunięcia P0–P12 z [rejestru](../third_party/UPSTREAM-AUDIO.md); defekty P2, P4, P5,
   P7, P8, P12 są nadal w upstream master 60148c1. Zgłoszenia upstream tylko po decyzji OWNER.
