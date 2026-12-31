@@ -62,6 +62,7 @@ enum class LevelStatus : uint8_t {
   UnsupportedInOutputMode,  // volume / MUTE in LINE; nothing changed
   StorageUnavailable,       // settings: no file system; nothing changed
   StorageFailed,            // settings: write failed; file, values and output unchanged
+  Conflict,                 // settings: expectedRevision is not the current one; nothing changed
 };
 const char* levelStatusId(LevelStatus s);
 
@@ -79,6 +80,12 @@ struct SettingsPatch {
   std::optional<config::OutputMode> outputMode;
   std::optional<config::EncoderMode> encoderMode;
   std::optional<int64_t> returnTimeoutS;
+  std::optional<int64_t> brightness;     // M5b display settings (local menu and WWW)
+  std::optional<int64_t> scrollSpeed;
+  std::optional<int64_t> scrollPauseDs;
+  // Optimistic concurrency (M5b): the revision the writer saw; another writer's change in between
+  // (WWW tab, local menu) gives Conflict instead of a silent overwrite. Unset = no precondition.
+  std::optional<uint32_t> expectedRevision;
 };
 
 struct LevelView {
@@ -92,6 +99,7 @@ struct LevelView {
   bool lastSavePending = false;   // debounced last-volume write waiting
   uint32_t lastSaves = 0;         // automatic last-volume writes (this boot)
   uint32_t lastSaveFailures = 0;
+  uint32_t revision = 0;          // user-editable settings changes (this boot); not last_volume
 };
 
 class LevelControl {
@@ -117,6 +125,7 @@ class LevelControl {
   config::UserLoad loadStatus() const;
   config::DecodeError decodeError() const;
   uint32_t writes() const;
+  uint32_t revision() const;
 
  private:
   uint32_t applyLocked(bool transition);
@@ -133,6 +142,7 @@ class LevelControl {
   uint32_t lastChangeMs_ = 0;
   uint32_t lastSaves_ = 0;
   uint32_t lastSaveFailures_ = 0;
+  uint32_t revision_ = 1;
 };
 
 }  // namespace voxone::audio

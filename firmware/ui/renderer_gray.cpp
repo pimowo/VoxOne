@@ -80,6 +80,9 @@ void GrayRenderer::render(const ViewModel& vm) {
     case Screen::Boot:
     case Screen::Goodbye: boot(vm); break;
     case Screen::Player: player(vm); break;
+    case Screen::Standby:
+      if (region(kCenter, 1, Rect{0, 0, kW, kH})) c_.fill(Rect{0, 0, kW, kH}, kBlack);
+      break;
     default: threeZone(vm); break;
   }
   c_.resetClip();

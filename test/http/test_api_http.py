@@ -82,12 +82,12 @@ class ApiHttpTest(unittest.TestCase):
         cfg = s.json("/api/v2/config")
         self.assertEqual(cfg["load"], {"status": "created", "reason": None})
         self.assertEqual(cfg["effective"], {"display": "st7796s_480x320", "audio_out": "pcm5102a",
-                                            "input": "input_none", "power": None, "options": []})
+                                            "input": "ec11", "power": "soft_standby", "options": []})
         self.assertEqual(cfg["stored"], AUTO)  # v2: null = auto, follow the default
         self.assertEqual(cfg["default"], cfg["effective"])
         self.assertFalse(cfg["restartRequired"])
-        self.assertIs(cfg["writable"], True)  # M2c: audio_out, by the logged-in administrator only
-        self.assertEqual(cfg["writableKeys"], ["audio_out"])
+        self.assertIs(cfg["writable"], True)  # M2c audio_out, M5b input: the logged-in administrator only
+        self.assertEqual(cfg["writableKeys"], ["audio_out", "input"])
         self.assertEqual(cfg["format"], {"magic": "VXHW", "version": 2})
         written = (self.data / CONFIG).read_bytes()
         self.assertEqual(written[:4], b"VXHW")
@@ -133,7 +133,8 @@ class ApiHttpTest(unittest.TestCase):
         self.assertEqual([c["id"] for c in cat["categories"]], ["display", "audio_out", "input", "option", "power"])
         items = {i["id"]: i for i in cat["items"]}
         self.assertEqual(len(items), len(cat["items"]), "duplicate ids")
-        self.assertEqual(sorted(cat["capabilities"]), ["audio_none", "input_none", "pcm5102a", "st7796s_480x320"])
+        self.assertEqual(sorted(cat["capabilities"]), ["audio_none", "buttons3", "ec11", "input_none", "pcm5102a",
+                                                       "soft_standby", "st7796s_480x320"])
         self.assertEqual(len(cat["items"]), 17)
         for i in cat["items"]:
             self.assertEqual(i["available"], i["unavailable"] is None, i["id"])

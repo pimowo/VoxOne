@@ -26,17 +26,18 @@ constexpr CatalogItem kItems[] = {
     {"pcm5102a", "PCM5102A (DAC I2S stereo)", C::AudioOutput, M::Supported, {"svc.audio_i2s"}, true, nullptr, true},
     {"max98357a_mono", "MAX98357A mono", C::AudioOutput, M::Planned, {"svc.audio_i2s_mono"}, true, nullptr, false},
     {"audio_none", "Brak wyjścia audio", C::AudioOutput, M::Supported, {}, false, nullptr, false},
-    // Local inputs
-    {"ec11", "Enkoder EC11", C::Input, M::Planned, {"drv.ec11"}, true, nullptr, true},
-    {"buttons3", "3 przyciski", C::Input, M::Planned, {"drv.buttons3"}, true, nullptr, false},
+    // Local inputs. EC11 / Buttons3: input/ (1 ms sampling, one recognizer for both, M5b).
+    {"ec11", "Enkoder EC11", C::Input, M::Supported, {"drv.ec11"}, true, nullptr, true},
+    {"buttons3", "3 przyciski", C::Input, M::Supported, {"drv.buttons3"}, true, nullptr, false},
     {"input_none", "Brak wejścia lokalnego", C::Input, M::Supported, {}, false, nullptr, false},
     // Yes/no hardware options (default: no). Enabling one is the user's declaration that the
     // hardware is present, so no board-fitted requirement.
     {"sd_card", "Karta SD", C::Option, M::Planned, {"drv.sd"}, false, nullptr, false},
     {"rtc_ds3231", "Zegar RTC DS3231", C::Option, M::Planned, {"drv.ds3231"}, false, nullptr, false},
     // Power modes
-    {"soft_standby", "Soft standby", C::Power, M::Planned, {"svc.power"}, false, nullptr, true},
-    {"mute_only", "Tylko wyciszenie", C::Power, M::Planned, {"svc.power", "svc.audio_mute"}, false, nullptr, false},
+    // SOFT_STANDBY: core/power_state + the UI / panel handling in app/ (M5b).
+    {"soft_standby", "Soft standby", C::Power, M::Supported, {"svc.power"}, false, nullptr, true},
+    {"mute_only", "Tylko wyciszenie", C::Power, M::Planned, {"svc.audio_mute"}, false, nullptr, false},
 };
 
 constexpr Catalog kCatalog = {kItems, sizeof(kItems) / sizeof(kItems[0])};

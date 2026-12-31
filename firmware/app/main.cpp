@@ -52,8 +52,10 @@
 #include "board/board_check.h"
 #include "config/settings_store.h"
 #include "config/user_settings.h"
+#include "core/power_state.h"
 #include "core/selection_session.h"
 #include "drivers/st7796s.h"
+#include "input/input_esp.h"
 #include "net/bench_provisioning.h"
 #include "net/http_server.h"
 #include "net/ws_server.h"
@@ -368,6 +370,19 @@ bool gUiBooted = false;
 bool gSetupVisible = false;  // a setup code is on the panel now (VXUI1 snap refused)
 UiStats gUiStats;
 
+// SOFT_STANDBY (M5b): one power state for the local POWER, the UI and the API. Entering ramps
+// the output to 0 and stops the audio kStandbyStopDelayMs later (the level change ramps in the
+// library: no click from a cut mid-signal); waking applies the level rule, nothing plays.
+constexpr uint32_t kStandbyStopDelayMs = 350;  // > Controller::kLevelTransitionMs
+voxone::core::PowerState gPower;
+uint32_t gStandbyStopAtMs = 0;   // 0 = no deferred stop
+// Panel power follows the view model: the black STANDBY frame is flushed, then the backlight
+// goes off and the controller sleeps; on wake the controller wakes, the new frame is flushed
+// and only then the backlight comes back (no stale image, no half-drawn frame).
+bool gWantPanelOff = false;
+uint8_t gWantBacklight = 100;
+int gBacklightApplied = -1;
+
 voxone::audio::Snapshot uiSnapshot() {
   return voxone::audio::started() ? voxone::audio::snapshot() : voxone::audio::Snapshot{};
 }
@@ -379,6 +394,13 @@ voxone::ui::UiInput uiInputLocked(uint32_t now) {
       voxone::ui::buildInput(gUiServices, uiSnapshot(), voxone::ui::NetInfo{up, up ? voxone::net::wifiIp() : ""});
   if (gAuth != nullptr) in.setupCode = gAuth->setupCodeDisplay(now);
   in.firmware = std::string(voxone::kFirmwareVersion) + " (" + voxone::kBuildId + ")";
+  if (up) {
+    in.ssid = voxone::net::wifiSsid();  // local screen only (toText redacts it)
+    in.rssi = voxone::net::wifiRssi();
+  }
+  in.heapFree = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+  in.psramFree = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+  in.uptimeS = now / 1000;
   return in;
 }
 
@@ -494,6 +516,12 @@ void uiFrame(uint32_t now) {
   }
   const uint32_t t1 = micros();
   gUiStats.coreUs += t1 - t0;
+  gWantPanelOff = vm.panelOff;
+  gWantBacklight = vm.brightness;
+  if (!vm.panelOff && gPanel.asleep()) {
+    gPanel.sleep(false);  // GRAM kept black; the full PLAYER frame follows before the backlight
+    printLine("PANEL power=on");
+  }
   uiRender(vm);
   gUiStats.drawUs += micros() - t1;
   voxone::auth::secureWipe(vm.setupCode);
@@ -504,6 +532,125 @@ void uiFrame(uint32_t now) {
   ++gUiStats.windowFrames;
   uiQueueFlush();
   uiFlushSlice(kFlushBudgetPx);
+}
+
+// ---- Local input (M5b) -> UI Core / headless POWER ----
+voxone::ui::Action toAction(voxone::input::Event e) {
+  using E = voxone::input::Event;
+  using A = voxone::ui::Action;
+  switch (e) {
+    case E::Left: return A::RotateLeft;
+    case E::Right: return A::RotateRight;
+    case E::KeyClick: return A::Click;
+    case E::KeyDouble: return A::DoubleClick;
+    case E::KeyLong: return A::Long;
+    case E::PowerClick: return A::PowerClick;
+    case E::PowerDouble: return A::PowerDouble;
+    case E::PowerLong: return A::PowerLong;
+  }
+  return A::Click;
+}
+
+// Each loop pass: the UI tells the input layer where a double acts and whether only POWER
+// counts; queued events are handled under the API lock (the same path as VXUI1). While a request
+// holds the lock (KDF), the events wait in the bounded queue.
+void inputPoll(uint32_t now) {
+  voxone::input::InputEngine* eng = voxone::input::esp::engine();
+  if (eng == nullptr) return;
+  if (gUi != nullptr) {
+    eng->setDoubleActions(gUi->keyDoubleHasAction(), gUi->powerDoubleHasAction());
+    eng->setPowerOnly(gUi->powerOnly());
+  } else {
+    eng->setDoubleActions(false, false);  // display NONE: POWER alone, no window (UX-INP-007)
+    eng->setPowerOnly(true);
+  }
+  ApiLock lock(pdMS_TO_TICKS(5));
+  if (!lock.held()) return;
+  voxone::input::TimedEvent ev;
+  int handled = 0;
+  while (handled < 8 && eng->queue().pop(ev)) {
+    ++handled;
+    const voxone::ui::Action a = toAction(ev.event);
+    char out[160];
+    if (gUi != nullptr) {
+      voxone::ui::UiInput in = uiInputLocked(now);
+      const voxone::ui::Screen before = gUi->screen();
+      const uint32_t ignored = gUi->ignored();
+      gUi->handle(a, in, now);
+      voxone::auth::secureWipe(in.setupCode);
+      if (gUi->screen() == voxone::ui::Screen::Goodbye && before != voxone::ui::Screen::Goodbye) {
+        eng->armWakeGuard();  // the press that entered standby must not wake it (UX-PWR-003)
+      }
+      std::snprintf(out, sizeof(out), "INPUT event=%s age_ms=%lu screen=%s>%s handled=%d service=%s",
+                    voxone::input::eventId(ev.event), static_cast<unsigned long>(now - ev.ms),
+                    voxone::ui::screenId(before), voxone::ui::screenId(gUi->screen()),
+                    gUi->ignored() == ignored ? 1 : 0,
+                    gUi->ignored() == ignored && !gUiPort->last().empty() ? gUiPort->last().c_str() : "-");
+      gNextFrameMs = now;  // the answer to a gesture is drawn in this pass
+    } else {
+      const bool line = gLevels != nullptr && !gLevels->view().muteAvailable;
+      const voxone::ui::HeadlessPower h = voxone::ui::headlessPower(a, gPower.standby(), line);
+      const char* what = "none";
+      if (h == voxone::ui::HeadlessPower::ToggleMute && gLevels != nullptr) {
+        what = voxone::audio::levelStatusId(gLevels->setMute(!gLevels->view().muted, now).status);
+      } else if (h == voxone::ui::HeadlessPower::Standby) {
+        gPower.enter(voxone::core::PowerCause::Button, now);
+        eng->armWakeGuard();
+        what = "standby";
+      } else if (h == voxone::ui::HeadlessPower::Wake) {
+        gPower.wake(voxone::core::PowerCause::Button, now);
+        what = "wake";
+      }
+      std::snprintf(out, sizeof(out), "INPUT event=%s headless=%s", voxone::input::eventId(ev.event), what);
+    }
+    printLine(out);
+  }
+}
+
+void printInputStat() {
+  voxone::input::InputEngine* eng = voxone::input::esp::engine();
+  if (eng == nullptr) {
+    printLine("INPUTSTAT input=off");
+    return;
+  }
+  const voxone::input::EngineStats st = eng->stats();
+  Serial.printf("INPUTSTAT kind=%s active=%s events=%lu invalid=%lu masked=%lu dropped=%lu injected=%lu power=%s\n",
+                voxone::input::kindId(voxone::input::esp::requestedKind()),
+                voxone::input::kindId(voxone::input::esp::activeKind()), static_cast<unsigned long>(st.events),
+                static_cast<unsigned long>(st.invalid), static_cast<unsigned long>(st.masked),
+                static_cast<unsigned long>(eng->queue().dropped()),
+                static_cast<unsigned long>(voxone::input::esp::injected()), voxone::core::powerModeId(gPower.mode()));
+}
+
+// Deferred audio stop of the standby entry (after the level ramp to 0), under the API lock.
+void standbyHousekeeping(uint32_t now) {
+  if (gStandbyStopAtMs == 0 || static_cast<int32_t>(now - gStandbyStopAtMs) < 0) return;
+  ApiLock lock(pdMS_TO_TICKS(20));
+  if (!lock.held()) return;
+  gStandbyStopAtMs = 0;
+  if (!gPower.standby() || gPlayer == nullptr) return;
+  const voxone::radio::PlayOutcome r = gPlayer->stop();
+  char out[96];
+  std::snprintf(out, sizeof(out), "POWER audio=stop result=%s", voxone::radio::playStatusId(r.status));
+  printLine(out);
+}
+
+// After a complete flush: the backlight and the controller sleep follow the last frame.
+void uiPanelPower() {
+  if (uiFlushPending()) return;
+  if (gWantPanelOff) {
+    if (!gPanel.asleep()) {
+      gPanel.setBacklight(0);
+      gBacklightApplied = 0;
+      gPanel.sleep(true);
+      printLine("PANEL power=off backlight=0");
+    }
+    return;
+  }
+  if (gBacklightApplied != gWantBacklight) {
+    gPanel.setBacklight(gWantBacklight);
+    gBacklightApplied = gWantBacklight;
+  }
 }
 
 // UISTAT: frames, frame rate, cost (render/flush maxima, CPU share of one core), regions,
@@ -731,6 +878,108 @@ bool benchHttpStatCommand(const char* line, size_t len) {
   return true;
 }
 
+// Lab-only input injection (VXIN1, M5b): synthetic pin levels (contact bounce included) through
+// the same InputEngine, queue and UI path as the pins - proves the logic and the event path on the
+// device, not the wiring. Tokens, space separated (one script, at most Script::kMax steps):
+//   rotl N | rotr N (3 ms per state, bounce) | fastl N | fastr N (1 ms per state, no bounce)
+//   click | double | long | pclick | pdouble | plong | hold MS | a|b|k|p MS (raw press of a line,
+//   Buttons3 A/B with auto-repeat)
+//   VXIN1 stat | VXIN1 pins (raw levels of A/B/KEY/POWER, read only)
+bool benchInputCommand(const char* line, size_t len) {
+  while (len > 0 && (line[len - 1] == '\r' || line[len - 1] == ' ')) --len;
+  if (len < 6 || std::memcmp(line, "VXIN1 ", 6) != 0) return false;
+  const std::string arg(line + 6, len - 6);
+  voxone::input::InputEngine* eng = voxone::input::esp::engine();
+  if (eng == nullptr) {
+    printLine("INPUT result=error code=input_off");
+    return true;
+  }
+  if (arg == "stat") {
+    printInputStat();
+    return true;
+  }
+  if (arg == "pins") {
+    const voxone::LocalInputPins& p = gBoard.input;
+    const voxone::input::esp::ProbeResult& pr = voxone::input::esp::probe();
+    Serial.printf("INPUT pins a=%d b=%d key=%d power=%d probe_a=%d probe_b=%d probe_key=%d power_released=%d\n",
+                  digitalRead(p.a), digitalRead(p.b), digitalRead(p.key), digitalRead(p.power), pr.a ? 1 : 0,
+                  pr.b ? 1 : 0, pr.key ? 1 : 0, pr.power ? 1 : 0);
+    return true;
+  }
+  voxone::input::Script sc(eng->config());
+  size_t pos = 0;
+  bool ok = true;
+  uint32_t total = 0;
+  while (ok && pos < arg.size()) {
+    const size_t sp = arg.find(' ', pos);
+    const std::string tok = arg.substr(pos, sp == std::string::npos ? std::string::npos : sp - pos);
+    pos = sp == std::string::npos ? arg.size() : sp + 1;
+    if (tok.empty()) continue;
+    auto number = [&](int lo, int hi, int& out) {
+      const size_t sp2 = arg.find(' ', pos);
+      const std::string n = arg.substr(pos, sp2 == std::string::npos ? std::string::npos : sp2 - pos);
+      pos = sp2 == std::string::npos ? arg.size() : sp2 + 1;
+      char* end = nullptr;
+      const long v = std::strtol(n.c_str(), &end, 10);
+      if (n.empty() || *end != '\0' || v < lo || v > hi) return false;
+      out = static_cast<int>(v);
+      return true;
+    };
+    int n = 0;
+    if (tok == "rotl" || tok == "rotr") {
+      ok = number(1, 20, n) && sc.detents(n, tok == "rotl" ? -1 : 1, 3, true);
+      sc.hold(5);
+    } else if (tok == "fastl" || tok == "fastr") {
+      ok = number(1, 60, n) && sc.detents(n, tok == "fastl" ? -1 : 1, 1, false);
+      sc.hold(5);
+    } else if (tok == "click") {
+      ok = sc.press('k', 80);
+      sc.hold(400);
+    } else if (tok == "double") {
+      ok = sc.press('k', 60);
+      sc.hold(120);
+      ok = ok && sc.press('k', 60);
+      sc.hold(400);
+    } else if (tok == "long") {
+      ok = sc.press('k', 700);
+      sc.hold(300);
+    } else if (tok == "pclick") {
+      ok = sc.press('p', 120);
+      sc.hold(500);
+    } else if (tok == "pdouble") {
+      ok = sc.press('p', 90);
+      sc.hold(150);
+      ok = ok && sc.press('p', 90);
+      sc.hold(500);
+    } else if (tok == "plong") {
+      ok = sc.press('p', 3300);
+      sc.hold(500);
+    } else if (tok == "hold") {
+      ok = number(1, 60000, n);
+      if (ok) sc.hold(static_cast<uint16_t>(n));
+    } else if (tok == "a" || tok == "b" || tok == "k" || tok == "p") {  // raw press of one line
+      ok = number(1, 10000, n) && sc.press(tok[0], static_cast<uint16_t>(n));
+      sc.hold(400);
+    } else {
+      ok = false;
+    }
+  }
+  if (!ok || sc.size() == 0 || sc.size() >= voxone::input::Script::kMax) {
+    printLine("INPUT result=error code=bad_script");
+    return true;
+  }
+  for (size_t i = 0; i < sc.size(); ++i) total += sc.at(i).ms;
+  if (!voxone::input::esp::inject(sc)) {
+    printLine("INPUT result=error code=busy");
+    return true;
+  }
+  char out[96];
+  std::snprintf(out, sizeof(out), "INPUT inject result=ok steps=%u ms=%lu", static_cast<unsigned>(sc.size()),
+                static_cast<unsigned long>(total));
+  printLine(out);
+  return true;
+}
+
 // Lab-only UI action injection (VXUI1, M5a): the logical actions of UX_CONTRACT §3 before the
 // physical encoder exists, plus a view dump and a frame read-out. The view dump redacts the
 // setup code; the frame read-out is refused while a setup code is on the panel (UX-SEC-001).
@@ -824,6 +1073,7 @@ bool benchOtherCommand(const char* line, size_t len) {
   if (voxone::search::esp::benchCommand(line, len)) return true;
   if (benchFaultCommand(line, len)) return true;
   if (benchUiCommand(line, len)) return true;
+  if (benchInputCommand(line, len)) return true;
 #if VOXONE_BENCH_AUDIO_CONTROL
   if (benchAudioCommand(line, len)) return true;
 #endif
@@ -1000,6 +1250,36 @@ void setup() {
   gUiServices.player = audioUp ? &player : nullptr;  // no audio service: STACJA unavailable
   gUiServices.stations = &stations;
   gUiServices.levels = &levels;
+  gUiServices.power = &gPower;
+  gPower.setHooks({[](uint32_t now) {
+                     if (gLevels != nullptr) gLevels->standby(now);  // last volume saved, MUTE off
+                     if (voxone::audio::started()) voxone::audio::requestLevel(0, false);  // ramp to silence
+                     gStandbyStopAtMs = (now + kStandbyStopDelayMs) | 1u;
+                     Serial.printf("POWER state=standby cause=%s\n", voxone::core::powerCauseId(gPower.lastCause()));
+                   },
+                   [](uint32_t now) {
+                     gStandbyStopAtMs = 0;
+                     if (gLevels != nullptr) gLevels->wake(now);  // start / last rule, MUTE off, no autoplay
+                     Serial.printf("POWER state=on\n");
+                   }});
+  {
+    // Local input (M5b): the hardware config chooses EC11 / Buttons3 / none; POWER always.
+    const std::string& inputId = settings.effective().slot(voxone::config::Slot::Input);
+    const voxone::input::Kind kind = inputId == "ec11"       ? voxone::input::Kind::Ec11
+                                     : inputId == "buttons3" ? voxone::input::Kind::Buttons3
+                                                             : voxone::input::Kind::None;
+    const bool inputUp = check.error == voxone::BoardError::None && voxone::input::esp::start(gBoard.input, kind);
+    const voxone::input::esp::ProbeResult& pr = voxone::input::esp::probe();
+    Serial.printf("INPUT service=%s kind=%s active=%s probe_a=%d probe_b=%d probe_key=%d power_released=%d "
+                  "pins=a%d,b%d,key%d,power%d sample_ms=1\n",
+                  inputUp ? "ready" : "failed", voxone::input::kindId(kind),
+                  voxone::input::kindId(voxone::input::esp::activeKind()), pr.a ? 1 : 0, pr.b ? 1 : 0, pr.key ? 1 : 0,
+                  pr.power ? 1 : 0, gBoard.input.a, gBoard.input.b, gBoard.input.key, gBoard.input.power);
+    gServices[static_cast<size_t>(voxone::config::Slot::Input)] =
+        inputUp && voxone::input::esp::activeKind() != voxone::input::Kind::None ? "ready" : "absent";
+    gServices[static_cast<size_t>(voxone::config::Slot::Power)] =
+        settings.effective().slot(voxone::config::Slot::Power) == "soft_standby" ? "ready" : "absent";
+  }
   Serial.printf("RADIO stations load=%s reason=%s count=%u max=%u playback=%s\n",
                 voxone::radio::storeLoadId(stations.loadStatus()),
                 voxone::radio::stationDecodeId(stations.decodeError()), static_cast<unsigned>(stations.list().size()),
@@ -1031,7 +1311,8 @@ void setup() {
                                   &levels,
                                   [] { return voxone::core::Source::Radio; },
                                   gAuth != nullptr ? &ws : nullptr,  // the stream needs a session
-                                  &search};
+                                  &search,
+                                  &gPower};
   gApi = &api;
 #if VOXONE_BENCH_PROVISIONING
   Serial.println("NET wifi=off reason=awaiting-console-provisioning");
@@ -1072,6 +1353,8 @@ void housekeeping(uint32_t now) {
 
 void loop() {
   const uint32_t now = millis();
+  inputPoll(now);
+  standbyHousekeeping(now);
   if (gPanelUp && uiFlushPending()) {
     uiFlushSlice(kFlushBudgetPx);  // the rest of the last frame first; the next one waits for it
   } else if (gPanelUp && static_cast<int32_t>(now - gNextFrameMs) >= 0) {
@@ -1080,6 +1363,7 @@ void loop() {
     gNextFrameMs += kFramePeriodMs;
     if (static_cast<int32_t>(now - gNextFrameMs) > 0) gNextFrameMs = now + kFramePeriodMs;  // no catch-up burst
   }
+  if (gPanelUp && gUi != nullptr) uiPanelPower();
   for (int n = 0; n < kConsoleBytesPerLoop && Serial.available() > 0; ++n) {
 #if VOXONE_BENCH_PROVISIONING
     gConsole.feed(static_cast<uint8_t>(Serial.read()));
@@ -1116,6 +1400,7 @@ void loop() {
     if (wifi == voxone::net::WifiState::Connected) voxone::net::twguard::ensureInstalled();  // netif re-created
     printHttpStat();
     if (gPanelUp) printUiStat(now);
+    printInputStat();
 #if VOXONE_BENCH_PROVISIONING
     if (wifi == voxone::net::WifiState::Connected) voxone::net::trace::ensureInstalled();
     voxone::net::trace::printSummary();

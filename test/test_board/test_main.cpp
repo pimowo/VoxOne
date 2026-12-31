@@ -49,6 +49,11 @@ void test_bench_pinmap_matches_lab_wiring() {
   TEST_ASSERT_EQUAL_INT(5, b.audioOut.bclk);
   TEST_ASSERT_EQUAL_INT(6, b.audioOut.lrck);
   TEST_ASSERT_EQUAL_INT(4, b.audioOut.dout);
+  TEST_ASSERT_EQUAL_INT(41, b.input.a);
+  TEST_ASSERT_EQUAL_INT(40, b.input.b);
+  TEST_ASSERT_EQUAL_INT(39, b.input.key);
+  TEST_ASSERT_EQUAL_INT(42, b.input.power);
+  TEST_ASSERT_TRUE(b.input.activeLow);
 }
 
 void test_conflict_between_buses_is_rejected() {
@@ -61,6 +66,15 @@ void test_optional_pin_conflict_is_rejected() {
   BoardDescriptor b = bench();
   b.panel.rst = b.displayBus.mosi;
   expect(BoardError::PinConflict, 11, "panel.rst", b);
+}
+
+void test_input_pin_conflict_is_rejected() {
+  BoardDescriptor b = bench();
+  b.input.power = b.panel.backlight;
+  expect(BoardError::PinConflict, 14, "input.power", b);
+  b = bench();
+  b.input.key = 45;  // strapping pin
+  expect(BoardError::ReservedPin, 45, "input.key", b);
 }
 
 void test_missing_required_pin_is_rejected() {
@@ -107,6 +121,7 @@ int main() {
   RUN_TEST(test_bench_pinmap_matches_lab_wiring);
   RUN_TEST(test_conflict_between_buses_is_rejected);
   RUN_TEST(test_optional_pin_conflict_is_rejected);
+  RUN_TEST(test_input_pin_conflict_is_rejected);
   RUN_TEST(test_missing_required_pin_is_rejected);
   RUN_TEST(test_optional_pins_may_be_absent);
   RUN_TEST(test_nonexistent_gpio_is_rejected);

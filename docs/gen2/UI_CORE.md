@@ -8,9 +8,10 @@ Oznaczenia: elementy wynikające z decyzji OWNERA są normatywne; elementy oznac
 propozycja architektoniczna do zatwierdzenia przez architekta, a „DO USTALENIA” to parametr
 bez wartości.
 
-Stan od 2.0.6 (M5a, VOX-GEN2-20): UI Core (`firmware/ui/`) z prezentacjami `COLOR480x320`
-(ST7796S na L0) i `GRAY256x64` (SSD1322, tester M0) — zob. §9. Nie ma jeszcze wejść fizycznych
-(EC11, POWER), MENU, standby ani `MONO128x64`.
+Stan od 2.0.7 (M5b, VOX-GEN2-21): UI Core (`firmware/ui/`) z prezentacjami `COLOR480x320`
+(ST7796S na L0) i `GRAY256x64` (SSD1322, tester M0) — zob. §9; warstwa wejść lokalnych EC11 /
+Buttons3 / POWER, lokalne MENU i SOFT_STANDBY — zob. §10. Nie ma jeszcze `MONO128x64`,
+motywu Spectrum ani ekranów UPDATE w działaniu.
 
 ---
 
@@ -197,3 +198,57 @@ Kod: `firmware/ui/` (`ui_core`, `vu_filter`, `canvas`, `renderer_color`, `render
   (`St7796s::blitStride`). `UISTAT` co 10 s.
 - **Konsola bench:** `VXUI1 <akcja>|state|stats|snap`, tylko w obrazie bench (brak w control).
 
+
+## 10. Wdrożenie M5b (2.0.7)
+
+Kod: `firmware/input/` (`input_logic` — host, `input_esp` — ESP32), `firmware/core/power_state`,
+MENU i STANDBY w `firmware/ui/ui_core`, testy `test/test_input`, `test/test_ui`, `test/test_levels`.
+
+- **Warstwa wejść** (niezależna od UI Core): zadanie `input` (1 ms, priorytet 3, rdzeń 1, bez
+  ISR) próbkuje linie, filtruje drgania (KEY i Buttons3 20 ms, POWER 50 ms), dekoduje kwadraturę
+  EC11 (tablica Graya, zdarzenie w stanie spoczynku przy |suma| ≥ 2, niepoprawne skoki liczone
+  jako `invalid`, kierunek i spoczynek 00/11 z deskryptora płyty `LocalInputPins`) i wkłada
+  zdarzenia do ograniczonej kolejki SPSC (32 pozycje, przepełnienie liczone jako `dropped`).
+  UI Core odbiera je w `loopTask` pod blokadą API (≤ 8 zdarzeń na przebieg).
+- **Rozpoznawacz** (`GestureRecognizer`, jeden kod dla KEY EC11, KEY Buttons3 i POWER):
+  KEY — DŁUGO 500 ms, okno dwukliku 300 ms; POWER — DŁUGO 3000 ms, okno 400 ms. KLIK idzie od
+  razu, gdy DWUKLIK nie ma akcji na bieżącym ekranie (flagi z `keyDoubleHasAction()`
+  / `powerDoubleHasAction()` po każdym zdarzeniu). DŁUGO raz, w chwili progu. Przycisk wciśnięty
+  przy starcie jest ignorowany do zwolnienia.
+- **Buttons3** = enkoder 1:1: A = lewo, B = prawo, przytrzymanie A/B powtarza (400 ms, potem co
+  100 ms), KEY przez ten sam rozpoznawacz. `input=none` — działa tylko POWER (bez UI tylko
+  POWER: `headlessPower` — KLIK = MUTE poza LINE, DŁUGO = standby, w standby KLIK = wybudzenie).
+- **Wykrycie modułu:** przy starcie A/B/KEY są czytane z wewnętrznym pull‑down. Moduł z
+  zewnętrznymi pull‑upami daje stan wysoki; bez niego linie są podawane jako spoczynkowe
+  (`INPUT ... active=none`) i działa tylko POWER (GPIO42, pull‑up). Pomiar debounce na
+  prawdziwym EC11: PENDING OWNER.
+- **Gesty POWER (UX_CONTRACT §3):** KLIK = MUTE (tylko wyjście lokalne; w LINE brak akcji),
+  DWUKLIK = MENU (tylko z PLAYER), DŁUGO ≈ 3 s = SOFT_STANDBY z każdego ekranu (pending wyboru
+  jest anulowany). W MENU POWER‑KLIK odrzuca szkic i wraca do PLAYER.
+- **MENU:** poziomy AUDIO / WYŚWIETLACZ / INFORMACJE. Nagłówek = poziom (`<POZIOM> • EDYCJA`
+  w edycji), środek = pozycja i wartość, stopka `x/y`. Pozycje: AUDIO — tryb wyjścia, maks.
+  głośność / poziom LINE, głośność po starcie, wartość po starcie (tylko stała i nie LINE), tryb
+  enkodera; WYŚWIETLACZ — jasność (5…100, podgląd na żywo), prędkość przewijania (10…120 px/s),
+  pauza przewijania (0…10 s), czas powrotu (0 = wyłączony); INFORMACJE — wersja, IP, sieć (SSID
+  i RSSI; SSID nie wychodzi do logów: `center=<private>`), źródło, pamięć, czas pracy. Bez MAC,
+  numerów seryjnych, sprzętu, WiFi, OTA i resetu.
+- **Szkic:** KLIK zapisuje przez `LevelControl::update` — to samo wywołanie co
+  `PATCH /api/v2/settings` — z warunkiem `expectedRevision` (rewizja z chwili wejścia w edycję).
+  Zmiana z WWW w trakcie edycji daje `conflict` i komunikat „Zmieniono w WWW”; nic nie jest
+  nadpisane (odpowiedź na „DO USTALENIA” z §3). DWUKLIK / DŁUGO odrzucają szkic i zostają na
+  pozycji; POWER‑KLIK i czas powrotu odrzucają szkic i zamykają MENU. Podgląd jasności jest tylko
+  w modelu widoku; snapshot API ma wartości zapisane.
+- **SOFT_STANDBY** (`core::PowerState`, przyczyny `button|api|play`): wejście — `LevelControl`
+  zapamiętuje głośność, wyjście jest ściszane przez rampę (`requestLevel(0)`), po 350 ms
+  `RadioPlayer::stop` (bez trzasku), GOODBYE „Do widzenia!” 1200 ms, potem czarna ramka,
+  podświetlenie 0 i panel `DISPOFF`+`SLPIN`. W standby aktywny jest tylko POWER (A/B/KEY liczone
+  jako `masked`), a guard wymaga zwolnienia POWER po wejściu. Wybudzenie POWER‑KLIK lub API play
+  — PLAYER z zapamiętanym źródłem i stacją, bez autoodtwarzania (poza play z API), MUTE wyłączony,
+  głośność według reguły startu. Sieć zostaje włączona.
+- **Wydajność (L0, 2.0.7 OPT1):** kolejka prostokątów flush (wyrównanie do parzystych x/w,
+  szybka ścieżka `writePixels`), odcinki VU i bufor paska tytułu, flush porcjami ≤ 480×24 px
+  między przebiegami pętli. PLAYER z radiem: 30 FPS, CPU UI 10 % (przed: 47 %), transfer 92 KB/s,
+  najdłuższy blok flush 10 ms; obciążenie 4 WS + HTTP: 29–30 FPS, CPU 12 %; przełączanie ekranów:
+  ~25 FPS, najdłuższe rysowanie listy 47 ms (pełny ekran). Przerwy I2S w stanie ustalonym 0.
+- **Konsola bench:** `VXIN1 <skrypt>|stat|pins` — wstrzyknięcie poziomów linii (z drganiami)
+  do tego samego `InputEngine`; `INPUTSTAT` co 10 s. Tylko obraz bench.

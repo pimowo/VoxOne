@@ -42,7 +42,7 @@ test('planned items are informational with their reason; effective choices are m
   assert.deepEqual(byId.st7796s_480x320.marks, ['w użyciu', 'domyślne']);
   assert.deepEqual(byId.pcm5102a.marks, ['w użyciu', 'domyślne']);
   assert.deepEqual(byId.audio_none.marks, []);
-  assert.deepEqual(byId.ec11.marks, ['docelowo domyślne']);
+  assert.deepEqual(byId.ec11.marks, ['w użyciu', 'domyślne']);
 });
 
 test('malformed documents are rejected', () => {

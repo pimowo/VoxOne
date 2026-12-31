@@ -27,6 +27,7 @@
 #include "auth/auth_service.h"
 #include "config/capabilities.h"
 #include "config/settings_store.h"
+#include "core/power_state.h"
 #include "core/selection_session.h"
 #include "net/http_message.h"
 #include "net/http_server.h"
@@ -93,6 +94,9 @@ struct Sources {
   // M4d: station search (nullptr = no /api/v2/stations/search; playback / add by result answer
   // 404 search_not_found).
   search::SearchService* search = nullptr;
+  // M5b: SOFT_STANDBY (nullptr = no standby in this image). playback "standby" enters it; an
+  // accepted explicit play (play, play by station or result, confirm) wakes it (UX-PWR-004).
+  core::PowerState* power = nullptr;
 };
 
 using Response = net::HttpResponse;

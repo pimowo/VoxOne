@@ -112,13 +112,16 @@ ten kod nie istnieje. Wersjonowanie i checkpointy: [gen2/VERSIONING.md](gen2/VER
 - [ ] <a id="g2-tests"></a> **G2-TESTS** (M2c/M3) Przejrzeć 125 testów GEN1 (tag
   `gen1-r11c-hw07`) i przyjąć do `test/manifest.json` tylko te, które dotyczą kodu GEN2; bez
   harnessów wycinających funkcje z tekstu źródła.
-  Niestabilny test hosta: `test/http/test_http_connections.py`
-  `test_burst_of_new_connections_is_answered_without_syn_retries`. Jedno połączenie z serii
-  12 na pętli zwrotnej hosta czeka ~1 s (ponowienie SYN jądra), próg testu to 900 ms.
-  Pomiar 2026-12-31, ten sam test 15× na serwerze hosta: 2.0.5 (`61ff1aa`) 4/15 FAIL,
-  2.0.6 (`e81d34b`) 1/15. Błąd był już przed M5a, więc nie jest regresją. Ustalić przyczynę
-  po stronie serwera hosta (backlog `listen`, drenaż `accept`) i naprawić. Progu nie
-  podnosić; wynik nie zastępuje HIL L0 serii połączeń ([G2-NET](#g2-net)).
+  Niestabilny test hosta `test_burst_of_new_connections_is_answered_without_syn_retries`
+  (`test/http/test_http_connections.py`): przyczyna ustalona w 2.0.7. Przy `listen(4)` jądro
+  Linux ogranicza kolejkę SYN/accept, a na 2‑rdzeniowym hoście przy rywalizacji o CPU
+  (klienci + serwer) część SYN jest gubiona (`TcpExtListenOverflows` rośnie dokładnie w seriach
+  z ~1 s ponowieniem; po przypięciu serwera i klientów do różnych CPU 22–36/60 serii wolnych).
+  Pozostałości gniazd i limit 16 wykluczone, drugi drenaż `accept` po stronie serwera nie
+  pomógł (odrzucony). Test powtarza serię tylko, gdy była wolna i jądro zgłosiło przepełnienie
+  (maks. 3 razy); próg 900 ms bez zmian. Zostaje: regresję `accept` jednego połączenia na
+  przebieg (`acceptBurst=1`) wykrywa tylko seria połączeń na L0 ([G2-NET](#g2-net)), host jej nie
+  rozróżnia.
 - [ ] <a id="g2-board"></a> **G2-BOARD** Deskryptor płyty `voxone` (VoxOne / VoxOne-DIN)
   dopiero po ustaleniu pinmapy PCB; bez zgadywania pinów. `voxone-bench` usunąć przed Stable.
 - [ ] <a id="g2-ux"></a> **G2-UX** Wdrożyć normę UX GEN2 z `docs/gen2/` (UX_CONTRACT, UI_CORE,

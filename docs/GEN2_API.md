@@ -608,9 +608,13 @@ tę samą wartość (UXD-036). Żadne z nich nie wymaga restartu (`restartRequir
 | `lastVolume` (`last_volume`) | 0–100 | 25 | tylko odczyt: ostatnia niewyciszona głośność dla `last` (zapisuje ją `level_control`) |
 | `outputMode` (`output_mode`) | `local`, `line` | `local` | tryb wyjścia (UX-LVL-005, UX-LVL-009) |
 | `encoderMode` (`encoder_mode`) | `volume`, `navigation` | `volume` | trwały wybór; w LINE efektywnie `navigation` bez zmiany wyboru; trzeciego trybu nie ma |
-| `returnTimeoutS` (`return_timeout_s`) | 0–120 | 10 | „Czas powrotu”, 0 = bez auto-powrotu (UX-TMO-001); dziś używa go wybór stacji |
+| `returnTimeoutS` (`return_timeout_s`) | 0–120 | 10 | „Czas powrotu”, 0 = bez auto-powrotu (UX-TMO-001); wybór stacji, GŁOŚNOŚĆ, ŹRÓDŁA i MENU |
+| `brightness` (`brightness`) | 5–100 | 100 | jasność podświetlenia panelu w % (M5b) |
+| `scrollSpeed` (`scroll_speed`) | 10–120 | 40 | prędkość przewijania środka w px/s (M5b) |
+| `scrollPauseDs` (`scroll_pause_ds`) | 0–100 | 15 | pauza przewijania w dziesiątych sekundy (M5b) |
 
-Plik `/voxone/user.cfg`, format v1: nagłówek 16 B jak w `hardware.cfg` (`VXUS`, wersja 1,
+Plik `/voxone/user.cfg`, format v2 (od 2.0.7; v1 bez trzech kluczy ekranu jest nadal czytany, a
+brakujące klucze dostają wartości domyślne): nagłówek 16 B jak w `hardware.cfg` (`VXUS`, wersja 2,
 rozmiar nagłówka 16, długość ładunku ≤ 256 B, CRC-32 nagłówka i ładunku), ładunek
 `klucz=wartość\n` — każdy klucz z tabeli dokładnie raz (przy odczycie dowolna kolejność, zapis
 w stałej), liczby dziesiętnie bez zer wiodących, tryby po identyfikatorze. Odczyt przy starcie
@@ -630,7 +634,7 @@ Stan w RAM (nigdy w pliku): bieżąca głośność użytkownika 0–100 i MUTE.
 - MUTE (`{"action":"mute","muted":true}`) wycisza bez zmiany zapamiętanej głośności; `volume`
   w MUTE zmienia zapamiętaną wartość, MUTE zostaje (UX-VOL-002).
 - `last`: głośność zapisywana z debounce 2 s po ostatniej zmianie (ścieżka `loop()` co 100 ms)
-  i przy standby (gdy powstanie SOFT_STANDBY), nigdy na każdy krok; MUTE jej nie nadpisuje.
+  i przy standby (SOFT_STANDBY), nigdy na każdy krok; MUTE jej nie nadpisuje.
   Przełączenie na `last` zapisuje bieżącą głośność w tym samym zapisie.
 - LINE: `volume` i `mute` → `409 unsupported_in_output_mode`, nic się nie zmienia; lokalna
   głośność jest zachowana na powrót. Wejście w LINE kończy MUTE; powrót do `local` przywraca
@@ -659,7 +663,7 @@ mapowanie), volumeAdjustable, muteAvailable, encoderMode, encoderModeEffective, 
 `activeSource` (`radio`), `lastStationId` (cel `play` bez stacji, `null` po zimnym starcie),
 `selection{open, source, stationId, stationName, index, count, timeoutS, leftMs, opened,
 lastClose}` — tylko id i nazwy, nigdy URL. `GET /api/v2/settings`: `format{magic:"VXUS",
-version:1}`, `load{status,reason}`, `settings{…}` (jak tabela), `default{…}`,
+version:2}`, `load{status,reason}`, `revision`, `settings{…}` (jak tabela), `default{…}`,
 `effective{maxVolumeLabel ("Maksymalna głośność"|"Poziom LINE"), volumeAdjustable,
 muteAvailable, encoderMode, startupVolumeActive}`, `limits{maxVolume,startupVolume,
 returnTimeoutS: {min,max}}`, `restartRequired`, `writable`, `writableKeys`. `PATCH`: tylko klucze
@@ -673,6 +677,34 @@ last_volume=… output_mode=… encoder=… return_timeout_s=… volume=… outp
 last_save_failures=… settings_writes=…`, a `AUDIOSTAT` ma dodatkowo `level=` (zastosowany)
 i `level_target=`. `VXAUDIO1 volume <0-100>` działa w skali użytkownika; w LINE odpowiada
 `AUDIO result=error code=unsupported_in_output_mode`.
+
+### Rewizja, SOFT_STANDBY i wejścia lokalne (M5b)
+
+- **Rewizja ustawień:** `GET /api/v2/settings` zwraca `revision` (liczba ≥ 1 w RAM, rośnie przy
+  każdej skutecznej zmianie, nie przy automatycznym zapisie `lastVolume`; po restarcie liczy od
+  1). `PATCH` może podać `revision` jako warunek: inna wartość niż bieżąca → `409 conflict`
+  i nic się nie zmienia. Bez `revision` zapis jest bezwarunkowy (zgodność). Sam `revision` bez
+  kluczy → `400 invalid_request` („Brak ustawienia do zmiany”). Panel WWW wysyła rewizję z chwili
+  odczytu i przy 409 prosi o ponowne sprawdzenie. Lokalne MENU zapisuje przez to samo wywołanie
+  z rewizją z chwili wejścia w edycję.
+- **SOFT_STANDBY:** `POST /api/v2/playback {"action":"standby"}` → `200 {result:"changed"|
+  "unchanged"}` (`503 standby_unavailable`, gdy usługa nie działa). Wejście: rampa do 0,
+  zapamiętanie głośności (`last`), po 350 ms stop radia, GOODBYE 1,2 s, panel i podświetlenie
+  wyłączone. Sieć, HTTP i WS działają. `GET`, `PATCH` ustawień i `volume` nie wybudzają.
+  Wybudzenie: POWER‑KLIK (bez autoodtwarzania) albo przyjęte `play` / `play_result` / `confirm`
+  (odtwarza). Po wybudzeniu MUTE wyłączony, głośność według reguły startu. `GET /api/v2/system`:
+  `power{state:"on"|"standby", cause:"none"|"button"|"api"|"play"}`.
+- **Wejście lokalne:** `PUT /api/v2/config/hardware` przyjmuje dokładnie jeden z kluczy
+  `audio_out` albo `input` (`ec11`, `buttons3`, `none`); `writableKeys: ["audio_out","input"]`,
+  zmiana działa po restarcie. Katalog: `ec11`, `buttons3`, `soft_standby` są `supported`.
+- **Konsola:** przy starcie `INPUT service=… kind=… active=… probe_a=… probe_b=… probe_key=…
+  power_released=… pins=… sample_ms=1`; na każde zdarzenie `INPUT event=… age_ms=…
+  screen=<z>><do> handled=0|1 service=…` (bez UI: `INPUT event=… headless=…`); co 10 s
+  `INPUTSTAT kind= active= events= invalid= masked= dropped= injected= power=`; zmiany stanu
+  `POWER state=standby cause=…` / `POWER state=on`, `POWER audio=stop result=…`,
+  `PANEL power=off backlight=0` / `PANEL power=on`. Tylko bench: `VXIN1 <skrypt>|stat|pins`
+  (gesty `rotl|rotr N`, `fastl|fastr N`, `click`, `double`, `long`, `pclick`, `pdouble`, `plong`,
+  `hold MS`, `a|b|k|p MS`) — poziomy linii wstrzykiwane do tego samego silnika wejść.
 
 ## WebSocket: kanał stanu (M4b)
 

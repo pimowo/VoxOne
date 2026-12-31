@@ -103,6 +103,9 @@ export function createSettings({ rest, toast }) {
     }
     const patch = settingsPatch(base, values);
     if (Object.keys(patch).length === 0) return;
+    // M5b: the revision of the newest document this form was reconciled with; a change saved in
+    // between (local menu, another window) answers 409 instead of being overwritten.
+    if (Number.isInteger(doc.revision)) patch.revision = doc.revision;
     ui.save.disabled = true;
     setMsg('Zapisywanie…');
     const r = await rest.patch('/api/v2/settings', patch);

@@ -126,3 +126,22 @@ w [ui_frames/](ui_frames/), pochodzenie zasobów w [UI_ASSETS.md](UI_ASSETS.md).
 - **MUTE i LINE na PLAYER:** w miejscu głośności, a w LINE bez ikony głośnika.
 - **Komunikat krótki:** ramka na środku, 1500 ms.
 
+
+## 9. Projekt M5b (2.0.7) — PENDING OWNER
+
+Ekrany dodane w M5b, w szablonie trzystrefowym §2 (te same strefy i czcionki co M5a). Odbiór
+wizualny OWNERA na L0: PENDING OWNER.
+
+- **MENU:** nagłówek = poziom (`MENU`, `AUDIO`, `WYŚWIETLACZ`, `INFORMACJE`; w edycji
+  `<POZIOM> • EDYCJA`), środek = `Etykieta: wartość` (długie wartości przewijane jak nazwy
+  list), dół: `x/y`, a w edycji po prawej `KLIK zapisuje`. Wartości: procenty `n%`, prędkość
+  `n px/s`, pauza `1,5 s`, czas powrotu `n s` / `wyłączony`, pamięć `X KiB / PSRAM Y KiB`, czas
+  pracy `H h MM min`, sieć `SSID, -NN dBm` albo `brak sieci`.
+- **Jasność:** 5…100 % w krokach 5, podgląd na żywo w edycji (PWM podświetlenia 10 kHz na L0);
+  kontrast i inwersja nie są oferowane (backend ST7796S ich nie wystawia).
+- **Przewijanie:** prędkość 10…120 px/s (domyślnie 40), pauza 0…10 s (domyślnie 1,5 s) —
+  wspólne z WWW / API (`scrollSpeed`, `scrollPauseDs`).
+- **GOODBYE:** logo i „Do widzenia!” przez 1200 ms po POWER‑DŁUGO lub `standby` z API.
+- **SOFT_STANDBY:** czarna ramka, podświetlenie 0, panel `DISPOFF` + `SLPIN`; wybudzenie budzi
+  panel (`SLPOUT` 120 ms) i rysuje PLAYER od nowa. `GRAY256x64`: czarna ramka (tester M0).
+- **UPDATE:** tylko układ w modelu (bez ekranu w działaniu).

@@ -99,6 +99,9 @@ export function settingsError(status, body, retryAfterS) {
   if (code === 'invalid_value' && field) {
     return { field, text: `${SETTINGS_LABEL[field]}: wartość odrzucona przez urządzenie.` };
   }
+  if (status === 409 && code === 'conflict') {
+    return { field: null, text: 'Ustawienia zmieniono w międzyczasie (menu urządzenia lub inne okno). Sprawdź i zapisz ponownie.' };
+  }
   return { field: null, text: errorText(status, body, retryAfterS) };
 }
 

@@ -6,6 +6,52 @@ kodu jest w pliku [VERSION](VERSION); każdy wpis ma tag git o tej samej nazwie.
 
 ## [Unreleased]
 
+## [2.0.7] - 2026-12-31
+
+Wersja rozwojowa (VOX-GEN2-21, M5b): wejścia lokalne EC11 / Buttons3 / POWER, lokalne MENU,
+SOFT_STANDBY i optymalizacja UI na ST7796S (L0). Nadal etap rozwojowy, nie wydanie Stable.
+Gesty na L0 sprawdzone przez wstrzyknięcie poziomów linii (`VXIN1`) do tego samego silnika
+wejść; fizyczny moduł EC11 / przycisk POWER, odsłuch wejścia w standby i odbiór wizualny MENU:
+PENDING OWNER ([docs/TODO.md](docs/TODO.md), G2-UX).
+
+### Added
+
+- Warstwa wejść lokalnych (`firmware/input/`, [docs/gen2/UI_CORE.md](docs/gen2/UI_CORE.md) §10):
+  kwadratura EC11 z filtrem drgań i kierunkiem z deskryptora płyty, Buttons3 jako enkoder 1:1
+  z powtarzaniem, jeden rozpoznawacz KLIK / DWUKLIK / DŁUGO dla KEY (500 / 300 ms) i POWER
+  (debounce 50, okno 400, DŁUGO 3000 ms). KLIK bez czekania, gdy dwuklik nie ma akcji; DŁUGO
+  raz. Zadanie 1 ms bez ISR, ograniczona kolejka do UI Core, wykrycie obecności modułu.
+  `input=none` / brak UI: tylko POWER.
+- Gesty POWER: KLIK = MUTE (wyjście lokalne), DWUKLIK = MENU (z PLAYER), DŁUGO = SOFT_STANDBY
+  z każdego ekranu.
+- MENU: AUDIO / WYŚWIETLACZ / INFORMACJE. Szkic z podglądem (jasność), KLIK zapisuje przez tę
+  samą usługę co WWW, DWUKLIK / DŁUGO / czas powrotu / POWER odrzucają szkic. INFORMACJE bez MAC
+  i numerów seryjnych; SSID nie trafia do logów.
+- SOFT_STANDBY (`core::PowerState`): rampa do 0 i stop radia, zapamiętanie głośności,
+  „Do widzenia!”, czarna ramka, podświetlenie 0 i uśpienie panelu; w standby działa tylko POWER
+  (guard wybudzenia). Wybudzenie POWER‑KLIK (PLAYER bez autoodtwarzania, MUTE wyłączony,
+  głośność według reguły startu) albo `play` z API. `POST /api/v2/playback {"action":"standby"}`,
+  `GET /api/v2/system` → `power{state,cause}`.
+- Ustawienia `brightness`, `scrollSpeed`, `scrollPauseDs` (`user.cfg` v2, v1 nadal czytany)
+  i `revision` w `GET /api/v2/settings`; `PATCH` z `revision` daje `409 conflict` przy zmianie
+  w międzyczasie (MENU i panel WWW nie nadpisują się po cichu).
+- `PUT /api/v2/config/hardware` przyjmuje `input` (`ec11`, `buttons3`, `none`); katalog: `ec11`,
+  `buttons3`, `soft_standby` jako `supported`.
+- Obraz bench: `VXIN1 <skrypt>|stat|pins`, `INPUTSTAT` co 10 s, linie `INPUT`, `POWER`, `PANEL`.
+
+### Changed
+
+- UI L0: odcinki VU i bufor paska tytułu rysowane przyrostowo, szybka ścieżka pikseli SPI,
+  kolejka prostokątów wysyłana porcjami między przebiegami pętli. PLAYER z radiem: CPU UI
+  47 % → 10 %, transfer 774 → 92 KB/s, najdłuższy blok przesyłu 19 → 10 ms; zmiana ekranu nie
+  blokuje pętli na 110 ms.
+
+### Fixed
+
+- Niestabilny test hosta serii połączeń HTTP: przyczyna — przepełnienie kolejki `listen` jądra
+  Linux przy rywalizacji o CPU; test powtarza serię tylko przy wolnej serii z potwierdzonym
+  przepełnieniem, próg 900 ms bez zmian.
+
 ## [2.0.6] - 2026-12-31
 
 Wersja rozwojowa (VOX-GEN2-20, M5a): pierwszy lokalny interfejs. UI Core i prawdziwe ekrany

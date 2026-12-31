@@ -10,8 +10,12 @@ namespace {
 
 // ST7796S command set (datasheet register names).
 constexpr uint8_t kSwReset = 0x01;
+constexpr uint8_t kSleepIn = 0x10;
 constexpr uint8_t kSleepOut = 0x11;
+constexpr uint8_t kDisplayOff = 0x28;
 constexpr uint8_t kDisplayOn = 0x29;
+constexpr uint32_t kBacklightPwmHz = 10000;
+constexpr uint8_t kBacklightBits = 8;
 constexpr uint8_t kColumnSet = 0x2A;
 constexpr uint8_t kRowSet = 0x2B;
 constexpr uint8_t kMemoryWrite = 0x2C;
@@ -80,6 +84,33 @@ void St7796s::begin() {
   command(kDisplayOn);
   delay(50);
   if (spec_.backlight != kNoPin) digitalWrite(spec_.backlight, HIGH);
+}
+
+void St7796s::setBacklight(uint8_t percent) {
+  if (spec_.backlight == kNoPin) return;
+  if (percent > 100) percent = 100;
+  if (!pwm_) {
+    pwm_ = ledcAttach(spec_.backlight, kBacklightPwmHz, kBacklightBits);
+    if (!pwm_) {  // no LEDC channel: on / off only
+      digitalWrite(spec_.backlight, percent > 0 ? HIGH : LOW);
+      return;
+    }
+  }
+  ledcWrite(spec_.backlight, (static_cast<uint32_t>(percent) * ((1u << kBacklightBits) - 1) + 50) / 100);
+}
+
+void St7796s::sleep(bool on) {
+  if (on == asleep_) return;
+  if (on) {
+    command(kDisplayOff);
+    command(kSleepIn);
+    delay(5);  // SLPIN: 5 ms before the next command
+  } else {
+    command(kSleepOut);
+    delay(120);  // SLPOUT: 120 ms before DISPON (datasheet)
+    command(kDisplayOn);
+  }
+  asleep_ = on;
 }
 
 void St7796s::setRotation(gfx::Rotation r) {

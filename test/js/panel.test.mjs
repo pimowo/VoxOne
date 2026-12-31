@@ -284,6 +284,9 @@ test('settings: one PATCH with exactly the changed keys; validation; field error
   assert.equal(e.field, 'maxVolume');
   assert.equal(settingsError(400, { error: { code: 'invalid_value', field: '<b>' } }).field, null);
   assert.equal(settingsError(0, null).text, NETWORK_ERROR);
+  const c = settingsError(409, { error: { code: 'conflict' } });  // M5b: revision precondition
+  assert.equal(c.field, null);
+  assert.match(c.text, /zmieniono w międzyczasie/);
   const h = settingsHints(v, settingsDoc);
   assert.equal(h.maxVolumeLabel, 'Poziom LINE');
   assert.match(h.encoderMode, /nawigacja/);

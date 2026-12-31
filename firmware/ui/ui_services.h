@@ -11,6 +11,7 @@
 
 #include "audio/audio_engine.h"
 #include "audio/level_control.h"
+#include "core/power_state.h"
 #include "radio/radio_player.h"
 #include "radio/station_store.h"
 #include "ui/ui_core.h"
@@ -21,6 +22,7 @@ struct Services {
   radio::RadioPlayer* player = nullptr;      // nullptr = no radio (STACJA unavailable)
   const radio::StationStore* stations = nullptr;
   audio::LevelControl* levels = nullptr;
+  core::PowerState* power = nullptr;         // nullptr = no SOFT_STANDBY
   std::function<uint32_t()> clock;           // ms
 };
 
@@ -45,6 +47,8 @@ class ServicePort final : public UiPort {
   void selectionConfirm() override;
   void selectionCancel() override;
   void selectSource(core::Source s) override;
+  audio::LevelStatus applySettings(const audio::SettingsPatch& p) override;
+  void standby(bool on) override;
 
   // Last command and its service status (console log, VXUI1).
   const std::string& last() const { return last_; }

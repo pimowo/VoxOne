@@ -13,12 +13,15 @@
 //   encoder_mode     volume | navigation, default volume (stored choice; LINE behaves as
 //                                         navigation without changing it, UX-LVL-005)
 //   return_timeout_s 0..120, default 10  "Czas powrotu", 0 = no automatic return (UX-TMO-001)
+//   brightness       5..100, default 100 % of the panel backlight (v2, M5b; local menu and WWW)
+//   scroll_speed     10..120, default 40 px/s of the scrolled texts (v2)
+//   scroll_pause_ds  0..100, default 15  pause before and after a scroll pass, 0.1 s (v2)
 // MUTE and the current volume are runtime state (level_control), never stored here.
 //
 // File <dir>/user.cfg, format v1 (same header as hardware.cfg):
 //   offset size  field
 //   0      4     magic "VXUS"
-//   4      2     format version (LE) = 1
+//   4      2     format version (LE) = 2 (v1 = the same without the three display keys: read, defaults)
 //   6      2     header size (LE) = 16
 //   8      4     payload length (LE), <= kUserMaxPayload
 //   12     4     CRC-32 (LE) over bytes 0..11 followed by the payload
@@ -55,6 +58,11 @@ bool parseEncoderMode(const std::string& id, EncoderMode& out);
 constexpr uint8_t kMaxVolumeMin = 1;
 constexpr uint8_t kVolumeMax = 100;
 constexpr uint8_t kReturnTimeoutMaxS = 120;
+constexpr uint8_t kBrightnessMin = 5;
+constexpr uint8_t kBrightnessMax = 100;
+constexpr uint8_t kScrollSpeedMin = 10;
+constexpr uint8_t kScrollSpeedMax = 120;
+constexpr uint8_t kScrollPauseMaxDs = 100;
 
 struct UserSettings {
   uint8_t maxVolume = 75;
@@ -64,11 +72,15 @@ struct UserSettings {
   OutputMode outputMode = OutputMode::Local;
   EncoderMode encoderMode = EncoderMode::Volume;
   uint8_t returnTimeoutS = 10;
+  uint8_t brightness = 100;
+  uint8_t scrollSpeed = 40;
+  uint8_t scrollPauseDs = 15;
 
   bool operator==(const UserSettings& o) const {
     return maxVolume == o.maxVolume && startupMode == o.startupMode && startupVolume == o.startupVolume &&
            lastVolume == o.lastVolume && outputMode == o.outputMode && encoderMode == o.encoderMode &&
-           returnTimeoutS == o.returnTimeoutS;
+           returnTimeoutS == o.returnTimeoutS && brightness == o.brightness && scrollSpeed == o.scrollSpeed &&
+           scrollPauseDs == o.scrollPauseDs;
   }
   bool operator!=(const UserSettings& o) const { return !(*this == o); }
 };
@@ -76,7 +88,7 @@ struct UserSettings {
 // Ranges above (enums are always valid by type).
 bool validSettings(const UserSettings& s);
 
-constexpr uint16_t kUserVersion = 1;
+constexpr uint16_t kUserVersion = 2;
 constexpr size_t kUserMaxPayload = 256;
 constexpr size_t kUserMaxFileSize = kHeaderSize + kUserMaxPayload;
 

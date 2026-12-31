@@ -209,10 +209,11 @@ std::string configJson(const Sources& src) {
     w.field(config::slotKey(slot), src.services[static_cast<size_t>(slot)]);
   }
   w.endObject();
-  // M2c: audio_out can be changed by the logged-in administrator (PUT /api/v2/config/hardware).
+  // M2c: audio_out, M5b: input - changed by the logged-in administrator (PUT
+  // /api/v2/config/hardware, one key per request, applied after a restart).
   w.field("writable", src.auth != nullptr);
   w.key("writableKeys").beginArray();
-  if (src.auth != nullptr) w.value("audio_out");
+  if (src.auth != nullptr) w.value("audio_out").value("input");
   w.endArray().endObject();
   return w.str();
 }
@@ -230,6 +231,13 @@ std::string systemJson(const Sources& src) {
       .field("psramBytes", i.psramBytes)
       .field("flashBytes", i.flashBytes)
       .field("uptimeS", i.uptimeS);
+  w.key("power");
+  if (src.power != nullptr) {
+    w.beginObject().field("state", core::powerModeId(src.power->mode()))
+        .field("cause", core::powerCauseId(src.power->lastCause())).endObject();
+  } else {
+    w.null();
+  }
   w.key("heap").beginObject().field("free", i.heapFree).field("min", i.heapMin).endObject();
   w.key("storage").beginObject().field("state", i.storageState).field("totalBytes", i.storageTotal);
   w.field("usedBytes", i.storageUsed).endObject();
@@ -315,6 +323,9 @@ void userSettings(JsonWriter& w, const char* name, const config::UserSettings& u
       .field("outputMode", config::outputModeId(u.outputMode))
       .field("encoderMode", config::encoderModeId(u.encoderMode))
       .field("returnTimeoutS", static_cast<uint32_t>(u.returnTimeoutS))
+      .field("brightness", static_cast<uint32_t>(u.brightness))
+      .field("scrollSpeed", static_cast<uint32_t>(u.scrollSpeed))
+      .field("scrollPauseDs", static_cast<uint32_t>(u.scrollPauseDs))
       .endObject();
 }
 
@@ -339,6 +350,7 @@ std::string settingsJson(const Sources& src) {
     w.value(config::decodeErrorId(lc.decodeError()));
   }
   w.endObject();
+  w.field("revision", v.revision);  // PATCH precondition (409 conflict), changes with every write
   userSettings(w, "settings", v.settings);
   userSettings(w, "default", config::UserSettings{});
   const bool line = v.settings.outputMode == config::OutputMode::Line;
@@ -353,12 +365,16 @@ std::string settingsJson(const Sources& src) {
   range(w, "maxVolume", config::kMaxVolumeMin, config::kVolumeMax);
   range(w, "startupVolume", 0, config::kVolumeMax);
   range(w, "returnTimeoutS", 0, config::kReturnTimeoutMaxS);
+  range(w, "brightness", config::kBrightnessMin, config::kBrightnessMax);
+  range(w, "scrollSpeed", config::kScrollSpeedMin, config::kScrollSpeedMax);
+  range(w, "scrollPauseDs", 0, config::kScrollPauseMaxDs);
   w.endObject();
   w.field("restartRequired", false);  // every user setting applies at once
   w.field("writable", src.auth != nullptr);
   w.key("writableKeys").beginArray();
   if (src.auth != nullptr) {
-    for (const char* k : {"maxVolume", "startupMode", "startupVolume", "outputMode", "encoderMode", "returnTimeoutS"}) {
+    for (const char* k : {"maxVolume", "startupMode", "startupVolume", "outputMode", "encoderMode", "returnTimeoutS",
+                          "brightness", "scrollSpeed", "scrollPauseDs"}) {
       w.value(k);
     }
   }
@@ -1037,6 +1053,11 @@ Response levelResult(const Sources& src, const std::string& action, const audio:
 // POST /api/v2/playback {"action", "stationId"?, "volume"?, "muted"?}
 //   play [stationId]  stop  next  previous  browse  select stationId  confirm  cancel
 //   volume volume  mute muted
+// An accepted explicit play wakes SOFT_STANDBY; the playback started stays on (UX-PWR-004).
+void wakeForPlay(const Sources& src, uint32_t t) {
+  if (src.power != nullptr && src.power->wake(core::PowerCause::Play, t)) radioEvent(src, "playback action=wake cause=play");
+}
+
 Response playback(const Sources& src, const JsonObject& o) {
   const JsonField* action = o.find("action");
   if (action == nullptr || action->type != JsonField::Type::String) {
@@ -1068,17 +1089,25 @@ Response playback(const Sources& src, const JsonObject& o) {
     ok = o.onlyKeys(kVolumeKeys) && volume != nullptr && volume->type == JsonField::Type::Integer;
   } else if (a == "mute") {
     ok = o.onlyKeys(kMuteKeys) && muted != nullptr && muted->type == JsonField::Type::Bool;
-  } else if (a == "stop" || list) {
+  } else if (a == "stop" || a == "standby" || list) {
     ok = o.onlyKeys(kBareKeys);
   } else {
     return fail(400, "invalid_action",
-                "Nieznana akcja: dozwolone play, stop, next, previous, browse, select, confirm, cancel, volume, mute");
+                "Nieznana akcja: dozwolone play, stop, next, previous, browse, select, confirm, cancel, volume, mute, "
+                "standby");
   }
   if (!ok) {
     return fail(400, "invalid_request",
                 "play: opcjonalnie stationId (liczba całkowita) albo searchId i result (wynik wyszukiwania); "
                 "select: stationId; volume: volume (0-100); "
                 "mute: muted (true/false); inne akcje bez dodatkowych pól");
+  }
+  if (a == "standby") {  // SOFT_STANDBY from WWW / API (UX-PWR-001); waking is an explicit play
+    if (src.power == nullptr) return fail(503, "standby_unavailable", "Tryb czuwania nie działa w tej konfiguracji");
+    const bool changed = src.power->enter(core::PowerCause::Api, src.nowMs ? src.nowMs() : 0);
+    radioEvent(src, std::string("playback action=standby result=") + (changed ? "changed" : "unchanged"));
+    return json(200, std::string("{\"api\":\"") + kApi + "\",\"action\":\"standby\",\"result\":\"" +
+                         (changed ? "changed" : "unchanged") + "\",\"power\":\"standby\"}");
   }
   if (src.radio == nullptr || !src.radio->available() ||
       ((a == "volume" || a == "mute") && src.levels == nullptr)) {
@@ -1129,6 +1158,7 @@ Response playback(const Sources& src, const JsonObject& o) {
                         (r.stationId != 0 ? std::to_string(r.stationId) : std::string("temporary")) +
                         " result=" + radio::playStatusId(r.status) + " ticket=" + std::to_string(r.ticket));
     if (r.status == radio::PlayStatus::Accepted || r.status == radio::PlayStatus::Unchanged) {
+      wakeForPlay(src, t);
       return playResult(src, a, r, &res.name);
     }
     if (r.status == radio::PlayStatus::NotFound) return pickFailure(search::Pick::NoResult);
@@ -1149,6 +1179,7 @@ Response playback(const Sources& src, const JsonObject& o) {
   radioEvent(src, "playback action=" + a + " station=" + std::to_string(r.stationId) +
                       " result=" + radio::playStatusId(r.status) + " ticket=" + std::to_string(r.ticket));
   if (r.status == radio::PlayStatus::Accepted || r.status == radio::PlayStatus::Unchanged) {
+    if (a == "play" || a == "confirm") wakeForPlay(src, t);
     return playResult(src, a, r);
   }
   return playFailure(r.status);
@@ -1157,22 +1188,39 @@ Response playback(const Sources& src, const JsonObject& o) {
 // PATCH /api/v2/settings: any subset of the writable keys, validated as a whole (nothing
 // changes on any error), one atomic write, applied at once.
 Response settingsWrite(const Sources& src, const JsonObject& o) {
-  static const char* const kKeys[] = {"maxVolume", "startupMode", "startupVolume", "outputMode",
-                                      "encoderMode", "returnTimeoutS", nullptr};
+  static const char* const kKeys[] = {"maxVolume",  "startupMode", "startupVolume", "outputMode",
+                                      "encoderMode", "returnTimeoutS", "brightness", "scrollSpeed",
+                                      "scrollPauseDs", "revision", nullptr};
   if (o.fields().empty() || !o.onlyKeys(kKeys)) {
     return fail(400, "invalid_request",
-                "Dozwolone pola: maxVolume, startupMode, startupVolume, outputMode, encoderMode, returnTimeoutS "
-                "(lastVolume tylko do odczytu)");
+                "Dozwolone pola: maxVolume, startupMode, startupVolume, outputMode, encoderMode, returnTimeoutS, "
+                "brightness, scrollSpeed, scrollPauseDs, revision (lastVolume tylko do odczytu)");
   }
   audio::SettingsPatch p;
+  size_t values = 0;
   for (const JsonField& f : o.fields()) {
-    const bool number = f.key == "maxVolume" || f.key == "startupVolume" || f.key == "returnTimeoutS";
+    const bool number = f.key == "maxVolume" || f.key == "startupVolume" || f.key == "returnTimeoutS" ||
+                        f.key == "brightness" || f.key == "scrollSpeed" || f.key == "scrollPauseDs" ||
+                        f.key == "revision";
     if (number != (f.type == JsonField::Type::Integer) || (!number && f.type != JsonField::Type::String)) {
-      return fail(400, "invalid_request", "maxVolume, startupVolume, returnTimeoutS: liczby całkowite; "
-                  "startupMode, outputMode, encoderMode: tekst", nullptr, f.key.c_str());
+      return fail(400, "invalid_request", "maxVolume, startupVolume, returnTimeoutS, brightness, scrollSpeed, "
+                  "scrollPauseDs, revision: liczby całkowite; startupMode, outputMode, encoderMode: tekst",
+                  nullptr, f.key.c_str());
     }
+    if (f.key != "revision") ++values;
     bool known = true;
-    if (f.key == "maxVolume") {
+    if (f.key == "revision") {
+      if (f.integer < 0 || f.integer > 0xFFFFFFFFll) {
+        return fail(400, "invalid_value", "Wartość poza zakresem", "out_of_range", "revision");
+      }
+      p.expectedRevision = static_cast<uint32_t>(f.integer);
+    } else if (f.key == "brightness") {
+      p.brightness = f.integer;
+    } else if (f.key == "scrollSpeed") {
+      p.scrollSpeed = f.integer;
+    } else if (f.key == "scrollPauseDs") {
+      p.scrollPauseDs = f.integer;
+    } else if (f.key == "maxVolume") {
       p.maxVolume = f.integer;
     } else if (f.key == "startupVolume") {
       p.startupVolume = f.integer;
@@ -1193,6 +1241,7 @@ Response settingsWrite(const Sources& src, const JsonObject& o) {
     }
     if (!known) return fail(400, "invalid_value", "Nieznana wartość ustawienia", "unknown_value", f.key.c_str());
   }
+  if (values == 0) return fail(400, "invalid_request", "Brak ustawienia do zmiany (samo revision)");
   const audio::LevelOutcome r = src.levels->update(p, src.nowMs ? src.nowMs() : 0);
   if (src.event) {
     std::string keys;
@@ -1216,6 +1265,8 @@ Response settingsWrite(const Sources& src, const JsonObject& o) {
       return fail(503, "storage_unavailable", "Pamięć danych niedostępna");
     case audio::LevelStatus::StorageFailed:
       return fail(500, "storage_failed", "Zapis ustawień nie powiódł się; plik i wartości pozostały bez zmian");
+    case audio::LevelStatus::Conflict:
+      return fail(409, "conflict", "Ustawienia zmieniono w innym miejscu (WWW lub menu); odśwież i spróbuj ponownie");
     default:
       break;
   }
@@ -1510,16 +1561,21 @@ Response Router::handle(net::HttpRequest& q) {
     auth::AuthResult a;
     a.status = au.authorize(cookie(q, kSessionCookie), header(q, "x-csrf-token"), true, t);
     if (a.status != auth::AuthStatus::Ok) return authFailure(a);
-    static const char* const kKeys[] = {"audio_out", nullptr};
+    // One key per request: audio_out (M2c) or input (M5b: EC11 / Buttons3 / none, restart).
+    static const char* const kAudioKeys[] = {"audio_out", nullptr};
+    static const char* const kInputKeys[] = {"input", nullptr};
     const JsonField* f[1] = {nullptr};
-    if (!stringFields(o, kKeys, f)) {
-      return fail(400, "invalid_request", "Dozwolone jest wyłącznie pole audio_out (identyfikator z katalogu)");
+    const bool input = o.find("input") != nullptr;
+    if (!stringFields(o, input ? kInputKeys : kAudioKeys, f)) {
+      return fail(400, "invalid_request",
+                  "Dozwolone jest jedno pole: audio_out albo input (identyfikator z katalogu)");
     }
+    const char* key = input ? "input" : "audio_out";
     const std::string id = f[0]->str;
-    const config::SetResult sr = src_.settings.select(Slot::AudioOut, id.c_str());
+    const config::SetResult sr = src_.settings.select(input ? Slot::Input : Slot::AudioOut, id.c_str());
     const bool known = config::findItem(src_.ctx.catalog, id.c_str()) != nullptr;
     if (src_.event) {
-      src_.event(std::string("CONFIG write key=audio_out value=") + (known ? id : std::string("?")) +
+      src_.event(std::string("CONFIG write key=") + key + " value=" + (known ? id : std::string("?")) +
                  " result=" +
                  (sr == config::SetResult::Changed     ? "changed"
                   : sr == config::SetResult::Unchanged ? "unchanged"
@@ -1542,7 +1598,9 @@ Response Router::handle(net::HttpRequest& q) {
       case config::SetResult::StorageFailed:
         return fail(500, "storage_failed", "Zapis konfiguracji nie powiódł się; plik pozostał bez zmian");
       default:
-        return fail(400, "invalid_value", "Wartość niedostępna dla audio_out w tym katalogu i obrazie",
+        return fail(400, "invalid_value",
+                    input ? "Wartość niedostępna dla input w tym katalogu i obrazie"
+                          : "Wartość niedostępna dla audio_out w tym katalogu i obrazie",
                     config::setResultId(sr));
     }
   }

@@ -82,7 +82,7 @@ uint32_t fileCrc(const std::string& f) {
 }
 
 // A file with the given payload and a correct header/CRC.
-std::string withPayload(const std::string& payload, uint16_t version = 1) {
+std::string withPayload(const std::string& payload, uint16_t version = 2) {
   std::string f = "VXUS";
   f.push_back(static_cast<char>(version & 0xFF));
   f.push_back(static_cast<char>(version >> 8));
@@ -97,13 +97,31 @@ std::string withPayload(const std::string& payload, uint16_t version = 1) {
   return f;
 }
 
-const char* kDefaultPayload =
+const char* kV1Payload =
     "max_volume=75\nstartup_mode=fixed\nstartup_volume=25\nlast_volume=25\noutput_mode=local\n"
     "encoder_mode=volume\nreturn_timeout_s=10\n";
+const char* kDefaultPayload =
+    "max_volume=75\nstartup_mode=fixed\nstartup_volume=25\nlast_volume=25\noutput_mode=local\n"
+    "encoder_mode=volume\nreturn_timeout_s=10\nbrightness=100\nscroll_speed=40\nscroll_pause_ds=15\n";
 
 }  // namespace
 
 // ---------------------------------------------------------------- user_settings
+
+// M5b: a v1 file (2.0.4-2.0.6) loads with the display defaults; the next write is v2.
+void test_v1_file_reads_with_display_defaults() {
+  UserSettings back;
+  back.brightness = 7;
+  std::string v1 = kV1Payload;
+  v1.replace(v1.find("max_volume=75"), 13, "max_volume=60");
+  TEST_ASSERT_EQUAL_STRING("ok", config::decodeErrorId(config::decodeUserSettings(withPayload(v1, 1), back)));
+  TEST_ASSERT_EQUAL(60, back.maxVolume);
+  TEST_ASSERT_EQUAL(100, back.brightness);
+  TEST_ASSERT_EQUAL(40, back.scrollSpeed);
+  TEST_ASSERT_EQUAL(15, back.scrollPauseDs);
+  const std::string out = config::encodeUserSettings(back);
+  TEST_ASSERT_EQUAL(2, static_cast<uint8_t>(out[4]));
+}
 
 void test_defaults_and_ids() {
   const UserSettings d;
@@ -155,8 +173,10 @@ void test_codec_roundtrip_limits_and_errors() {
   // Any key order is read; every key exactly once; values strict.
   const std::string reordered =
       "return_timeout_s=0\nencoder_mode=navigation\noutput_mode=line\nlast_volume=7\nstartup_volume=8\n"
-      "startup_mode=last\nmax_volume=100\n";
+      "startup_mode=last\nmax_volume=100\nscroll_pause_ds=0\nscroll_speed=120\nbrightness=5\n";
   TEST_ASSERT_EQUAL_STRING("ok", config::decodeErrorId(config::decodeUserSettings(withPayload(reordered), back)));
+  TEST_ASSERT_EQUAL(5, back.brightness);
+  TEST_ASSERT_EQUAL(120, back.scrollSpeed);
   TEST_ASSERT_EQUAL(0, back.returnTimeoutS);
   TEST_ASSERT_EQUAL(100, back.maxVolume);
   const std::string base = kDefaultPayload;
@@ -181,7 +201,7 @@ void test_codec_roundtrip_limits_and_errors() {
   std::string big = withPayload(std::string(config::kUserMaxPayload + 1, 'a'));
   for (const Case& c : {Case{crc, "crc_mismatch"}, Case{trailing, "trailing_data"}, Case{truncated, "truncated"},
                         Case{magic, "bad_magic"}, Case{header, "bad_header"}, Case{"VXUS", "truncated"},
-                        Case{withPayload(base, 2), "unsupported_version"}, Case{big, "too_large"},
+                        Case{withPayload(base, 3), "unsupported_version"}, Case{big, "too_large"},
                         Case{replaced("max_volume=75", "max_volume=0"), "bad_structure"},
                         Case{replaced("max_volume=75", "max_volume=101"), "bad_structure"},
                         Case{replaced("max_volume=75", "max_volume=075"), "bad_structure"},
@@ -196,7 +216,12 @@ void test_codec_roundtrip_limits_and_errors() {
                         Case{withPayload(base + "max_volume=75\n"), "bad_structure"},        // duplicate
                         Case{withPayload(base + "mute=1\n"), "bad_structure"},               // unknown / MUTE
                         Case{withPayload(base.substr(0, base.size() - 1)), "bad_structure"},  // no final \n
-                        Case{withPayload("max_volume\n"), "bad_structure"}}) {
+                        Case{withPayload("max_volume\n"), "bad_structure"},
+                        Case{replaced("brightness=100", "brightness=4"), "bad_structure"},
+                        Case{replaced("scroll_speed=40", "scroll_speed=121"), "bad_structure"},
+                        Case{replaced("scroll_pause_ds=15", "scroll_pause_ds=101"), "bad_structure"},
+                        Case{replaced("brightness=100\n", ""), "bad_structure"},          // v2: all keys
+                        Case{withPayload(base, 1), "bad_structure"}}) {                   // v1: no display keys
     UserSettings out;
     out.maxVolume = 42;
     TEST_ASSERT_EQUAL_STRING_MESSAGE(c.error, config::decodeErrorId(config::decodeUserSettings(c.file, out)), c.error);
@@ -642,9 +667,50 @@ void test_level_register_never_busy_and_coalesces() {
   TEST_ASSERT_EQUAL(static_cast<int>(audio::Error::BadVolume), static_cast<int>(r.ctl.requestLevel(-1)));
 }
 
+// M5b: settings revision - a writer that saw an older revision gets a conflict, nothing changes;
+// the automatic last-volume write is not a user change (no false conflict while turning).
+void test_settings_revision_conflict() {
+  Rig r;
+  const uint32_t r0 = r.levels.revision();
+  audio::SettingsPatch b;
+  b.brightness = 60;
+  b.expectedRevision = r0;
+  TEST_ASSERT_EQUAL_STRING("changed", st(r.patch(b)));
+  TEST_ASSERT_EQUAL_UINT32(r0 + 1, r.levels.revision());
+  TEST_ASSERT_EQUAL(60, r.levels.settings().brightness);
+  const auto files = r.fs.files;
+  audio::SettingsPatch stale;  // the menu draft started at r0
+  stale.brightness = 30;
+  stale.expectedRevision = r0;
+  TEST_ASSERT_EQUAL_STRING("conflict", st(r.patch(stale)));
+  TEST_ASSERT_EQUAL(60, r.levels.settings().brightness);
+  TEST_ASSERT_TRUE(r.fs.files == files);
+  audio::SettingsPatch bad;
+  bad.brightness = 4;
+  TEST_ASSERT_EQUAL_STRING("invalid_value", st(r.patch(bad)));
+  bad.brightness = std::nullopt;
+  bad.scrollSpeed = 9;
+  TEST_ASSERT_EQUAL_STRING("invalid_value", st(r.patch(bad)));
+  bad.scrollSpeed = std::nullopt;
+  bad.scrollPauseDs = 101;
+  TEST_ASSERT_EQUAL_STRING("invalid_value", st(r.patch(bad)));
+  // last-volume writes (startup mode last) leave the revision alone
+  audio::SettingsPatch last;
+  last.startupMode = config::StartupMode::Last;
+  r.patch(last);
+  const uint32_t r1 = r.levels.revision();
+  r.levels.setVolume(40, r.t);
+  r.t += 3000;
+  r.levels.tick(r.t);
+  TEST_ASSERT_EQUAL(40, r.levels.settings().lastVolume);
+  TEST_ASSERT_EQUAL_UINT32(r1, r.levels.revision());
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_defaults_and_ids);
+  RUN_TEST(test_v1_file_reads_with_display_defaults);
+  RUN_TEST(test_settings_revision_conflict);
   RUN_TEST(test_codec_roundtrip_limits_and_errors);
   RUN_TEST(test_store_load_never_writes_and_saves_atomically);
   RUN_TEST(test_store_faults_leave_file_and_values);

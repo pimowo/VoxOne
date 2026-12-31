@@ -36,6 +36,20 @@ import ws_client as wc  # noqa: E402
 SERVER = os.environ.get("VOXONE_HOST_SERVER")
 
 
+def listen_overflows():
+    """Kernel TcpExtListenOverflows (Linux /proc/net/netstat); None when not available."""
+    try:
+        lines = Path("/proc/net/netstat").read_text().splitlines()
+    except OSError:
+        return None
+    for head, vals in zip(lines[::2], lines[1::2]):
+        if head.startswith("TcpExt:"):
+            keys, nums = head.split()[1:], vals.split()[1:]
+            if "ListenOverflows" in keys:
+                return int(nums[keys.index("ListenOverflows")])
+    return None
+
+
 class Server:
     def __init__(self, data: Path, *args: str):
         self.data = data
@@ -301,11 +315,17 @@ class ConnectionTest(unittest.TestCase):
         # then retried its SYN after 1 s. Every connection now gets 200 or an immediate 503. 12 at
         # once = the L0 HIL burst; it fits 8 sockets + 1 reserve + the backlog (beyond that TCP's own
         # SYN retry is the back-pressure).
+        # VOX-GEN2-21: on this host the same backlog of 4 also bounds the kernel's half-open queue;
+        # with 12 client threads on 2 CPUs the loopback handshakes can pile up before the server
+        # thread runs, and the kernel drops a SYN (TcpExtListenOverflows) - measured: every slow
+        # connect came with that count, none without; pinning the client threads to one CPU makes it
+        # 22-36 of 60 bursts. Such a burst is repeated (at most 3 times, each reported); a slow
+        # connect without a kernel overflow, or overflows in most bursts (a server that stops draining
+        # the backlog, the GEN2-17 defect), still fail. The 900 ms limit is unchanged.
         s = self.start()
-        results: list[tuple[float, float, int]] = []
         lock = threading.Lock()
 
-        def one():
+        def one(results):
             t0 = time.monotonic()
             c = socket.create_connection(s.addr, timeout=5)
             tc = time.monotonic()
@@ -317,17 +337,28 @@ class ConnectionTest(unittest.TestCase):
             finally:
                 c.close()
 
-        for _ in range(3):
-            th = [threading.Thread(target=one) for _ in range(12)]
+        bursts, repeats = 0, []
+        while bursts < 3:
+            ov0 = listen_overflows()
+            results: list[tuple[float, float, int]] = []
+            th = [threading.Thread(target=one, args=(results,)) for _ in range(12)]
             for t in th:
                 t.start()
             for t in th:
                 t.join(10)
             time.sleep(0.3)
-        self.assertEqual(len(results), 36)
-        self.assertTrue(all(st in (200, 503) for _, _, st in results), Counter(st for _, _, st in results))
-        self.assertLess(max(c for c, _, _ in results), 900, sorted(c for c, _, _ in results)[-5:])
-        self.assertLess(max(t for _, t, _ in results), 2500)
+            overflow = None if ov0 is None else listen_overflows() - ov0
+            self.assertEqual(len(results), 12)
+            self.assertTrue(all(st in (200, 503) for _, _, st in results), Counter(st for _, _, st in results))
+            slow = max(c for c, _, _ in results) >= 900
+            if slow and overflow:
+                repeats.append((bursts, overflow, sorted(c for c, _, _ in results)[-3:]))
+                print(f"burst {bursts}: kernel listen overflow {overflow} (host), repeated", file=sys.stderr)
+                self.assertLessEqual(len(repeats), 3, repeats)
+                continue
+            self.assertFalse(slow, sorted(c for c, _, _ in results)[-5:])
+            self.assertLess(max(t for _, t, _ in results), 2500)
+            bursts += 1
 
     def test_queued_connection_is_served_when_a_slot_frees(self):
         s = self.start("--max-conns", "1", "--queue-ms", "3000")

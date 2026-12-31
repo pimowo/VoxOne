@@ -80,7 +80,8 @@ class LevelsHttpTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(g["load"], {"status": "defaults", "reason": None})
         self.assertEqual(g["settings"], {"maxVolume": 75, "startupMode": "fixed", "startupVolume": 25, "lastVolume": 25,
-                                         "outputMode": "local", "encoderMode": "volume", "returnTimeoutS": 10})
+                                         "outputMode": "local", "encoderMode": "volume", "returnTimeoutS": 10,
+                                         "brightness": 100, "scrollSpeed": 40, "scrollPauseDs": 15})
         self.assertFalse((self.data / USER).exists())  # defaults need no file
         # startup "last", volume 40, MUTE; the debounced write keeps 40, MUTE is not stored.
         self.assertEqual(self.call(s, auth, "PATCH", "/api/v2/settings", {"startupMode": "last"})[0], 200)
@@ -197,6 +198,55 @@ class LevelsHttpTest(unittest.TestCase):
         self.assertEqual((self.data / "voxone/user.cfg.rejected").read_bytes(), garbage)
         _, _, g = s.json("GET", "/api/v2/settings")
         self.assertEqual((g["load"]["status"], g["settings"]["maxVolume"]), ("ok", 70))
+
+    # M5b: display settings and the revision precondition (a WWW tab or the local menu that saw an
+    # older revision gets 409 conflict, nothing is overwritten).
+    def test_settings_revision_conflict_and_display_keys(self):
+        s = self.start()
+        auth = self.admin(s)
+        _, _, g = s.json("GET", "/api/v2/settings")
+        rev = g["revision"]
+        self.assertEqual(g["limits"]["brightness"], {"min": 5, "max": 100})
+        self.assertIn("brightness", g["writableKeys"])
+        st, _, b = self.call(s, auth, "PATCH", "/api/v2/settings", {"brightness": 60, "revision": rev})
+        self.assertEqual(st, 200, b)
+        self.assertEqual(b["settings"]["settings"]["brightness"], 60)
+        self.assertEqual(b["settings"]["revision"], rev + 1)
+        st, _, b = self.call(s, auth, "PATCH", "/api/v2/settings", {"brightness": 30, "revision": rev})  # stale
+        self.assertEqual((st, b["error"]["code"]), (409, "conflict"))
+        _, _, g = s.json("GET", "/api/v2/settings")
+        self.assertEqual(g["settings"]["brightness"], 60)
+        for bad in ({"brightness": 4}, {"scrollSpeed": 121}, {"scrollPauseDs": 101}, {"revision": rev + 1},
+                    {"brightness": "60"}, {"revision": -1, "brightness": 50}):
+            st, _, b = self.call(s, auth, "PATCH", "/api/v2/settings", bad)
+            self.assertEqual(st, 400, (bad, b))
+        st, _, b = self.call(s, auth, "PATCH", "/api/v2/settings", {"scrollSpeed": 80, "scrollPauseDs": 0})
+        self.assertEqual(st, 200, b)  # no precondition: last write wins (old clients)
+        self.assertTrue((self.data / USER).read_bytes().startswith(b"VXUS\x02\x00"))
+
+    # M5b: SOFT_STANDBY from the API; GET, settings and volume do not wake; an explicit play does.
+    def test_standby_api_and_wake_by_play(self):
+        s = self.start()
+        auth = self.admin(s)
+        self.add_stations(s, auth, 2)
+        self.assertEqual(self.pb(s, auth, {"action": "play", "stationId": 1})[0], 202)
+        self.wait(s, lambda a: a["state"] in ("connecting", "playing", "retrying", "error"), "play started")
+        _, _, sysj = s.json("GET", "/api/v2/system")
+        self.assertEqual(sysj["power"]["state"], "on")
+        st, _, b = self.pb(s, auth, {"action": "standby"})
+        self.assertEqual((st, b["result"]), (200, "changed"))
+        self.assertEqual(self.pb(s, auth, {"action": "standby"})[2]["result"], "unchanged")
+        self.wait(s, lambda a: a["state"] == "idle", "audio stopped by standby")
+        s.json("GET", "/api/v2/system")
+        self.call(s, auth, "PATCH", "/api/v2/settings", {"brightness": 50})
+        self.pb(s, auth, {"action": "volume", "volume": 10})
+        _, _, sysj = s.json("GET", "/api/v2/system")
+        self.assertEqual(sysj["power"], {"state": "standby", "cause": "api"})
+        self.assertEqual(self.pb(s, auth, {"action": "play", "stationId": 2})[0], 202)
+        _, _, sysj = s.json("GET", "/api/v2/system")
+        self.assertEqual(sysj["power"], {"state": "on", "cause": "play"})
+        st, _, b = self.pb(s, auth, {"action": "standby", "x": 1})
+        self.assertEqual(st, 400, b)
 
 
 if __name__ == "__main__":

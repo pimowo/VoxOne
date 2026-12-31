@@ -23,5 +23,6 @@ WifiState wifiState();
 bool dropWifi(uint32_t ms);
 std::string wifiIp();  // empty when not connected
 int wifiRssi();        // dBm of the associated AP, 0 when not connected
+std::string wifiSsid();  // network name for the local INFORMACJE screen only (never logged)
 
 }  // namespace voxone::net

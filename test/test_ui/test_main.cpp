@@ -103,6 +103,36 @@ struct FakeServices : ui::UiPort {
     source = s;
     log.push_back(std::string("source-") + ui::sourceShort(s));
   }
+  // M5b: settings with the revision rule of LevelControl, power state
+  config::UserSettings settings;
+  uint32_t revision = 1;
+  bool standbyOn = false;
+  audio::LevelStatus applySettings(const audio::SettingsPatch& p) override {
+    if (p.expectedRevision && *p.expectedRevision != revision) {
+      log.push_back("settings-conflict");
+      return audio::LevelStatus::Conflict;
+    }
+    config::UserSettings n = settings;
+    if (p.brightness) n.brightness = static_cast<uint8_t>(*p.brightness);
+    if (p.maxVolume) n.maxVolume = static_cast<uint8_t>(*p.maxVolume);
+    if (p.startupVolume) n.startupVolume = static_cast<uint8_t>(*p.startupVolume);
+    if (p.returnTimeoutS) n.returnTimeoutS = static_cast<uint8_t>(*p.returnTimeoutS);
+    if (p.scrollSpeed) n.scrollSpeed = static_cast<uint8_t>(*p.scrollSpeed);
+    if (p.scrollPauseDs) n.scrollPauseDs = static_cast<uint8_t>(*p.scrollPauseDs);
+    if (p.outputMode) n.outputMode = *p.outputMode;
+    if (p.startupMode) n.startupMode = *p.startupMode;
+    if (p.encoderMode) n.encoderMode = *p.encoderMode;
+    if (n == settings) return audio::LevelStatus::Unchanged;
+    settings = n;
+    ++revision;
+    line = n.outputMode == config::OutputMode::Line;
+    log.push_back("settings");
+    return audio::LevelStatus::Changed;
+  }
+  void standby(bool on) override {
+    standbyOn = on;
+    log.push_back(on ? "standby" : "wake");
+  }
 
   ui::UiInput input() const {
     ui::UiInput in;
@@ -124,6 +154,16 @@ struct FakeServices : ui::UiPort {
     in.sources = sources;
     in.network = true;
     in.ip = "192.0.2.10";  // documentation range (RFC 5737)
+    in.settings = settings;
+    in.settingsRevision = revision;
+    in.standby = standbyOn;
+    in.returnTimeoutMs = static_cast<uint32_t>(settings.returnTimeoutS) * 1000u;
+    in.firmware = "2.0.7 (test)";
+    in.ssid = "LabNet";
+    in.rssi = -61;
+    in.heapFree = 120 * 1024;
+    in.psramFree = 7000 * 1024;
+    in.uptimeS = 3 * 3600 + 25 * 60;
     return in;
   }
   config::EncoderMode encoder = config::EncoderMode::Volume;
@@ -196,13 +236,13 @@ void test_player_volume_mode_row() {
   r.act(Action::DoubleClick);
   TEST_ASSERT_EQUAL(Screen::Sources, r.core.screen());
   const size_t before = r.svc.log.size();
-  const uint32_t ign = r.core.ignored();
   r.act(Action::Long);
-  r.act(Action::PowerDouble);  // PLAYER: MENU not in M5a
-  r.act(Action::PowerLong);    // SOFT_STANDBY not in M5a
+  TEST_ASSERT_EQUAL(Screen::Player, r.core.screen());
+  r.act(Action::PowerDouble);  // PLAYER: POWER-DWUKLIK opens MENU (M5b, UX-MNU-001)
+  TEST_ASSERT_EQUAL(Screen::Menu, r.core.screen());
+  r.act(Action::PowerClick);   // MENU: POWER-KLIK back to PLAYER
   TEST_ASSERT_EQUAL(Screen::Player, r.core.screen());
   TEST_ASSERT_EQUAL(before, r.svc.log.size());
-  TEST_ASSERT_EQUAL_UINT32(ign + 2, r.core.ignored());
 }
 
 void test_player_navigation_mode_row() {
@@ -282,8 +322,6 @@ void test_volume_screen_row_and_mute_view() {
   v = r.core.view(r.svc.input(), r.now);
   TEST_ASSERT_EQUAL_STRING("32%", v.center.c_str());
   TEST_ASSERT_EQUAL_UINT8(32, v.slider);
-  r.act(Action::PowerLong);  // standby not in M5a: ignored
-  TEST_ASSERT_EQUAL(Screen::Volume, r.core.screen());
 }
 
 void test_volume_ip_unknown() {
@@ -354,7 +392,6 @@ void test_station_list_pending_confirm() {
   const size_t n = r.svc.log.size();
   r.act(Action::DoubleClick);  // no action in STACJA
   r.act(Action::PowerDouble);
-  r.act(Action::PowerLong);
   TEST_ASSERT_EQUAL(n, r.svc.log.size());
   TEST_ASSERT_EQUAL(Screen::Stations, r.core.screen());
   r.act(Action::Click);
@@ -453,20 +490,27 @@ void test_sources_carousel() {
   TEST_ASSERT_EQUAL(Screen::Player, r.core.screen());
 }
 
-// Every action on every implemented screen: a sub-screen is entered only from PLAYER and only
-// PLAYER is reachable from a sub-screen (no direct jump between sub-screens).
+// Every action on every implemented screen: a sub-screen (MENU included) is entered only from
+// PLAYER and only PLAYER is reachable from a sub-screen (no direct jump between sub-screens);
+// POWER-DŁUGO is the one exception everywhere: SOFT_STANDBY (via GOODBYE).
 void test_no_forbidden_jumps() {
-  const Screen subs[] = {Screen::Volume, Screen::Stations, Screen::Sources};
+  const Screen subs[] = {Screen::Volume, Screen::Stations, Screen::Sources, Screen::Menu};
   for (Screen from : subs) {
     for (int a = 0; a < 8; ++a) {
       Rig r;
       if (from == Screen::Volume) r.act(Action::RotateRight);
       if (from == Screen::Stations) r.act(Action::Long);
       if (from == Screen::Sources) r.act(Action::DoubleClick);
+      if (from == Screen::Menu) r.act(Action::PowerDouble);
       TEST_ASSERT_EQUAL(from, r.core.screen());
-      r.act(static_cast<Action>(a));
+      const Action act = static_cast<Action>(a);
+      r.act(act);
       const Screen to = r.core.screen();
-      TEST_ASSERT_TRUE_MESSAGE(to == from || to == Screen::Player, ui::actionId(static_cast<Action>(a)));
+      if (act == Action::PowerLong) {
+        TEST_ASSERT_TRUE_MESSAGE(to == Screen::Goodbye, ui::actionId(act));
+      } else {
+        TEST_ASSERT_TRUE_MESSAGE(to == from || to == Screen::Player, ui::actionId(act));
+      }
     }
   }
 }
@@ -977,6 +1021,253 @@ void test_demo_feed() {
 
 }  // namespace
 
+// --- M5b: MENU, POWER, SOFT_STANDBY ---------------------------------------------------------
+
+void test_menu_opens_only_from_player_and_navigates_levels() {
+  Rig r;
+  r.act(Action::RotateRight);  // GŁOŚNOŚĆ
+  r.act(Action::PowerDouble);  // no MENU outside PLAYER
+  TEST_ASSERT_EQUAL(Screen::Volume, r.core.screen());
+  r.act(Action::PowerClick);
+  r.act(Action::PowerDouble);
+  TEST_ASSERT_EQUAL(Screen::Menu, r.core.screen());
+  ui::ViewModel v = r.core.view(r.svc.input(), r.now);
+  TEST_ASSERT_EQUAL_STRING("MENU", v.header.c_str());
+  TEST_ASSERT_EQUAL_STRING("Audio", v.center.c_str());
+  TEST_ASSERT_EQUAL_STRING("1/3", v.footerLeft.c_str());
+  r.act(Action::RotateLeft);  // edge: no wrap
+  TEST_ASSERT_EQUAL_STRING("1/3", r.core.view(r.svc.input(), r.now).footerLeft.c_str());
+  r.act(Action::RotateRight);
+  r.act(Action::RotateRight);
+  r.act(Action::RotateRight);
+  v = r.core.view(r.svc.input(), r.now);
+  TEST_ASSERT_EQUAL_STRING("Informacje", v.center.c_str());
+  TEST_ASSERT_EQUAL_STRING("3/3", v.footerLeft.c_str());
+  r.act(Action::Click);
+  v = r.core.view(r.svc.input(), r.now);
+  TEST_ASSERT_EQUAL_STRING("INFORMACJE", v.header.c_str());
+  TEST_ASSERT_EQUAL_STRING("Wersja: 2.0.7 (test)", v.center.c_str());
+  TEST_ASSERT_EQUAL_STRING("1/6", v.footerLeft.c_str());
+  std::string all;
+  for (int i = 0; i < 6; ++i) {
+    all += r.core.view(r.svc.input(), r.now).center + "\n";
+    r.act(Action::RotateRight);
+  }
+  TEST_ASSERT_TRUE(all.find("IP: 192.0.2.10") != std::string::npos);
+  TEST_ASSERT_TRUE(all.find("Sieć: LabNet, -61 dBm") != std::string::npos);
+  TEST_ASSERT_TRUE(all.find("Źródło: Radio internetowe") != std::string::npos);
+  TEST_ASSERT_TRUE(all.find("Pamięć: 120 KiB / PSRAM 7000 KiB") != std::string::npos);
+  TEST_ASSERT_TRUE(all.find("Czas pracy: 3 h 25 min") != std::string::npos);
+  TEST_ASSERT_TRUE(all.find("MAC") == std::string::npos);
+  const size_t n = r.svc.log.size();
+  r.act(Action::Click);  // read only: nothing
+  TEST_ASSERT_EQUAL(n, r.svc.log.size());
+  r.act(Action::DoubleClick);  // a level up, at the parent item
+  v = r.core.view(r.svc.input(), r.now);
+  TEST_ASSERT_EQUAL_STRING("MENU", v.header.c_str());
+  TEST_ASSERT_EQUAL_STRING("Informacje", v.center.c_str());
+  r.act(Action::Long);  // at the root: PLAYER
+  TEST_ASSERT_EQUAL(Screen::Player, r.core.screen());
+  TEST_ASSERT_EQUAL(n, r.svc.log.size());
+}
+
+void test_menu_edit_is_a_draft_with_preview() {
+  Rig r;
+  r.act(Action::PowerDouble);
+  r.act(Action::RotateRight);
+  r.act(Action::Click);  // WYŚWIETLACZ
+  ui::ViewModel v = r.core.view(r.svc.input(), r.now);
+  TEST_ASSERT_EQUAL_STRING("WYŚWIETLACZ", v.header.c_str());
+  TEST_ASSERT_EQUAL_STRING("Jasność: 100%", v.center.c_str());
+  r.act(Action::Click);  // edit
+  TEST_ASSERT_TRUE(r.core.editing());
+  r.act(Action::RotateLeft);
+  r.act(Action::RotateLeft);
+  v = r.core.view(r.svc.input(), r.now);
+  TEST_ASSERT_EQUAL_STRING("WYŚWIETLACZ • EDYCJA", v.header.c_str());
+  TEST_ASSERT_EQUAL_STRING("Jasność: 90%", v.center.c_str());
+  TEST_ASSERT_EQUAL_UINT8(90, v.brightness);           // live preview
+  TEST_ASSERT_EQUAL_UINT8(100, r.svc.settings.brightness);  // nothing saved (WWW sees 100)
+  r.act(Action::DoubleClick);  // the draft is dropped, the item stays (UXD-057)
+  TEST_ASSERT_FALSE(r.core.editing());
+  v = r.core.view(r.svc.input(), r.now);
+  TEST_ASSERT_EQUAL_UINT8(100, v.brightness);
+  TEST_ASSERT_EQUAL_STRING("WYŚWIETLACZ", v.header.c_str());
+  TEST_ASSERT_EQUAL_STRING("Jasność: 100%", v.center.c_str());
+  r.act(Action::Click);
+  for (int i = 0; i < 30; ++i) r.act(Action::RotateLeft, 20);  // clamped at the minimum
+  r.act(Action::Long);  // DŁUGO also drops it
+  TEST_ASSERT_EQUAL_UINT8(100, r.svc.settings.brightness);
+  r.act(Action::Click);
+  r.act(Action::RotateLeft);
+  r.act(Action::Click);  // KLIK saves and stays
+  TEST_ASSERT_FALSE(r.core.editing());
+  TEST_ASSERT_EQUAL(Screen::Menu, r.core.screen());
+  TEST_ASSERT_EQUAL_UINT8(95, r.svc.settings.brightness);
+  TEST_ASSERT_EQUAL_UINT8(95, r.core.view(r.svc.input(), r.now).brightness);
+  // edit, then POWER-KLIK: PLAYER, draft dropped
+  r.act(Action::Click);
+  r.act(Action::RotateLeft);
+  r.act(Action::PowerClick);
+  TEST_ASSERT_EQUAL(Screen::Player, r.core.screen());
+  TEST_ASSERT_EQUAL_UINT8(95, r.core.view(r.svc.input(), r.now).brightness);
+}
+
+void test_menu_timeout_drops_the_draft() {
+  Rig r;
+  r.act(Action::PowerDouble);
+  r.act(Action::RotateRight);
+  r.act(Action::Click);
+  r.act(Action::Click);
+  r.act(Action::RotateLeft);
+  r.wait(9000);  // 9 s: still editing
+  TEST_ASSERT_TRUE(r.core.editing());
+  r.act(Action::RotateLeft);  // a gesture restarts the count
+  r.wait(9900);
+  TEST_ASSERT_EQUAL(Screen::Menu, r.core.screen());
+  r.wait(200);
+  TEST_ASSERT_EQUAL(Screen::Player, r.core.screen());
+  TEST_ASSERT_FALSE(r.core.editing());
+  TEST_ASSERT_EQUAL_UINT8(100, r.svc.settings.brightness);
+  TEST_ASSERT_EQUAL_UINT8(100, r.core.view(r.svc.input(), r.now).brightness);
+}
+
+void test_menu_conflict_with_www_is_not_overwritten() {
+  Rig r;
+  r.act(Action::PowerDouble);
+  r.act(Action::RotateRight);
+  r.act(Action::Click);
+  r.act(Action::Click);  // edit brightness at revision 1
+  r.act(Action::RotateLeft);
+  audio::SettingsPatch www;  // another tab saves 50 in between (no precondition)
+  www.brightness = 50;
+  TEST_ASSERT_TRUE(r.svc.applySettings(www) == audio::LevelStatus::Changed);
+  r.act(Action::Click);
+  TEST_ASSERT_EQUAL_UINT8(50, r.svc.settings.brightness);  // the WWW value stays
+  ui::ViewModel v = r.core.view(r.svc.input(), r.now);
+  TEST_ASSERT_EQUAL_STRING("Zmieniono w WWW", v.overlay.c_str());
+  TEST_ASSERT_EQUAL_STRING("Jasność: 50%", v.center.c_str());  // immediate sync
+}
+
+void test_menu_audio_toggles_and_labels() {
+  Rig r;
+  r.act(Action::PowerDouble);
+  r.act(Action::Click);  // AUDIO
+  ui::ViewModel v = r.core.view(r.svc.input(), r.now);
+  TEST_ASSERT_EQUAL_STRING("AUDIO", v.header.c_str());
+  TEST_ASSERT_EQUAL_STRING("Tryb wyjścia: Lokalne", v.center.c_str());
+  TEST_ASSERT_EQUAL_STRING("1/5", v.footerLeft.c_str());
+  r.act(Action::RotateRight);
+  TEST_ASSERT_EQUAL_STRING("Maksymalna głośność: 75%", r.core.view(r.svc.input(), r.now).center.c_str());
+  r.act(Action::RotateLeft);
+  r.act(Action::Click);  // toggle: saved at once, stays
+  TEST_ASSERT_TRUE(r.svc.settings.outputMode == config::OutputMode::Line);
+  v = r.core.view(r.svc.input(), r.now);
+  TEST_ASSERT_EQUAL_STRING("Tryb wyjścia: LINE", v.center.c_str());
+  TEST_ASSERT_EQUAL_STRING("1/4", v.footerLeft.c_str());  // start value hidden in LINE
+  r.act(Action::RotateRight);
+  TEST_ASSERT_EQUAL_STRING("Poziom LINE: 75%", r.core.view(r.svc.input(), r.now).center.c_str());
+  r.act(Action::RotateRight);
+  r.act(Action::Click);  // startup mode fixed -> last
+  TEST_ASSERT_TRUE(r.svc.settings.startupMode == config::StartupMode::Last);
+  r.act(Action::RotateRight);
+  TEST_ASSERT_EQUAL_STRING("Tryb enkodera: Głośność", r.core.view(r.svc.input(), r.now).center.c_str());
+  r.act(Action::Click);
+  TEST_ASSERT_TRUE(r.svc.settings.encoderMode == config::EncoderMode::Navigation);
+  TEST_ASSERT_EQUAL(Screen::Menu, r.core.screen());
+}
+
+void test_power_long_enters_standby_from_every_screen() {
+  for (int start = 0; start < 5; ++start) {
+    Rig r;
+    if (start == 1) r.act(Action::RotateRight);   // GŁOŚNOŚĆ
+    if (start == 2) r.act(Action::Long);          // STACJA
+    if (start == 3) r.act(Action::DoubleClick);   // ŹRÓDŁA
+    if (start == 4) r.act(Action::PowerDouble);   // MENU
+    r.act(Action::PowerLong);
+    TEST_ASSERT_EQUAL(Screen::Goodbye, r.core.screen());
+    TEST_ASSERT_TRUE(r.svc.standbyOn);
+    TEST_ASSERT_FALSE(r.svc.selOpen);  // no pending highlight survives
+    TEST_ASSERT_TRUE(r.core.powerOnly());
+    ui::ViewModel v = r.core.view(r.svc.input(), r.now);
+    TEST_ASSERT_EQUAL_STRING("Do widzenia!", v.center.c_str());
+    TEST_ASSERT_FALSE(v.panelOff);
+    r.wait(1300);
+    TEST_ASSERT_EQUAL(Screen::Standby, r.core.screen());
+    TEST_ASSERT_TRUE(r.core.view(r.svc.input(), r.now).panelOff);
+    // only POWER: the rest is ignored, no audio, no screen
+    const size_t n = r.svc.log.size();
+    for (Action a : {Action::RotateLeft, Action::RotateRight, Action::Click, Action::DoubleClick, Action::Long,
+                     Action::PowerDouble, Action::PowerLong}) {
+      r.act(a);
+    }
+    TEST_ASSERT_EQUAL(n, r.svc.log.size());
+    TEST_ASSERT_EQUAL(Screen::Standby, r.core.screen());
+    TEST_ASSERT_FALSE(r.core.keyDoubleHasAction());
+    TEST_ASSERT_FALSE(r.core.powerDoubleHasAction());  // POWER-KLIK wakes without a window
+    r.act(Action::PowerClick);
+    TEST_ASSERT_EQUAL(Screen::Player, r.core.screen());
+    TEST_ASSERT_EQUAL_STRING("wake", r.last().c_str());
+    TEST_ASSERT_FALSE(r.svc.standbyOn);
+  }
+}
+
+void test_standby_follows_the_api_and_wake_by_play() {
+  Rig r;
+  r.act(Action::PowerDouble);
+  r.svc.standbyOn = true;  // API "standby"
+  r.wait(10);
+  TEST_ASSERT_EQUAL(Screen::Goodbye, r.core.screen());
+  r.wait(1300);
+  TEST_ASSERT_EQUAL(Screen::Standby, r.core.screen());
+  r.svc.standbyOn = false;  // an explicit play from WWW woke it
+  r.wait(10);
+  TEST_ASSERT_EQUAL(Screen::Player, r.core.screen());
+  TEST_ASSERT_FALSE(r.core.view(r.svc.input(), r.now).panelOff);
+}
+
+void test_double_window_only_where_double_acts() {
+  Rig r;
+  TEST_ASSERT_TRUE(r.core.keyDoubleHasAction());    // PLAYER: ŹRÓDŁA
+  TEST_ASSERT_TRUE(r.core.powerDoubleHasAction());  // PLAYER: MENU
+  r.act(Action::RotateRight);
+  TEST_ASSERT_FALSE(r.core.keyDoubleHasAction());
+  TEST_ASSERT_FALSE(r.core.powerDoubleHasAction());
+  r.act(Action::PowerClick);
+  r.act(Action::PowerDouble);
+  TEST_ASSERT_TRUE(r.core.keyDoubleHasAction());    // MENU: a level up
+  TEST_ASSERT_FALSE(r.core.powerDoubleHasAction());
+}
+
+void test_headless_power_rules() {
+  using H = ui::HeadlessPower;
+  TEST_ASSERT_TRUE(ui::headlessPower(Action::PowerClick, false, false) == H::ToggleMute);
+  TEST_ASSERT_TRUE(ui::headlessPower(Action::PowerClick, false, true) == H::None);  // LINE: no MUTE
+  TEST_ASSERT_TRUE(ui::headlessPower(Action::PowerLong, false, true) == H::Standby);
+  TEST_ASSERT_TRUE(ui::headlessPower(Action::PowerDouble, false, false) == H::None);  // no MENU
+  TEST_ASSERT_TRUE(ui::headlessPower(Action::PowerClick, true, false) == H::Wake);
+  TEST_ASSERT_TRUE(ui::headlessPower(Action::PowerLong, true, false) == H::None);
+  TEST_ASSERT_TRUE(ui::headlessPower(Action::RotateRight, false, false) == H::None);
+  TEST_ASSERT_TRUE(ui::headlessPower(Action::Click, false, false) == H::None);
+}
+
+void test_menu_and_standby_frames_render() {
+  std::vector<uint16_t> fb(480 * 320);
+  ui::Rgb565Canvas c(480, 320, fb.data());
+  ui::ColorRenderer cr(c);
+  Rig r;
+  r.act(Action::PowerDouble);
+  r.act(Action::RotateRight);
+  r.act(Action::Click);
+  r.act(Action::Click);
+  cr.render(r.core.view(r.svc.input(), r.now));
+  r.act(Action::PowerLong);
+  cr.render(r.core.view(r.svc.input(), r.now));
+  r.wait(1300);
+  cr.render(r.core.view(r.svc.input(), r.now));
+  for (uint16_t px : fb) TEST_ASSERT_EQUAL_HEX16(0, px);  // STANDBY: black, nothing stale
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_boot_takes_no_gestures);
@@ -1005,6 +1296,16 @@ int main() {
   RUN_TEST(test_renderers_redraw_only_changes);
   RUN_TEST(test_renderers_incremental_equals_full);
   RUN_TEST(test_color_vu_and_title_incremental);
+  RUN_TEST(test_menu_opens_only_from_player_and_navigates_levels);
+  RUN_TEST(test_menu_edit_is_a_draft_with_preview);
+  RUN_TEST(test_menu_timeout_drops_the_draft);
+  RUN_TEST(test_menu_conflict_with_www_is_not_overwritten);
+  RUN_TEST(test_menu_audio_toggles_and_labels);
+  RUN_TEST(test_power_long_enters_standby_from_every_screen);
+  RUN_TEST(test_standby_follows_the_api_and_wake_by_play);
+  RUN_TEST(test_double_window_only_where_double_acts);
+  RUN_TEST(test_headless_power_rules);
+  RUN_TEST(test_menu_and_standby_frames_render);
   RUN_TEST(test_renderer_makes_no_port_calls);
   RUN_TEST(test_canvas_clipping);
   RUN_TEST(test_demo_feed);

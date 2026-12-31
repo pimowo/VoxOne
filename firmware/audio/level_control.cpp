@@ -28,6 +28,8 @@ const char* levelStatusId(LevelStatus s) {
       return "storage_unavailable";
     case LevelStatus::StorageFailed:
       return "storage_failed";
+    case LevelStatus::Conflict:
+      return "conflict";
   }
   return "unknown";
 }
@@ -123,9 +125,16 @@ LevelOutcome LevelControl::update(const SettingsPatch& p, uint32_t) {
     out = static_cast<uint8_t>(*v);
     return true;
   };
+  if (p.expectedRevision && *p.expectedRevision != revision_) {
+    o.status = LevelStatus::Conflict;
+    return o;
+  }
   if (!range(p.maxVolume, config::kMaxVolumeMin, config::kVolumeMax, "maxVolume", next.maxVolume) ||
       !range(p.startupVolume, 0, config::kVolumeMax, "startupVolume", next.startupVolume) ||
-      !range(p.returnTimeoutS, 0, config::kReturnTimeoutMaxS, "returnTimeoutS", next.returnTimeoutS)) {
+      !range(p.returnTimeoutS, 0, config::kReturnTimeoutMaxS, "returnTimeoutS", next.returnTimeoutS) ||
+      !range(p.brightness, config::kBrightnessMin, config::kBrightnessMax, "brightness", next.brightness) ||
+      !range(p.scrollSpeed, config::kScrollSpeedMin, config::kScrollSpeedMax, "scrollSpeed", next.scrollSpeed) ||
+      !range(p.scrollPauseDs, 0, config::kScrollPauseMaxDs, "scrollPauseDs", next.scrollPauseDs)) {
     return o;
   }
   if (p.startupMode) next.startupMode = *p.startupMode;
@@ -151,6 +160,7 @@ LevelOutcome LevelControl::update(const SettingsPatch& p, uint32_t) {
       return o;
   }
   if (next.startupMode == StartupMode::Last) lastDirty_ = false;
+  ++revision_;
   const bool modeChanged = next.outputMode != cur.outputMode;
   const bool wasMuted = muted_;
   if (modeChanged) muted_ = false;  // entering LINE ends MUTE; leaving it restores without MUTE
@@ -186,7 +196,13 @@ LevelView LevelControl::view() const {
   v.lastSavePending = lastDirty_;
   v.lastSaves = lastSaves_;
   v.lastSaveFailures = lastSaveFailures_;
+  v.revision = revision_;
   return v;
+}
+
+uint32_t LevelControl::revision() const {
+  std::lock_guard<std::mutex> g(lock_);
+  return revision_;
 }
 
 config::UserSettings LevelControl::settings() const {

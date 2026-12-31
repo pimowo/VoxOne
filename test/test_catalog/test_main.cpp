@@ -125,7 +125,8 @@ void test_status_reflects_built_mechanisms() {
     if (it.maturity == Maturity::Supported) supported.insert(it.id);
   }
   for (size_t i = 0; i < built.count; ++i) TEST_ASSERT_TRUE(used.count(built.ids[i]) == 1);
-  TEST_ASSERT_TRUE((supported == std::set<std::string>{"st7796s_480x320", "pcm5102a", "audio_none", "input_none"}));
+  TEST_ASSERT_TRUE((supported == std::set<std::string>{"st7796s_480x320", "pcm5102a", "audio_none", "ec11", "buttons3",
+                                                       "input_none", "soft_standby"}));
 }
 
 void test_bench_capabilities_and_defaults() {
@@ -133,14 +134,16 @@ void test_bench_capabilities_and_defaults() {
   const Selection d = defaultSelection(ctx);
   TEST_ASSERT_EQUAL_STRING("st7796s_480x320", d.slot(Slot::Display).c_str());
   TEST_ASSERT_EQUAL_STRING("pcm5102a", d.slot(Slot::AudioOut).c_str());  // supported + fitted
-  TEST_ASSERT_EQUAL_STRING("input_none", d.slot(Slot::Input).c_str());     // EC11: planned
-  TEST_ASSERT_EQUAL_STRING("", d.slot(Slot::Power).c_str());              // no power mode exists
+  TEST_ASSERT_EQUAL_STRING("ec11", d.slot(Slot::Input).c_str());           // M5b: built + fitted on L0
+  TEST_ASSERT_EQUAL_STRING("soft_standby", d.slot(Slot::Power).c_str());  // M5b
   TEST_ASSERT_TRUE(d.options.empty());
   std::set<std::string> caps;
   for (size_t i = 0; i < real().count; ++i) {
     if (availability(ctx, real().items[i], d).available()) caps.insert(real().items[i].id);
   }
-  TEST_ASSERT_TRUE((caps == std::set<std::string>{"st7796s_480x320", "pcm5102a", "audio_none", "input_none"}));
+  TEST_ASSERT_TRUE((caps == std::set<std::string>{"st7796s_480x320", "pcm5102a", "audio_none", "ec11", "buttons3",
+                                                  "input_none", "soft_standby"}));
+  TEST_ASSERT_TRUE(checkSelect(ctx, d, Slot::Input, "input_none") == SetResult::Changed);
   // audio_none stays a deliberate logical choice
   TEST_ASSERT_TRUE(checkSelect(ctx, d, Slot::AudioOut, "audio_none") == SetResult::Changed);
 }
@@ -148,7 +151,7 @@ void test_bench_capabilities_and_defaults() {
 void test_planned_is_never_a_capability() {
   const Selection none;
   TEST_ASSERT_TRUE(availability(kCtx, fake("a_plan"), none).reason == Unavailable::Planned);
-  for (const char* id : {"max98357a_mono", "ssd1322_256x64", "ec11", "sd_card", "soft_standby"}) {
+  for (const char* id : {"max98357a_mono", "ssd1322_256x64", "sd_card", "rtc_ds3231"}) {
     TEST_ASSERT_TRUE_MESSAGE(availability(benchContext(), *findItem(real(), id), none).reason == Unavailable::Planned,
                              id);
   }

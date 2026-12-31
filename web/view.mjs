@@ -54,7 +54,7 @@ export function validateConfig(c) {
     if (!validSelection(c[k])) errors.push(`konfiguracja: ${k}`);
   }
   if (!isBool(c.restartRequired) || !isBool(c.writable)) errors.push('konfiguracja: flagi');
-  if (!Array.isArray(c.writableKeys) || !c.writableKeys.every((k) => k === 'audio_out')) {
+  if (!Array.isArray(c.writableKeys) || !c.writableKeys.every((k) => k === 'audio_out' || k === 'input')) {
     errors.push('konfiguracja: writableKeys');
   }
   if (!Array.isArray(c.issues)) errors.push('konfiguracja: issues');

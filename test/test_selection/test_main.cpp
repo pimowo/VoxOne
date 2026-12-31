@@ -718,9 +718,10 @@ void test_api_settings_read_write_and_validation() {
   // Public read (no secrets), no write without session + CSRF + same origin.
   const api::Response g = r.call("GET", "/api/v2/settings");
   TEST_ASSERT_EQUAL(200, g.status);
-  TEST_ASSERT_TRUE(has(g, "\"format\":{\"magic\":\"VXUS\",\"version\":1},\"load\":{\"status\":\"defaults\",\"reason\":null}"));
+  TEST_ASSERT_TRUE(has(g, "\"format\":{\"magic\":\"VXUS\",\"version\":2},\"load\":{\"status\":\"defaults\",\"reason\":null},\"revision\":1"));
   TEST_ASSERT_TRUE(has(g, "\"settings\":{\"maxVolume\":75,\"startupMode\":\"fixed\",\"startupVolume\":25,\"lastVolume\":25,"
-                          "\"outputMode\":\"local\",\"encoderMode\":\"volume\",\"returnTimeoutS\":10}"));
+                          "\"outputMode\":\"local\",\"encoderMode\":\"volume\",\"returnTimeoutS\":10,"
+                          "\"brightness\":100,\"scrollSpeed\":40,\"scrollPauseDs\":15}"));
   TEST_ASSERT_TRUE(has(g, "\"maxVolumeLabel\":\"Maksymalna głośność\""));
   TEST_ASSERT_TRUE(has(g, "\"restartRequired\":false,\"writable\":true"));
   bool noStore = false;
@@ -780,7 +781,7 @@ void test_api_settings_read_write_and_validation() {
       "\"returnTimeoutS\":20}");
   TEST_ASSERT_EQUAL(200, ok.status);
   TEST_ASSERT_TRUE(has(ok, "\"settings\":{\"maxVolume\":60,\"startupMode\":\"last\",\"startupVolume\":30,\"lastVolume\":25,"
-                           "\"outputMode\":\"local\",\"encoderMode\":\"navigation\",\"returnTimeoutS\":20}"));
+                           "\"outputMode\":\"local\",\"encoderMode\":\"navigation\",\"returnTimeoutS\":20,\"brightness\":100"));
   TEST_ASSERT_TRUE(r.fs.files.count("/voxone/user.cfg") == 1);
   const int w = r.fs.writes;
   const api::Response same = r.settingsPatch("{\"maxVolume\":60}");

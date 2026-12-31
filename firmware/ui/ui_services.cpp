@@ -35,7 +35,10 @@ UiInput buildInput(const Services& s, const audio::Snapshot& snap, const NetInfo
     in.line = !lv.volumeAdjustable;
     in.encoder = lv.encoderEffective;
     in.returnTimeoutMs = s.levels->returnTimeoutMs();
+    in.settings = lv.settings;
+    in.settingsRevision = lv.revision;
   }
+  in.standby = s.power != nullptr && s.power->standby();
   if (s.player != nullptr && s.stations != nullptr) {
     const radio::StationList& list = s.stations->list();
     const radio::NowPlaying np = s.player->nowPlaying(snap, list);
@@ -107,6 +110,22 @@ void ServicePort::selectionCancel() {
   if (s_.player == nullptr) return;
   const radio::SelectOutcome r = s_.player->cancel(kSource, now(), timeout());
   last_ = std::string("cancel ") + radio::selectStatusId(r.status);
+}
+
+audio::LevelStatus ServicePort::applySettings(const audio::SettingsPatch& p) {
+  if (s_.levels == nullptr) return audio::LevelStatus::StorageUnavailable;
+  const audio::LevelOutcome r = s_.levels->update(p, now());
+  last_ = std::string("settings ") + audio::levelStatusId(r.status) + (r.field ? std::string(" field=") + r.field : "");
+  return r.status;
+}
+
+void ServicePort::standby(bool on) {
+  if (s_.power == nullptr) {
+    last_ = "standby unavailable";
+    return;
+  }
+  const bool changed = on ? s_.power->enter(core::PowerCause::Button, now()) : s_.power->wake(core::PowerCause::Button, now());
+  last_ = std::string(on ? "standby " : "wake ") + (changed ? "changed" : "unchanged");
 }
 
 void ServicePort::selectSource(core::Source s) {

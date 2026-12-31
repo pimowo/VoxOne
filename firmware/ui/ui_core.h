@@ -9,9 +9,11 @@
 // (radio::RadioPlayer, audio::LevelControl), so the rules (limit, MUTE, LINE, pending selection,
 // no reload of the station that plays) exist once, in CORE.
 //
-// Implemented screens: BOOT, PLAYER, GŁOŚNOŚĆ, STACJA, ŹRÓDŁA. Prepared (model and renderer only,
-// not reachable by gestures in M5a): MENU, ERROR, UPDATE, GOODBYE. POWER-DWUKLIK (MENU) and
-// POWER-DŁUGO (SOFT_STANDBY) have no effect until those stages exist.
+// Implemented screens: BOOT, PLAYER, GŁOŚNOŚĆ, STACJA, ŹRÓDŁA (M5a), MENU, GOODBYE and STANDBY
+// (M5b). Prepared (model and renderer only): ERROR, UPDATE (a layout, never a working update).
+// MENU edits a draft: a preview (brightness) is part of the view model only; KLIK saves through
+// the same LevelControl update as PATCH /api/v2/settings, with the settings revision seen when the
+// edit started, so a change from a WWW tab in between is refused (conflict), never overwritten.
 #pragma once
 
 #include <cstdint>
@@ -19,6 +21,7 @@
 #include <vector>
 
 #include "audio/audio_engine.h"
+#include "audio/level_control.h"
 #include "config/user_settings.h"
 #include "core/selection_session.h"
 #include "ui/vu_filter.h"
@@ -38,7 +41,7 @@ enum class Action : uint8_t {
 const char* actionId(Action a);
 bool parseAction(const char* text, Action& out);  // "rotl", "rotr", "click", "double", "long", "pclick", "pdouble", "plong"
 
-enum class Screen : uint8_t { Boot, Player, Volume, Stations, Sources, Menu, Error, Update, Goodbye };
+enum class Screen : uint8_t { Boot, Player, Volume, Stations, Sources, Menu, Error, Update, Goodbye, Standby };
 const char* screenId(Screen s);
 
 // Copy of the services' state (taken under the owner's locks).
@@ -82,6 +85,16 @@ struct UiInput {
   std::string setupCode;        // display only (UX-SEC-001): never in toText()/logs
   bool demo = false;            // synthetic feed (M0 display tester): marked on screen
   std::string firmware;         // boot splash: "2.0.6 (build)" (VERSIONING: the TFT shows the build)
+  // M5b: settings as stored (the menu's values), their revision (conflict check) and power state
+  config::UserSettings settings;
+  uint32_t settingsRevision = 0;
+  bool standby = false;         // core::PowerState (local POWER, API standby / wake by play)
+  // INFORMACJE (read only; no MAC, no serial numbers)
+  std::string ssid;             // "" = no network
+  int rssi = 0;
+  uint32_t heapFree = 0;
+  uint32_t psramFree = 0;
+  uint32_t uptimeS = 0;
 };
 
 // Commands to the CORE services (device: the same calls as the API; host: a recording fake).
@@ -98,6 +111,9 @@ class UiPort {
   virtual void selectionConfirm() = 0;       // plays the highlight; the playing one is not reloaded
   virtual void selectionCancel() = 0;
   virtual void selectSource(core::Source s) = 0;  // no-op for the active source (UX-SRC-003)
+  // M5b. Settings: the same update as PATCH /api/v2/settings (expectedRevision set by the menu).
+  virtual audio::LevelStatus applySettings(const audio::SettingsPatch&) { return audio::LevelStatus::Unchanged; }
+  virtual void standby(bool) {}                   // true: SOFT_STANDBY; false: wake (local POWER)
 };
 
 struct UiConfig {
@@ -108,6 +124,7 @@ struct UiConfig {
   uint8_t step2After = 4;
   uint8_t step5After = 8;
   VuConfig vu;
+  uint32_t goodbyeMs = 1200;      // goodbye before the panel goes dark (UX-PWR-001)
 };
 
 // Screen content for the presentation of every class (UI_CORE §4). Deterministic: the same input,
@@ -144,6 +161,12 @@ struct ViewModel {
   // overlay (short message), "" = none
   std::string overlay;
   std::string setupCode;      // display only
+  // M5b: display settings (menu preview included) and the power state of the panel
+  uint8_t brightness = 100;   // % backlight; while the menu edits it, the draft (preview)
+  uint32_t scrollPxPerS = 40;
+  uint32_t scrollPauseMs = 1500;
+  bool panelOff = false;      // STANDBY: cleared, backlight and panel off
+  bool centerPrivate = false; // the center shows the network name: toText() redacts it
 
   std::string toText() const;  // golden / VXUI1 dump (setup code redacted)
 };
@@ -161,6 +184,13 @@ class UiCore {
   ViewModel view(const UiInput& in, uint32_t nowMs) const;
 
   Screen screen() const { return screen_; }
+  // Whether a double of the button has an action on the current screen (UX-INP-005): the input
+  // layer waits for the double window only then.
+  bool keyDoubleHasAction() const { return screen_ == Screen::Player || screen_ == Screen::Menu; }
+  bool powerDoubleHasAction() const { return screen_ == Screen::Player; }
+  // Only POWER is active (GOODBYE / STANDBY): the input layer masks the rest.
+  bool powerOnly() const { return screen_ == Screen::Goodbye || screen_ == Screen::Standby; }
+  bool editing() const { return screen_ == Screen::Menu && editing_; }
   uint32_t ignored() const { return ignored_; }  // gestures without an action (UX-GEN-001)
   // Prepared screens (not reachable by gestures in M5a): shown by the owner (goodbye, error).
   void showSystem(Screen s, const std::string& text, uint32_t nowMs);
@@ -173,6 +203,10 @@ class UiCore {
   void open(Screen s, uint32_t nowMs);
   void message(const char* text, uint32_t nowMs);
   int volumeStep(int dir, uint32_t nowMs);
+  void menuAction(Action a, const UiInput& in, uint32_t nowMs);
+  void menuCommit(const audio::SettingsPatch& p, uint32_t revision, uint32_t nowMs);
+  void menuView(ViewModel& v, const UiInput& in) const;
+  void goodbye(uint32_t nowMs);
 
   UiPort& port_;
   UiConfig cfg_;
@@ -193,7 +227,21 @@ class UiCore {
   std::string systemText_;
   uint32_t ignored_ = 0;
   VuFilter vu_;
+  // MENU (M5b)
+  uint8_t menuLevel_ = 0;        // 0 root, 1 AUDIO, 2 WYŚWIETLACZ, 3 INFORMACJE
+  int menuIndex_ = 0;
+  int menuParentIndex_ = 0;
+  bool editing_ = false;
+  int draft_ = 0;
+  uint32_t editRevision_ = 0;
+  // SOFT_STANDBY (M5b)
+  uint32_t goodbyeUntilMs_ = 0;
 };
+
+// display=NONE (UX-INP-007): no UI Core; POWER alone. KLIK = MUTE/UNMUTE with the local output
+// (none in LINE) or wake from standby; DŁUGO = SOFT_STANDBY; DWUKLIK has no action.
+enum class HeadlessPower : uint8_t { None, ToggleMute, Standby, Wake };
+HeadlessPower headlessPower(Action a, bool standby, bool line);
 
 // Polish texts (UX-GEN-003).
 const char* sourceName(core::Source s);

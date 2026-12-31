@@ -7,7 +7,9 @@ namespace voxone {
 namespace {
 
 // Confirmed on L0: the ST7796S panel (M2a) and the PCM5102A DAC used by the VOX-GEN2-02 spike.
-constexpr const char* kFitted[] = {"st7796s_480x320", "pcm5102a"};
+// The L0 PCB has the local input connector (A/B/KEY, HARDWARE_TARGETS: EC11 or Buttons3); whether
+// a module is plugged in is detected at start (input/input_esp.h presence probe).
+constexpr const char* kFitted[] = {"st7796s_480x320", "pcm5102a", "ec11", "buttons3"};
 
 constexpr BoardDescriptor kVoxoneBench = {
     .name = "voxone-bench",
@@ -26,6 +28,17 @@ constexpr BoardDescriptor kVoxoneBench = {
             .defaultRotation = gfx::rotate180(gfx::Rotation::Landscape),
         },
     .audioOut = {.bclk = 5, .lrck = 6, .dout = 4},
+    // DevKit L0/M0 local input (HARDWARE_TARGETS): A41 B40 KEY39, POWER GPIO42. Whether a module
+    // is wired on this bench is a separate, physical question (docs/HIL_LAB.md).
+    .input = {.a = 41,
+              .b = 40,
+              .key = 39,
+              .power = 42,
+              .encoderReverse = false,
+              .encoderRestBoth = false,
+              .activeLow = true,
+              .powerActiveLow = true,
+              .powerPullup = true},
     .fitted = kFitted,
     .fittedCount = sizeof(kFitted) / sizeof(kFitted[0]),
 };

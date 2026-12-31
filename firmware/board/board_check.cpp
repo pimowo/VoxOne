@@ -30,6 +30,8 @@ BoardCheck checkBoard(const BoardDescriptor& b) {
       {"panel.dc", b.panel.dc, true},           {"panel.rst", b.panel.rst, false},
       {"panel.backlight", b.panel.backlight, false}, {"audio.bclk", b.audioOut.bclk, true},
       {"audio.lrck", b.audioOut.lrck, true},    {"audio.dout", b.audioOut.dout, true},
+      {"input.a", b.input.a, false},            {"input.b", b.input.b, false},
+      {"input.key", b.input.key, false},        {"input.power", b.input.power, false},
   };
   constexpr size_t kCount = sizeof(signals) / sizeof(signals[0]);
 

@@ -274,7 +274,8 @@ void test_router_config_write() {
   };
   TEST_ASSERT_EQUAL(400, put("{\"audio_out\":\"max98357a_mono\"}").status);
   TEST_ASSERT_EQUAL(400, put("{\"audio_out\":\"pcm5102a\",\"x\":\"y\"}").status);
-  TEST_ASSERT_EQUAL(400, put("{\"input\":\"input_none\"}").status);
+  TEST_ASSERT_EQUAL(400, put("{\"input\":\"input_none\",\"audio_out\":\"pcm5102a\"}").status);  // one key
+  TEST_ASSERT_EQUAL(400, put("{\"input\":\"st7796s_480x320\"}").status);  // not an input
   TEST_ASSERT_TRUE(r.fs.files == files);
   const api::Response ok = put("{\"audio_out\":\"audio_none\"}");
   TEST_ASSERT_EQUAL(200, ok.status);

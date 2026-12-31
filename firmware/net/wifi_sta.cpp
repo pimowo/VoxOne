@@ -120,4 +120,12 @@ int wifiRssi() {
   return ap.rssi;
 }
 
+std::string wifiSsid() {
+  if (wifiState() != WifiState::Connected) return {};
+  wifi_ap_record_t ap{};
+  if (esp_wifi_sta_get_ap_info(&ap) != ESP_OK) return {};
+  const size_t n = strnlen(reinterpret_cast<const char*>(ap.ssid), sizeof(ap.ssid));
+  return std::string(reinterpret_cast<const char*>(ap.ssid), n);
+}
+
 }  // namespace voxone::net

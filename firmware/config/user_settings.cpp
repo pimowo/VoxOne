@@ -12,9 +12,23 @@ namespace {
 
 constexpr char kMagic[4] = {'V', 'X', 'U', 'S'};
 
-enum Key : size_t { kMax, kStartupMode, kStartupVolume, kLast, kOutput, kEncoder, kTimeout, kKeyCount };
-constexpr const char* kKeys[kKeyCount] = {"max_volume",  "startup_mode", "startup_volume",  "last_volume",
-                                          "output_mode", "encoder_mode", "return_timeout_s"};
+enum Key : size_t {
+  kMax,
+  kStartupMode,
+  kStartupVolume,
+  kLast,
+  kOutput,
+  kEncoder,
+  kTimeout,
+  kV1KeyCount,  // format v1 ends here
+  kBrightness = kV1KeyCount,
+  kScrollSpeed,
+  kScrollPause,
+  kKeyCount
+};
+constexpr const char* kKeys[kKeyCount] = {"max_volume",  "startup_mode", "startup_volume",   "last_volume",
+                                          "output_mode", "encoder_mode", "return_timeout_s", "brightness",
+                                          "scroll_speed", "scroll_pause_ds"};
 
 void put16(std::string& b, uint16_t v) {
   b.push_back(static_cast<char>(v & 0xFF));
@@ -93,7 +107,9 @@ bool validSettings(const UserSettings& s) {
          s.lastVolume <= kVolumeMax && s.returnTimeoutS <= kReturnTimeoutMaxS &&
          (s.startupMode == StartupMode::Fixed || s.startupMode == StartupMode::Last) &&
          (s.outputMode == OutputMode::Local || s.outputMode == OutputMode::Line) &&
-         (s.encoderMode == EncoderMode::Volume || s.encoderMode == EncoderMode::Navigation);
+         (s.encoderMode == EncoderMode::Volume || s.encoderMode == EncoderMode::Navigation) &&
+         s.brightness >= kBrightnessMin && s.brightness <= kBrightnessMax && s.scrollSpeed >= kScrollSpeedMin &&
+         s.scrollSpeed <= kScrollSpeedMax && s.scrollPauseDs <= kScrollPauseMaxDs;
 }
 
 std::string encodeUserSettings(const UserSettings& s) {
@@ -101,7 +117,8 @@ std::string encodeUserSettings(const UserSettings& s) {
   const std::string values[kKeyCount] = {std::to_string(s.maxVolume),     startupModeId(s.startupMode),
                                          std::to_string(s.startupVolume), std::to_string(s.lastVolume),
                                          outputModeId(s.outputMode),      encoderModeId(s.encoderMode),
-                                         std::to_string(s.returnTimeoutS)};
+                                         std::to_string(s.returnTimeoutS), std::to_string(s.brightness),
+                                         std::to_string(s.scrollSpeed),    std::to_string(s.scrollPauseDs)};
   std::string payload;
   for (size_t i = 0; i < kKeyCount; ++i) payload += std::string(kKeys[i]) + "=" + values[i] + "\n";
   std::string file(kMagic, sizeof(kMagic));
@@ -120,7 +137,10 @@ DecodeError decodeUserSettings(const std::string& file, UserSettings& out) {
     return DecodeError::BadMagic;
   }
   if (file.size() < kHeaderSize) return DecodeError::Truncated;
-  if (get(file, 4, 2) != kUserVersion) return DecodeError::UnsupportedVersion;
+  const uint32_t version = get(file, 4, 2);
+  if (version != 1 && version != kUserVersion) return DecodeError::UnsupportedVersion;
+  // v1 (2.0.4-2.0.6) has no display keys: they take their defaults
+  const size_t keyCount = version == 1 ? kV1KeyCount : kKeyCount;
   if (get(file, 6, 2) != kHeaderSize) return DecodeError::BadHeader;
   const uint32_t len = get(file, 8, 4);
   if (len > kUserMaxPayload) return DecodeError::TooLarge;
@@ -142,8 +162,8 @@ DecodeError decodeUserSettings(const std::string& file, UserSettings& out) {
     const std::string key = line.substr(0, eq);
     const std::string v = line.substr(eq + 1);
     size_t k = 0;
-    while (k < kKeyCount && key != kKeys[k]) ++k;
-    if (k == kKeyCount || seen[k]) return DecodeError::BadStructure;
+    while (k < keyCount && key != kKeys[k]) ++k;
+    if (k == keyCount || seen[k]) return DecodeError::BadStructure;
     seen[k] = true;
     bool ok = false;
     switch (k) {
@@ -165,14 +185,23 @@ DecodeError decodeUserSettings(const std::string& file, UserSettings& out) {
       case kEncoder:
         ok = parseEncoderMode(v, s.encoderMode);
         break;
-      default:
+      case kTimeout:
         ok = parseSmall(v, kReturnTimeoutMaxS, s.returnTimeoutS);
+        break;
+      case kBrightness:
+        ok = parseSmall(v, kBrightnessMax, s.brightness) && s.brightness >= kBrightnessMin;
+        break;
+      case kScrollSpeed:
+        ok = parseSmall(v, kScrollSpeedMax, s.scrollSpeed) && s.scrollSpeed >= kScrollSpeedMin;
+        break;
+      default:
+        ok = parseSmall(v, kScrollPauseMaxDs, s.scrollPauseDs);
         break;
     }
     if (!ok) return DecodeError::BadStructure;
   }
-  for (bool b : seen) {
-    if (!b) return DecodeError::BadStructure;
+  for (size_t k = 0; k < keyCount; ++k) {
+    if (!seen[k]) return DecodeError::BadStructure;
   }
   out = s;
   return DecodeError::None;

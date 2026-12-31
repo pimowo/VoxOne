@@ -46,6 +46,7 @@
 #include "audio/audio_engine.h"
 #include "audio/level_control.h"
 #include "config/user_settings.h"
+#include "core/power_state.h"
 #include "core/selection_session.h"
 #include "radio/radio_player.h"
 #include "radio/station_store.h"
@@ -275,6 +276,16 @@ int main(int argc, char** argv) {
       }
     }
   });
+  // SOFT_STANDBY (M5b) with the device's hooks: entering saves last volume and stops the player.
+  voxone::core::PowerState power({[&](uint32_t now) {
+                                    levels.standby(now);
+                                    player.stop();
+                                    std::fprintf(stderr, "POWER state=standby\n");
+                                  },
+                                  [&](uint32_t now) {
+                                    levels.wake(now);
+                                    std::fprintf(stderr, "POWER state=on\n");
+                                  }});
   const voxone::api::ServiceStates services{"absent", "ready", "absent", "absent"};
   const voxone::api::Sources src{ctx,
                                  settings,
@@ -300,7 +311,8 @@ int main(int argc, char** argv) {
                                  &levels,
                                  [source] { return source; },
                                  &ws,
-                                 &search};
+                                 &search,
+                                 &power};
   voxone::api::FeedConfig feedCfg;
   feedCfg.meterMs = argValue(argc, argv, "--ws-meter-ms", feedCfg.meterMs);
   feedCfg.systemMs = argValue(argc, argv, "--ws-system-ms", feedCfg.systemMs);

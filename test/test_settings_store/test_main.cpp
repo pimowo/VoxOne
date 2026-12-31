@@ -165,14 +165,14 @@ void test_stored_planned_value_is_not_enabled() {
   MemoryFs fs;
   Selection stored = defaultSelection(ctx());
   stored.slot(Slot::AudioOut) = "max98357a_mono";
-  stored.slot(Slot::Input) = "ec11";
+  stored.slot(Slot::Input) = "no_such_input";
   stored.options = {"sd_card"};
   fs.files[kFile] = encodeConfig(stored);
   SettingsStore s(ctx(), &fs, kDir);
   s.load();
   TEST_ASSERT_EQUAL_STRING("ok", loadStatusId(s.loadStatus()));
   TEST_ASSERT_EQUAL_STRING("pcm5102a", s.effective().slot(Slot::AudioOut).c_str());  // default
-  TEST_ASSERT_EQUAL_STRING("input_none", s.effective().slot(Slot::Input).c_str());
+  TEST_ASSERT_EQUAL_STRING("ec11", s.effective().slot(Slot::Input).c_str());  // the default (M5b)
   TEST_ASSERT_TRUE(s.effective().options.empty());
   TEST_ASSERT_EQUAL(3, s.issues().size());
   TEST_ASSERT_EQUAL(0, fs.writes);
@@ -276,7 +276,7 @@ void test_bench_rejects_planned_choices_without_writing() {
   TEST_ASSERT_TRUE(s.select(Slot::Display, "ssd1322_256x64") == SetResult::Planned);
   TEST_ASSERT_TRUE(s.select(Slot::Display, "st7789_240x320") == SetResult::UnknownId);
   TEST_ASSERT_TRUE(s.select(Slot::Display, "gc9a01a_240x240") == SetResult::UnknownId);  // post-Stable
-  TEST_ASSERT_TRUE(s.select(Slot::Power, "soft_standby") == SetResult::Planned);
+  TEST_ASSERT_TRUE(s.select(Slot::Power, "mute_only") == SetResult::Planned);
   TEST_ASSERT_TRUE(s.setOption("sd_card", true) == SetResult::Planned);
   TEST_ASSERT_TRUE(s.setOption("ir_receiver", true) == SetResult::UnknownId);  // post-Stable
   TEST_ASSERT_EQUAL(w, fs.writes);

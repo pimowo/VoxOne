@@ -124,6 +124,9 @@ void ColorRenderer::render(const ViewModel& vm) {
     case Screen::Boot:
     case Screen::Goodbye: boot(vm); break;
     case Screen::Player: player(vm); break;
+    case Screen::Standby:  // all black: no stale image when the panel comes back (UX-PWR-001)
+      if (region(kCenter, 1, Rect{0, 0, kW, kH})) c_.fill(Rect{0, 0, kW, kH}, Rgb{0, 0, 0});
+      break;
     default: threeZone(vm); break;
   }
   c_.resetClip();
@@ -254,7 +257,7 @@ bool ColorRenderer::title(const ViewModel& vm) {
   const Rect& r = kTitleR;
   const bool changed = !valid_ || !titleDrawn_ || vm.title != stripText_;
   const int tw = changed ? textWidth(kR28, vm.title) : stripTextW_;
-  const int off = marqueeOffset(tw, r.w, vm.nowMs - vm.titleSinceMs, kScrollPxPerS, kScrollPauseMs);
+  const int off = marqueeOffset(tw, r.w, vm.nowMs - vm.titleSinceMs, vm.scrollPxPerS, vm.scrollPauseMs);
   if (!changed && off == titleOff_) return false;
   ++stats_.regionsDrawn;
   if (changed) {
@@ -328,7 +331,7 @@ void ColorRenderer::threeZone(const ViewModel& vm) {
     ckey = Key().add(vm.center).add(vm.slider).value();
   } else {
     const int tw = textWidth(kB40, vm.center);
-    off = marqueeOffset(tw, kW - 2 * 44, vm.nowMs - vm.centerSinceMs, kScrollPxPerS, kScrollPauseMs);
+    off = marqueeOffset(tw, kW - 2 * 44, vm.nowMs - vm.centerSinceMs, vm.scrollPxPerS, vm.scrollPauseMs);
     ckey = Key().add(vm.center).add(static_cast<uint64_t>(off)).add(vm.hasPrev).add(vm.hasNext).value();
   }
   if (region(kCenter, ckey, kCenterR)) {

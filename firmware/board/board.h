@@ -31,12 +31,29 @@ struct I2sOut {
   int8_t dout;
 };
 
+// Local input connector (HARDWARE_TARGETS: A / LEFT, B / RIGHT, KEY / OK, GND) and POWER.
+// A/B/KEY have external pull-ups and filtering on the module (plain INPUT); POWER is a NO contact
+// to GND with the internal pull-up enabled as well. Which device is on A/B/KEY (EC11, Buttons3 or
+// nothing) is the hardware config, not the board.
+struct LocalInputPins {
+  int8_t a;
+  int8_t b;
+  int8_t key;
+  int8_t power;
+  bool encoderReverse;    // swap the EC11 direction for this board's wiring
+  bool encoderRestBoth;   // EC11 variant with two transitions per detent
+  bool activeLow;         // A/B/KEY: pressed / contact closed = low
+  bool powerActiveLow;
+  bool powerPullup;       // internal pull-up on POWER
+};
+
 struct BoardDescriptor {
   const char* name;
   uint32_t psramBytes;  // PSRAM size the chip must report
   SpiBus displayBus;
   PanelSpec panel;
   I2sOut audioOut;  // no audio service yet (M3); part of the conflict check already
+  LocalInputPins input;
   // Catalog ids of devices physically fitted on this board (input to the capability catalog).
   const char* const* fitted;
   size_t fittedCount;

@@ -21,6 +21,7 @@
     {"path": "test/test_selection/test_main.cpp", "kind": "unity", "gate": "host", "area": "radio"},
     {"path": "test/test_ws/test_main.cpp", "kind": "unity", "gate": "host", "area": "net"},
     {"path": "test/test_search/test_main.cpp", "kind": "unity", "gate": "host", "area": "search"},
+    {"path": "test/test_input/test_main.cpp", "kind": "unity", "gate": "host", "area": "input"},
     {"path": "test/test_ui/test_main.cpp", "kind": "unity", "gate": "host", "area": "ui"},
     {"path": "test/test_ui_services/test_main.cpp", "kind": "unity", "gate": "host", "area": "ui"},
     {"path": "test/py/test_audio_patchset.py", "kind": "python", "gate": "host", "area": "third_party"},

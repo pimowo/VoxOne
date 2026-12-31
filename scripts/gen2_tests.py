@@ -33,6 +33,7 @@ HOST_SOURCES = [
     "firmware/config/catalog.cpp", "firmware/config/capabilities.cpp", "firmware/config/selection.cpp",
     "firmware/config/config_file.cpp", "firmware/config/crc32.cpp", "firmware/config/settings_store.cpp",
     "firmware/config/user_settings.cpp", "firmware/audio/level_control.cpp", "firmware/core/selection_session.cpp",
+    "firmware/core/power_state.cpp",
     "firmware/api/api_v2.cpp", "firmware/api/json_writer.cpp", "firmware/app/mechanisms.cpp",
     "firmware/audio/audio_engine.cpp", "firmware/audio/audio_control.cpp", "firmware/api/json_reader.cpp",
     "firmware/radio/station_list.cpp", "firmware/radio/station_store.cpp", "firmware/radio/radio_player.cpp",
