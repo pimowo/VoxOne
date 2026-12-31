@@ -112,6 +112,7 @@ ten kod nie istnieje. Wersjonowanie i checkpointy: [gen2/VERSIONING.md](gen2/VER
 - [ ] <a id="g2-tests"></a> **G2-TESTS** (M2c/M3) Przejrzeć 125 testów GEN1 (tag
   `gen1-r11c-hw07`) i przyjąć do `test/manifest.json` tylko te, które dotyczą kodu GEN2; bez
   harnessów wycinających funkcje z tekstu źródła.
+  Kandydaci i klasyfikacja: [GEN1_REUSE_AUDIT.md](gen2/GEN1_REUSE_AUDIT.md) (rozdz. 3.11).
   Niestabilny test hosta `test_burst_of_new_connections_is_answered_without_syn_retries`
   (`test/http/test_http_connections.py`): przyczyna ustalona w 2.0.7. Przy `listen(4)` jądro
   Linux ogranicza kolejkę SYN/accept, a na 2‑rdzeniowym hoście przy rywalizacji o CPU
