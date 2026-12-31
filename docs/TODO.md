@@ -175,18 +175,35 @@ ten kod nie istnieje. Wersjonowanie i checkpointy: [gen2/VERSIONING.md](gen2/VER
   samego silnika wejść (logika i ścieżka zdarzeń, nie elektryka); obraz `09a252a` 16/16 faz,
   pakiet `VOXONE-GEN2-21-M5B-20261231T135043Z` (wcześniejsze przebiegi w jego `REPORT.md`).
   Z M5b zostaje:
-  - fizyczny moduł EC11 / Buttons3 i przycisk POWER na L0 — PENDING OWNER. Sonda przy starcie
-    (A/B/KEY z pull-down) na L0 daje A=0, B=1, KEY=1, więc moduł nie jest wykryty (`active=none`),
-    a dwie linie są czymś podciągane. Ustalić okablowanie (bez zgadywania pinów), potem pomiar
-    drgań i kalibracja debounce (UX_CONTRACT §15.2), kierunek obrotu, guard wybudzenia;
+  Zrobione w 2.0.8 (G2-INPUT-L0, host + HIL L0 z fizycznym EC11; `docs/gen2/UI_CORE.md` §10):
+  przyczyna braku reakcji enkodera na L0 — sonda startowa wymagała A=B=KEY wysokich, a EC11
+  spoczywał z zamkniętym stykiem A (`active=none`, piny nieczytane); sonda czyta teraz linię
+  z pull‑down i pull‑up (`high|low|open`). Kierunek obrotu zmierzony i poprawiony
+  (`encoderReverse`). Pakiety `VOXONE-GEN2-22-INPUT-20261231T190541Z` (16/16 faz, automatyczny)
+  i `…-20261231T175408Z` (okna fizyczne OWNERA; pomiar przed poprawką w `hil/diag_2.0.7_direction`).
+  Fizycznie potwierdzone na L0: obrót w prawo/lewo (pojedyncze zapadki, poprawny kierunek,
+  `invalid=0`, 4 przejścia na zapadkę), KEY KLIK (stop/play na PLAYER, MUTE na GŁOŚNOŚĆ),
+  DŁUGO (lista / anulowanie / powrót z GŁOŚNOŚĆ), DWUKLIK→ŹRÓDŁA, POWER‑KLIK (powrót ze ŹRÓDŁA).
+  Z G2-INPUT-L0 zostaje:
+  - fizycznie na L0 — PENDING OWNER: tryb Nawigacja (obrót podświetla listę, KLIK zatwierdza),
+    POWER‑KLIK MUTE/UNMUTE, POWER‑DWUKLIK→MENU, POWER‑DŁUGO→SOFT_STANDBY i wybudzenie (z obrotem
+    po wybudzeniu), LINE (POWER‑KLIK bez akcji, obrót nawiguje), start z gałką między zapadkami
+    (A zwarte: `probe_a=low`, `active=ec11`), sprawdzenie wybudzenia bez trzasku;
+  - Buttons3 fizycznie — PENDING OWNER (na złączu L0 jest EC11; firmware sprawdzony przez `VXIN1`);
+  - kalibracja debounce na prawdziwym module (UX_CONTRACT §15.2): przy próbkowaniu 1 ms brak
+    widocznych drgań (najkrótszy odcinek A/B 68 ms, KEY 105 ms); pomiar szybkiego obrotu
+    (adaptacja kroku 1→2→5) fizycznie — PENDING OWNER;
   - odsłuch OWNERA wejścia i wyjścia ze standby (brak trzasku przy rampie i stopie) oraz odbiór
     wizualny MENU, GOODBYE i czarnego standby na TFT (podświetlenie 0) — PENDING OWNER;
   - panel WWW: ustawienia wyświetlacza (jasność, przewijanie, WWW-060) i wybór wejścia
     (`input`) — dziś tylko przez API;
   - koszt rysowania na L0: zmiana ekranu (pełna lista) to do ~56 ms rysowania w pętli (przesył
     już porcjami ≤ 480×24 px), a przewijany tytuł wysyła pasek co klatkę (~15 % CPU UI przy
-    grze, ~25 % przy przełączaniu ekranów). Stos pętli: min. 2592 B wolnego. Dalsze kroki tylko po
-    pomiarze: rysowanie listy porcjami, rzadszy krok przewijania.
+    grze, ~25 % przy przełączaniu ekranów). Stos pętli: min. 2560 B wolnego. Obserwacja z HIL
+    2.0.8 (przebieg 2): przy tytule ok. 49 znaków CPU pętli UI 355–546 ‰ i ~3–3,7 MB przesyłu na
+    okno pomiaru (przy tytule 23 znaki 146–158 ‰) — zmierzyć to samo na tym samym tytule przed
+    zmianą przewijania. Dalsze kroki tylko po pomiarze: rysowanie listy porcjami, rzadszy krok
+    przewijania.
 - [ ] <a id="g2-upstream"></a> **G2-UPSTREAM** Przy każdej aktualizacji ESP32-audioI2S sprawdzić
   kryteria usunięcia P0–P12 z [rejestru](../third_party/UPSTREAM-AUDIO.md); defekty P2, P4, P5,
   P7, P8, P12 są nadal w upstream master 60148c1. Zgłoszenia upstream tylko po decyzji OWNER.

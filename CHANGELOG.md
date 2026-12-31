@@ -10,7 +10,10 @@ kodu jest w pliku [VERSION](VERSION); każdy wpis ma tag git o tej samej nazwie.
 
 Wersja rozwojowa (VOX-GEN2-22, G2-INPUT-L0): poprawka wejścia lokalnego na L0. Po 2.0.7 enkoder
 EC11 na L0 nie reagował ani na obrót, ani na KEY; POWER działał. Nadal etap rozwojowy, nie
-wydanie Stable.
+wydanie Stable. HIL L0 obrazu `5afc50b`: 16/16 faz automatycznych (gesty przez `VXIN1`), NVS
+bez zmian po factory reset, coredump pusty, zero sekretów w logach i we flash; fizycznie na L0
+(OWNER): obrót w obie strony, KLIK, DŁUGO, DWUKLIK gałką i POWER‑KLIK. Pozostałe gesty POWER,
+tryb Nawigacja, LINE i Buttons3 fizycznie: PENDING OWNER ([docs/TODO.md](docs/TODO.md), G2-UX).
 
 ### Fixed
 
