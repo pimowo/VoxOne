@@ -245,10 +245,13 @@ MENU i STANDBY w `firmware/ui/ui_core`, testy `test/test_input`, `test/test_ui`,
   jako `masked`), a guard wymaga zwolnienia POWER po wejściu. Wybudzenie POWER‑KLIK lub API play
   — PLAYER z zapamiętanym źródłem i stacją, bez autoodtwarzania (poza play z API), MUTE wyłączony,
   głośność według reguły startu. Sieć zostaje włączona.
-- **Wydajność (L0, 2.0.7 OPT1):** kolejka prostokątów flush (wyrównanie do parzystych x/w,
-  szybka ścieżka `writePixels`), odcinki VU i bufor paska tytułu, flush porcjami ≤ 480×24 px
-  między przebiegami pętli. PLAYER z radiem: 30 FPS, CPU UI 10 % (przed: 47 %), transfer 92 KB/s,
-  najdłuższy blok flush 10 ms; obciążenie 4 WS + HTTP: 29–30 FPS, CPU 12 %; przełączanie ekranów:
-  ~25 FPS, najdłuższe rysowanie listy 47 ms (pełny ekran). Przerwy I2S w stanie ustalonym 0.
+- **Wydajność (L0, HIL 2.0.7, obraz `09a252a`):** kolejka prostokątów flush (wyrównanie do
+  parzystych x/w, szybka ścieżka `writePixels`), odcinki VU i bufor paska tytułu, flush porcjami
+  ≤ 480×24 px między przebiegami pętli. PLAYER z radiem i przewijanym tytułem: 30 FPS, CPU UI
+  15 % (M5a: 47 %), transfer ~85 KB/s, najdłuższa porcja flush 11 ms; radio + 4 WS + HTTP:
+  29–30 FPS, CPU 15–17 %; przełączanie ekranów gestami: 24–25 FPS, CPU 22–27 %, najdłuższe
+  rysowanie pełnej listy 40–61 ms (rysowanie w pętli; przesył już porcjami). Wybudzenie panelu
+  kosztuje 5 ms (SLPOUT), nie 120. Przerwy I2S poza startem strumienia: 0. Stos `loopTask`: min.
+  2592 B wolnego, sterta min. 121 KB.
 - **Konsola bench:** `VXIN1 <skrypt>|stat|pins` — wstrzyknięcie poziomów linii (z drganiami)
   do tego samego `InputEngine`; `INPUTSTAT` co 10 s. Tylko obraz bench.

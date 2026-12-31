@@ -12,7 +12,9 @@ Wersja rozwojowa (VOX-GEN2-21, M5b): wejścia lokalne EC11 / Buttons3 / POWER, l
 SOFT_STANDBY i optymalizacja UI na ST7796S (L0). Nadal etap rozwojowy, nie wydanie Stable.
 Gesty na L0 sprawdzone przez wstrzyknięcie poziomów linii (`VXIN1`) do tego samego silnika
 wejść; fizyczny moduł EC11 / przycisk POWER, odsłuch wejścia w standby i odbiór wizualny MENU:
-PENDING OWNER ([docs/TODO.md](docs/TODO.md), G2-UX).
+PENDING OWNER ([docs/TODO.md](docs/TODO.md), G2-UX). HIL L0 obrazu `09a252a`: 16/16 faz
+(93 sprawdzenia, 8 zapisów pomiarów i zrzutów), NVS bez zmian po factory reset, coredump pusty,
+zero sekretów w logach i we flash.
 
 ### Added
 
@@ -43,11 +45,14 @@ PENDING OWNER ([docs/TODO.md](docs/TODO.md), G2-UX).
 
 - UI L0: odcinki VU i bufor paska tytułu rysowane przyrostowo, szybka ścieżka pikseli SPI,
   kolejka prostokątów wysyłana porcjami między przebiegami pętli. PLAYER z radiem: CPU UI
-  47 % → 10 %, transfer 774 → 92 KB/s, najdłuższy blok przesyłu 19 → 10 ms; zmiana ekranu nie
-  blokuje pętli na 110 ms.
+  47 % → 15 %, przy 4 WS + HTTP 15–17 %, 29–30 FPS; zmiana ekranu nie blokuje pętli przesyłem
+  110 ms (porcje ≤ 11–15 ms). Zatrzymany PLAYER pokazuje stację, którą wznowi KLIK (także po
+  wybudzeniu), bez artysty i tytułu zakończonego strumienia.
 
 ### Fixed
 
+- Log `POWER state=standby` podawał przyczynę poprzedniego przejścia; wybudzenie panelu nie
+  czeka już 120 ms w klatce (5 ms po SLPOUT według noty ST7796S).
 - Niestabilny test hosta serii połączeń HTTP: przyczyna — przepełnienie kolejki `listen` jądra
   Linux przy rywalizacji o CPU; test powtarza serię tylko przy wolnej serii z potwierdzonym
   przepełnieniem, próg 900 ms bez zmian.

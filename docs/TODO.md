@@ -171,7 +171,9 @@ ten kod nie istnieje. Wersjonowanie i checkpointy: [gen2/VERSIONING.md](gen2/VER
   (MUTE, MENU, SOFT_STANDBY), MENU AUDIO / WYŚWIETLACZ / INFORMACJE ze szkicem i rewizją ustawień
   (`409 conflict`), SOFT_STANDBY z wygaszeniem panelu i wybudzeniem, jasność i przewijanie
   z MENU/API, przyrostowe rysowanie VU i tytułu. HIL L0: gesty wstrzykiwane `VXIN1` do tego
-  samego silnika wejść (logika i ścieżka zdarzeń, nie elektryka). Z M5b zostaje:
+  samego silnika wejść (logika i ścieżka zdarzeń, nie elektryka); obraz `09a252a` 16/16 faz,
+  pakiet `VOXONE-GEN2-21-M5B-20261231T135043Z` (wcześniejsze przebiegi w jego `REPORT.md`).
+  Z M5b zostaje:
   - fizyczny moduł EC11 / Buttons3 i przycisk POWER na L0 — PENDING OWNER. Sonda przy starcie
     (A/B/KEY z pull-down) na L0 daje A=0, B=1, KEY=1, więc moduł nie jest wykryty (`active=none`),
     a dwie linie są czymś podciągane. Ustalić okablowanie (bez zgadywania pinów), potem pomiar
