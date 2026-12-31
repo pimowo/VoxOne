@@ -116,6 +116,17 @@ class EventQueue {
 enum class Kind : uint8_t { None, Ec11, Buttons3 };
 const char* kindId(Kind k);
 
+// Presence probe of one A/B/KEY line at start (G2-INPUT-L0): the pin is read once with the
+// internal pull-down and once with the internal pull-up. A line held by the module (its external
+// pull-up, or a contact closed to GND, e.g. an EC11 resting with one contact closed) reads the same
+// both times; an open line follows the internal pull. The level itself says nothing about presence.
+enum class LineProbe : uint8_t { Open, High, Low };
+LineProbe probeLine(bool readWithPullDown, bool readWithPullUp);
+const char* lineProbeId(LineProbe p);
+// The module counts as present when all three lines are held; otherwise A/B/KEY are not read
+// (open lines would give phantom turns and presses) and only POWER works.
+bool modulePresent(LineProbe a, LineProbe b, LineProbe key);
+
 struct EngineConfig {
   Kind kind = Kind::None;
   bool reverse = false;           // board: swap the encoder direction (A/B wiring)

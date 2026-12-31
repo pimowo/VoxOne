@@ -607,6 +607,37 @@ void inputPoll(uint32_t now) {
   }
 }
 
+#if VOXONE_BENCH_PROVISIONING
+// G2-INPUT-L0 bench watch result: summary line, then the recorded edges in lines of 16.
+void printInputWatch() {
+  static voxone::input::esp::Watch w;
+  if (!voxone::input::esp::watchTakeResult(w)) return;
+  Serial.printf("INPUT watch_done ms=%lu samples=%lu start=%u end=%u tr_a=%lu tr_b=%lu tr_key=%lu tr_power=%lu "
+                "run_min_a=%lu run_min_b=%lu run_min_key=%lu run_min_power=%lu ab00=%lu ab01=%lu ab10=%lu ab11=%lu "
+                "events=%lu invalid=%lu edges=%u\n",
+                static_cast<unsigned long>(w.durationMs), static_cast<unsigned long>(w.samples), w.startLevels,
+                w.endLevels, static_cast<unsigned long>(w.transitions[0]), static_cast<unsigned long>(w.transitions[1]),
+                static_cast<unsigned long>(w.transitions[2]), static_cast<unsigned long>(w.transitions[3]),
+                static_cast<unsigned long>(w.shortestRunMs[0]), static_cast<unsigned long>(w.shortestRunMs[1]),
+                static_cast<unsigned long>(w.shortestRunMs[2]), static_cast<unsigned long>(w.shortestRunMs[3]),
+                static_cast<unsigned long>(w.stateMs[0]), static_cast<unsigned long>(w.stateMs[1]),
+                static_cast<unsigned long>(w.stateMs[2]), static_cast<unsigned long>(w.stateMs[3]),
+                static_cast<unsigned long>(w.eventsAfter - w.eventsBefore),
+                static_cast<unsigned long>(w.invalidAfter - w.invalidBefore), static_cast<unsigned>(w.edgeCount));
+  static const char kLine[] = "ABKP";
+  for (size_t i = 0; i < w.edgeCount; i += 16) {
+    std::string out = "INPUT edges";
+    char item[24];
+    for (size_t j = i; j < w.edgeCount && j < i + 16; ++j) {
+      std::snprintf(item, sizeof(item), " %lu:%c%u", static_cast<unsigned long>(w.edges[j].ms), kLine[w.edges[j].line],
+                    static_cast<unsigned>(w.edges[j].level));
+      out += item;
+    }
+    printLine(out.c_str());
+  }
+}
+#endif
+
 void printInputStat() {
   voxone::input::InputEngine* eng = voxone::input::esp::engine();
   if (eng == nullptr) {
@@ -885,6 +916,7 @@ bool benchHttpStatCommand(const char* line, size_t len) {
 //   click | double | long | pclick | pdouble | plong | hold MS | a|b|k|p MS (raw press of a line,
 //   Buttons3 A/B with auto-repeat)
 //   VXIN1 stat | VXIN1 pins (raw levels of A/B/KEY/POWER, read only)
+//   VXIN1 probe (pull-down/pull-up/plain reads) | VXIN1 watch MS (raw edges, G2-INPUT-L0)
 bool benchInputCommand(const char* line, size_t len) {
   while (len > 0 && (line[len - 1] == '\r' || line[len - 1] == ' ')) --len;
   if (len < 6 || std::memcmp(line, "VXIN1 ", 6) != 0) return false;
@@ -898,12 +930,33 @@ bool benchInputCommand(const char* line, size_t len) {
     printInputStat();
     return true;
   }
+  if (arg == "probe") {  // G2-INPUT-L0: pull-down / pull-up / plain reads of every line
+    namespace ie = voxone::input::esp;
+    const ie::PinMatrix m = ie::pullMatrix();
+    Serial.printf("INPUT probe samples=%u a=%u/%u/%u b=%u/%u/%u key=%u/%u/%u power=%u/%u/%u (highs pd/pu/plain)\n",
+                  ie::kPullSamples, m.a.down, m.a.up, m.a.plain, m.b.down, m.b.up, m.b.plain, m.key.down, m.key.up,
+                  m.key.plain, m.power.down, m.power.up, m.power.plain);
+    return true;
+  }
+  if (arg.rfind("watch ", 0) == 0) {  // G2-INPUT-L0: raw edges of the pins for N ms
+    char* end = nullptr;
+    const long ms = std::strtol(arg.c_str() + 6, &end, 10);
+    if (end == arg.c_str() + 6 || *end != '\0' || ms < 100 || ms > 120000) {
+      printLine("INPUT result=error code=bad_watch");
+    } else if (!voxone::input::esp::watchStart(static_cast<uint32_t>(ms))) {
+      printLine("INPUT result=error code=busy");
+    } else {
+      Serial.printf("INPUT watch result=ok ms=%ld\n", ms);
+    }
+    return true;
+  }
   if (arg == "pins") {
     const voxone::LocalInputPins& p = gBoard.input;
     const voxone::input::esp::ProbeResult& pr = voxone::input::esp::probe();
-    Serial.printf("INPUT pins a=%d b=%d key=%d power=%d probe_a=%d probe_b=%d probe_key=%d power_released=%d\n",
-                  digitalRead(p.a), digitalRead(p.b), digitalRead(p.key), digitalRead(p.power), pr.a ? 1 : 0,
-                  pr.b ? 1 : 0, pr.key ? 1 : 0, pr.power ? 1 : 0);
+    Serial.printf("INPUT pins a=%d b=%d key=%d power=%d probe_a=%s probe_b=%s probe_key=%s power_released=%d\n",
+                  digitalRead(p.a), digitalRead(p.b), digitalRead(p.key), digitalRead(p.power),
+                  voxone::input::lineProbeId(pr.a), voxone::input::lineProbeId(pr.b),
+                  voxone::input::lineProbeId(pr.key), pr.power ? 1 : 0);
     return true;
   }
   voxone::input::Script sc(eng->config());
@@ -1270,11 +1323,12 @@ void setup() {
                                                              : voxone::input::Kind::None;
     const bool inputUp = check.error == voxone::BoardError::None && voxone::input::esp::start(gBoard.input, kind);
     const voxone::input::esp::ProbeResult& pr = voxone::input::esp::probe();
-    Serial.printf("INPUT service=%s kind=%s active=%s probe_a=%d probe_b=%d probe_key=%d power_released=%d "
-                  "pins=a%d,b%d,key%d,power%d sample_ms=1\n",
+    Serial.printf("INPUT service=%s kind=%s active=%s probe_a=%s probe_b=%s probe_key=%s power_released=%d "
+                  "reverse=%d pins=a%d,b%d,key%d,power%d sample_ms=1\n",
                   inputUp ? "ready" : "failed", voxone::input::kindId(kind),
-                  voxone::input::kindId(voxone::input::esp::activeKind()), pr.a ? 1 : 0, pr.b ? 1 : 0, pr.key ? 1 : 0,
-                  pr.power ? 1 : 0, gBoard.input.a, gBoard.input.b, gBoard.input.key, gBoard.input.power);
+                  voxone::input::kindId(voxone::input::esp::activeKind()), voxone::input::lineProbeId(pr.a),
+                  voxone::input::lineProbeId(pr.b), voxone::input::lineProbeId(pr.key), pr.power ? 1 : 0,
+                  gBoard.input.encoderReverse ? 1 : 0, gBoard.input.a, gBoard.input.b, gBoard.input.key, gBoard.input.power);
     gServices[static_cast<size_t>(voxone::config::Slot::Input)] =
         inputUp && voxone::input::esp::activeKind() != voxone::input::Kind::None ? "ready" : "absent";
     gServices[static_cast<size_t>(voxone::config::Slot::Power)] =
@@ -1395,6 +1449,9 @@ void loop() {
                   voxone::net::wifiIp().c_str(), static_cast<unsigned long>(kHttpStack));
   }
   housekeeping(now);
+#if VOXONE_BENCH_PROVISIONING
+  printInputWatch();
+#endif
   if (static_cast<int32_t>(now - gNextStatusMs) >= 0) {
     voxone::reportStatus(gFrame);
     if (wifi == voxone::net::WifiState::Connected) voxone::net::twguard::ensureInstalled();  // netif re-created

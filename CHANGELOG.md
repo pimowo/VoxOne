@@ -6,6 +6,32 @@ kodu jest w pliku [VERSION](VERSION); każdy wpis ma tag git o tej samej nazwie.
 
 ## [Unreleased]
 
+## [2.0.8] - 2026-12-31
+
+Wersja rozwojowa (VOX-GEN2-22, G2-INPUT-L0): poprawka wejścia lokalnego na L0. Po 2.0.7 enkoder
+EC11 na L0 nie reagował ani na obrót, ani na KEY; POWER działał. Nadal etap rozwojowy, nie
+wydanie Stable.
+
+### Fixed
+
+- Wykrycie modułu wejścia przy starcie (`firmware/input/input_esp`): sonda wymagała stanu
+  wysokiego A, B i KEY z wewnętrznym pull‑down, a EC11 może spoczywać z zamkniętym stykiem.
+  Na L0 gałka stała z A zwartym do GND (`probe_a=0`), więc wejście dostawało `active=none`
+  i piny A/B/KEY nie były czytane przez całą sesję. Teraz każda linia jest czytana z pull‑down
+  i z pull‑up; moduł jest obecny, gdy wszystkie trzy linie są trzymane (`high` albo `low`), a
+  linia otwarta (`open`) nadal wyłącza wejście lokalne (bez fantomowych obrotów).
+- Kierunek obrotu na L0/M0: pomiar surowych zboczy na L0 pokazał, że obrót w prawo ściąga B
+  przed A, czyli odwrotnie niż przyjęta konwencja; deskryptor `voxone_bench` ma
+  `encoderReverse = true` (zgodnie z działającym GEN1).
+
+### Added
+
+- Diagnostyka wejść tylko w obrazie bench: `VXIN1 probe` (odczyt linii z pull‑down / pull‑up /
+  bez podciągania) i `VXIN1 watch MS` (surowe zbocza A/B/KEY/POWER, czasy stanów, zdarzenia
+  silnika). Konsola startowa podaje `probe_*=high|low|open` i `reverse=`.
+- Testy hosta: tabela sondy, start z zamkniętym stykiem A bez fantomowych zdarzeń, odtworzenie
+  zboczy zarejestrowanych na L0 (5 w prawo, 5 w lewo, 3 kliki, 1 długie).
+
 ## [2.0.7] - 2026-12-31
 
 Wersja rozwojowa (VOX-GEN2-21, M5b): wejścia lokalne EC11 / Buttons3 / POWER, lokalne MENU,

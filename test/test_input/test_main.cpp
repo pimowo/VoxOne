@@ -8,7 +8,10 @@
 //    press held long gives click + long, a button held at boot is ignored;
 //  - Buttons3: A = left, B = right, held repeats, KEY through the same recognizer;
 //  - none: only POWER; power-only mode (standby / display NONE) masks the rest; wake guard;
-//  - bounded queue: overflow counted, order kept, nothing lost below the capacity.
+//  - bounded queue: overflow counted, order kept, nothing lost below the capacity;
+//  - G2-INPUT-L0: the start probe accepts a line held low (EC11 resting with a contact closed) and
+//    rejects an open one; a boot with A closed gives no phantom event; the raw edges recorded on L0
+//    (5 right, 5 left, 3 clicks, 1 long) replayed through the engine with the L0 board reverse.
 #include <unity.h>
 
 #include <string>
@@ -79,6 +82,66 @@ std::string repeat(const char* e, int n) {
   return out;
 }
 
+
+// Raw edges recorded on L0 (G2-INPUT-L0, VXIN1 watch, 2026-12-31): the OWNER turned the fitted EC11
+// 5 detents clockwise, 5 counter-clockwise, pressed KEY 3 times and held it once (~3.7 s).
+struct RawEdge {
+  uint32_t ms;
+  char line;
+  uint8_t level;
+};
+const RawEdge kL0Trace[] = {
+    {2235, 'B', 0},
+    {2287, 'A', 0},
+    {2371, 'B', 1},
+    {2390, 'A', 1},
+    {2507, 'B', 0},
+    {2633, 'B', 1},
+    {3413, 'B', 0},
+    {3509, 'A', 0},
+    {3575, 'B', 1},
+    {3588, 'A', 1},
+    {4299, 'B', 0},
+    {4372, 'A', 0},
+    {4457, 'B', 1},
+    {4474, 'A', 1},
+    {5387, 'B', 0},
+    {5560, 'A', 0},
+    {5619, 'B', 1},
+    {5629, 'A', 1},
+    {6567, 'B', 0},
+    {6633, 'A', 0},
+    {6709, 'B', 1},
+    {6737, 'A', 1},
+    {10721, 'A', 0},
+    {10815, 'B', 0},
+    {10898, 'A', 1},
+    {10940, 'B', 1},
+    {11810, 'A', 0},
+    {11895, 'B', 0},
+    {11968, 'A', 1},
+    {12029, 'B', 1},
+    {12755, 'A', 0},
+    {12841, 'B', 0},
+    {12954, 'A', 1},
+    {13005, 'B', 1},
+    {13922, 'A', 0},
+    {13993, 'B', 0},
+    {14069, 'A', 1},
+    {14120, 'B', 1},
+    {14852, 'A', 0},
+    {14996, 'B', 0},
+    {15069, 'A', 1},
+    {15090, 'B', 1},
+    {19872, 'K', 0},
+    {20042, 'K', 1},
+    {20996, 'K', 0},
+    {21158, 'K', 1},
+    {22056, 'K', 0},
+    {22202, 'K', 1},
+    {25758, 'K', 0},
+    {29474, 'K', 1},
+};
 }  // namespace
 
 void test_quadrature_detents_with_bounce() {
@@ -390,6 +453,67 @@ void test_queue_bounded_and_ordered() {
   }
 }
 
+
+void test_probe_line_held_or_open() {
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(LineProbe::High), static_cast<int>(probeLine(true, true)));
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(LineProbe::Low), static_cast<int>(probeLine(false, false)));
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(LineProbe::Open), static_cast<int>(probeLine(false, true)));
+  TEST_ASSERT_EQUAL_INT(static_cast<int>(LineProbe::Open), static_cast<int>(probeLine(true, false)));
+  // The 2.0.7 L0 boot (A closed at rest: A=0, B=1, KEY=1) is a present module.
+  TEST_ASSERT_TRUE(modulePresent(LineProbe::Low, LineProbe::High, LineProbe::High));
+  TEST_ASSERT_TRUE(modulePresent(LineProbe::Low, LineProbe::Low, LineProbe::Low));
+  TEST_ASSERT_FALSE(modulePresent(LineProbe::Open, LineProbe::High, LineProbe::High));
+  TEST_ASSERT_FALSE(modulePresent(LineProbe::High, LineProbe::High, LineProbe::Open));
+  TEST_ASSERT_FALSE(modulePresent(LineProbe::Open, LineProbe::Open, LineProbe::Open));
+}
+
+void test_ec11_resting_with_a_closed_at_boot() {
+  // 2.0.7 L0 boot state: A closed (low), B and KEY released. No phantom event at start; the
+  // first detent from this between-detents position may be lost, every later one counts.
+  Rig r(ec11());
+  Levels start;
+  start.a = false;
+  r.last = start;
+  r.engine.begin(start, r.now);
+  r.idle(50);
+  TEST_ASSERT_EQUAL_STRING("", r.events().c_str());
+  Levels l = start;
+  l.a = true;  // back to the rest 11 (a quarter step, no event)
+  r.last = l;
+  r.idle(20);
+  TEST_ASSERT_EQUAL_STRING("", r.events().c_str());
+  Script s(r.cfg);
+  s.detents(3, +1);
+  s.hold(5);
+  s.detents(3, -1);
+  s.hold(5);
+  r.run(s);
+  TEST_ASSERT_EQUAL_STRING("right right right left left left", r.events().c_str());
+}
+
+void test_l0_recorded_trace() {
+  EngineConfig c = ec11();
+  c.reverse = true;  // the L0 board (firmware/board/voxone_bench.cpp)
+  Rig r(c);
+  Levels l;
+  r.last = l;
+  r.engine.begin(l, r.now);
+  const uint32_t t0 = r.now;
+  for (const RawEdge& e : kL0Trace) {
+    while (r.now - t0 < e.ms) r.tick();
+    const bool level = e.level != 0;
+    if (e.line == 'A') l.a = level;
+    if (e.line == 'B') l.b = level;
+    if (e.line == 'K') l.key = level;
+    if (e.line == 'P') l.power = level;
+    r.last = l;
+  }
+  r.idle(1000);
+  TEST_ASSERT_EQUAL_STRING((repeat("right", 5) + " " + repeat("left", 5) + " click click click long").c_str(),
+                           r.events().c_str());
+  TEST_ASSERT_EQUAL_UINT32(0, r.engine.stats().invalid);
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_quadrature_detents_with_bounce);
@@ -410,5 +534,8 @@ int main(int, char**) {
   RUN_TEST(test_power_only_masks_local_input);
   RUN_TEST(test_wake_guard_after_standby_long_press);
   RUN_TEST(test_queue_bounded_and_ordered);
+  RUN_TEST(test_probe_line_held_or_open);
+  RUN_TEST(test_ec11_resting_with_a_closed_at_boot);
+  RUN_TEST(test_l0_recorded_trace);
   return UNITY_END();
 }

@@ -30,11 +30,14 @@ constexpr BoardDescriptor kVoxoneBench = {
     .audioOut = {.bclk = 5, .lrck = 6, .dout = 4},
     // DevKit L0/M0 local input (HARDWARE_TARGETS): A41 B40 KEY39, POWER GPIO42. Whether a module
     // is wired on this bench is a separate, physical question (docs/HIL_LAB.md).
+    // encoderReverse (G2-INPUT-L0, measured on L0 2026-12-31): a clockwise detent of the fitted EC11
+    // pulls B low before A (11 -> 10 -> 00 -> 01 -> 11), the opposite of input_logic's "right";
+    // GEN1 (gen1-r11c-hw07 VoxEncoder, state B<<1|A) counted the same sequence as right.
     .input = {.a = 41,
               .b = 40,
               .key = 39,
               .power = 42,
-              .encoderReverse = false,
+              .encoderReverse = true,
               .encoderRestBoth = false,
               .activeLow = true,
               .powerActiveLow = true,

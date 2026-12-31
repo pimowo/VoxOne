@@ -218,10 +218,18 @@ MENU i STANDBY w `firmware/ui/ui_core`, testy `test/test_input`, `test/test_ui`,
 - **Buttons3** = enkoder 1:1: A = lewo, B = prawo, przytrzymanie A/B powtarza (400 ms, potem co
   100 ms), KEY przez ten sam rozpoznawacz. `input=none` — działa tylko POWER (bez UI tylko
   POWER: `headlessPower` — KLIK = MUTE poza LINE, DŁUGO = standby, w standby KLIK = wybudzenie).
-- **Wykrycie modułu:** przy starcie A/B/KEY są czytane z wewnętrznym pull‑down. Moduł z
-  zewnętrznymi pull‑upami daje stan wysoki; bez niego linie są podawane jako spoczynkowe
-  (`INPUT ... active=none`) i działa tylko POWER (GPIO42, pull‑up). Pomiar debounce na
-  prawdziwym EC11: PENDING OWNER.
+- **Wykrycie modułu (od 2.0.8, G2-INPUT-L0):** przy starcie każda z linii A/B/KEY jest czytana
+  raz z wewnętrznym pull‑down i raz z pull‑up (`probeLine`). Linia trzymana przez moduł
+  (zewnętrzny pull‑up albo styk zwarty do GND — EC11 może spoczywać z zamkniętym A lub B) daje
+  oba odczyty równe (`probe_a=high|low`); linia otwarta idzie za podciąganiem (`open`). Moduł
+  jest obecny, gdy żadna linia nie jest `open`; inaczej linie są podawane jako spoczynkowe
+  (`INPUT ... active=none`) i działa tylko POWER (GPIO42, pull‑up). W 2.0.7 sonda wymagała
+  stanu wysokiego na wszystkich trzech liniach, więc EC11 zatrzymany z zamkniętym stykiem A
+  wyłączał wejście lokalne na całą sesję (L0: `probe_a=0`, obrót i KEY bez reakcji).
+- **Kierunek na L0/M0 (pomiar 2026-12-31):** obrót w prawo zamontowanego EC11 ściąga B przed A
+  (11 → 10 → 00 → 01 → 11), więc deskryptor `voxone_bench` ma `encoderReverse = true` (tak samo
+  liczył GEN1, `gen1-r11c-hw07` VoxEncoder). Moduł: 4 przejścia na zapadkę, spoczynek 11,
+  najkrótszy stabilny odcinek A/B 69 ms, KEY 146 ms przy próbkowaniu 1 ms (bez widocznych drgań).
 - **Gesty POWER (UX_CONTRACT §3):** KLIK = MUTE (tylko wyjście lokalne; w LINE brak akcji),
   DWUKLIK = MENU (tylko z PLAYER), DŁUGO ≈ 3 s = SOFT_STANDBY z każdego ekranu (pending wyboru
   jest anulowany). W MENU POWER‑KLIK odrzuca szkic i wraca do PLAYER.

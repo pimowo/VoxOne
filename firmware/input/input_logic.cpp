@@ -36,6 +36,27 @@ const char* kindId(Kind k) {
   return "?";
 }
 
+LineProbe probeLine(bool readWithPullDown, bool readWithPullUp) {
+  if (readWithPullDown != readWithPullUp) return LineProbe::Open;
+  return readWithPullUp ? LineProbe::High : LineProbe::Low;
+}
+
+const char* lineProbeId(LineProbe p) {
+  switch (p) {
+    case LineProbe::Open:
+      return "open";
+    case LineProbe::High:
+      return "high";
+    case LineProbe::Low:
+      return "low";
+  }
+  return "?";
+}
+
+bool modulePresent(LineProbe a, LineProbe b, LineProbe key) {
+  return a != LineProbe::Open && b != LineProbe::Open && key != LineProbe::Open;
+}
+
 // ---- Quadrature ----
 // State = A<<1 | B. Rotation "right" walks 11 -> 01 -> 00 -> 10 -> 11 (A leads).
 namespace {
