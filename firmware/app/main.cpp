@@ -351,6 +351,7 @@ struct UiStats {
   uint64_t pixels = 0;        // pixels sent
   uint32_t renderUsMax = 0;   // input + UI Core + presentation, per frame (window)
   uint32_t flushUsMax = 0;    // SPI transfer of the dirty rectangles, per frame (window)
+  voxone::ui::Screen renderMaxScreen = voxone::ui::Screen::Player;  // screen of the longest frame
   uint64_t busyUs = 0;        // render + flush time in the window
   uint64_t coreUs = 0;        // window: API lock wait + service copy + UI Core tick/view
   uint64_t drawUs = 0;        // window: presentation (canvas drawing)
@@ -447,7 +448,10 @@ void uiFlushSlice(uint32_t budgetPx) {
     const voxone::ui::Rect& r = gFlushQueue[gFlushRect];
     int rows = r.h - gFlushRow;
     if (budgetPx != 0) {
+      // Whole rows that still fit; a row that does not fit waits for the next pass (another
+      // blitStride now would wait for the DMA of this one - the 2.0.9 candidate did that).
       const int fit = static_cast<int>((budgetPx - sent) / static_cast<uint32_t>(r.w));
+      if (fit == 0 && sent > 0) break;
       rows = std::min(rows, std::max(fit, 1));
     }
     const int y = r.y + gFlushRow;
@@ -529,7 +533,10 @@ void uiFrame(uint32_t now) {
   gUiStats.drawUs += micros() - t1;
   voxone::auth::secureWipe(vm.setupCode);
   const uint32_t us = micros() - t0;
-  if (us > gUiStats.renderUsMax) gUiStats.renderUsMax = us;
+  if (us > gUiStats.renderUsMax) {
+    gUiStats.renderUsMax = us;
+    gUiStats.renderMaxScreen = vm.screen;
+  }
   gUiStats.busyUs += us;
   ++gUiStats.frames;
   ++gUiStats.windowFrames;
@@ -702,7 +709,7 @@ void printUiStat(uint32_t now) {
   Serial.printf("UISTAT screen=%s frames=%lu fps_x10=%lu cpu_permille=%lu render_us_max=%lu flush_us_max=%lu "
                 "sent=%lu rects=%lu pixels=%llu regions=%lu full=%lu lock_skips=%lu ignored=%lu fb=psram:%u "
                 "loop_stack_free=%lu heap_free=%lu heap_min=%lu psram_free=%lu window_ms=%lu core_pm=%lu draw_pm=%lu "
-                "flush_pm=%lu flush_kb=%lu wait_pm=%lu\n",
+                "flush_pm=%lu flush_kb=%lu wait_pm=%lu render_max_screen=%s\n",
                 voxone::ui::screenId(gUi->screen()), static_cast<unsigned long>(gUiStats.frames),
                 static_cast<unsigned long>(win ? gUiStats.windowFrames * 10000ull / win : 0),
                 static_cast<unsigned long>(win ? gUiStats.busyUs / win : 0),
@@ -719,7 +726,8 @@ void printUiStat(uint32_t now) {
                 static_cast<unsigned long>(win ? gUiStats.drawUs / win : 0),
                 static_cast<unsigned long>(win ? gUiStats.flushUs / win : 0),
                 static_cast<unsigned long>(gUiStats.flushBytes / 1024),
-                static_cast<unsigned long>(win ? (gPanel.waitUs() - gUiStats.waitStartUs) / win : 0));
+                static_cast<unsigned long>(win ? (gPanel.waitUs() - gUiStats.waitStartUs) / win : 0),
+                voxone::ui::screenId(gUiStats.renderMaxScreen));
   gUiStats.waitStartUs = gPanel.waitUs();
   gUiStats.coreUs = gUiStats.drawUs = gUiStats.flushUs = gUiStats.flushBytes = 0;
   gUiStats.renderUsMax = 0;

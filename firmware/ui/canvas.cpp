@@ -157,7 +157,23 @@ void Rgb565Canvas::fill(const Rect& r, Rgb c) {
   const Rect a = intersect(r, clip_);
   if (a.empty()) return;
   const uint16_t v = toRgb565(c);
-  for (int y = a.y; y < a.y + a.h; ++y) std::fill_n(px_ + y * w_ + a.x, a.w, v);
+  const uint32_t v2 = (static_cast<uint32_t>(v) << 16) | v;
+  for (int y = a.y; y < a.y + a.h; ++y) {
+    uint16_t* d = px_ + y * w_ + a.x;
+    int n = a.w;
+    // 32-bit stores for the aligned middle (M5c: half the stores into the PSRAM frame on L0).
+    if ((reinterpret_cast<uintptr_t>(d) & 2u) != 0 && n > 0) {
+      *d++ = v;
+      --n;
+    }
+    if ((reinterpret_cast<uintptr_t>(d) & 3u) == 0) {
+      uint32_t* d32 = reinterpret_cast<uint32_t*>(d);
+      std::fill_n(d32, n / 2, v2);
+      d += (n / 2) * 2;
+      n &= 1;
+    }
+    std::fill_n(d, n, v);
+  }
 }
 
 // Text is drawn mostly on one background colour: the blend of (background, alpha) is kept for
