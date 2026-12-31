@@ -142,6 +142,8 @@ void test_play_pause_and_now_playing() {
   // Stopped: PLAYER names the station PLAY resumes (UX-PWR-002), nothing plays.
   TEST_ASSERT_EQUAL_STRING("Beta", w.in().station.c_str());
   TEST_ASSERT_EQUAL_UINT32(0, w.in().playingId);
+  TEST_ASSERT_EQUAL_STRING("", w.in().artist.c_str());  // no track of the ended stream
+  TEST_ASSERT_EQUAL_STRING("", w.in().title.c_str());
   const int connects = w.be.connects;
   w.act(Action::Click);  // resume the same station
   w.step(4);

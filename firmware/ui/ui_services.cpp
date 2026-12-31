@@ -21,9 +21,11 @@ UiInput buildInput(const Services& s, const audio::Snapshot& snap, const NetInfo
   in.sampleRate = snap.media.sampleRate;
   in.vuLeft = snap.media.vuLeft;
   in.vuRight = snap.media.vuRight;
-  const radio::StreamTitle t = radio::splitStreamTitle(snap.media.title);
-  in.artist = t.artist;
-  in.title = t.title;
+  if (snap.state != audio::State::Idle) {  // stopped: no track of the stream that ended
+    const radio::StreamTitle t = radio::splitStreamTitle(snap.media.title);
+    in.artist = t.artist;
+    in.title = t.title;
+  }
   in.source = kSource;
   in.sources = {kSource};
   in.network = net.up;
