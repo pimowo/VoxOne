@@ -167,6 +167,21 @@ void St7796s::blitStride(int x, int y, int w, int h, const uint16_t* rgb565, int
   const gfx::Size sz = size();
   if (w <= 0 || h <= 0 || stride < w || x < 0 || y < 0 || x + w > sz.width || y + h > sz.height) return;
 
+  // Fast path (M5b): the SPI FIFO loader swaps the bytes of each pixel (Arduino writePixels, the
+  // same wire order as the copy below), so the rows go straight from the frame. It reads 32-bit
+  // words: the start of every row must be 4-byte aligned and the width even (the UI flush aligns
+  // its rectangles to even x and width).
+  if (((reinterpret_cast<uintptr_t>(rgb565) & 3u) == 0) && (stride % 2) == 0 && (w % 2) == 0) {
+    select();
+    window(x, y, x + w - 1, y + h - 1);
+    if (w == stride) {
+      spi_.writePixels(rgb565, static_cast<uint32_t>(w) * h * 2);
+    } else {
+      for (int r = 0; r < h; ++r) spi_.writePixels(rgb565 + static_cast<size_t>(r) * stride, static_cast<uint32_t>(w) * 2);
+    }
+    deselect();
+    return;
+  }
   uint8_t chunk[kChunkPixels * 2];
   size_t used = 0;
   select();

@@ -862,6 +862,53 @@ void test_renderers_incremental_equals_full() {
   }
 }
 
+// M5b (VOX-GEN2-21): the VU bars redraw only changed columns and the title scroll copies a strip;
+// every step must equal a fresh full redraw, and the traffic per step stays small.
+void test_color_vu_and_title_incremental() {
+  ui::ViewModel vm = scenes()[0].second;  // PLAYER with a long scrolling title
+  ColorRig c;
+  c.renderer.render(vm);
+  c.canvas.clearDirty();
+  uint32_t seed = 12345;
+  auto rnd = [&seed]() {
+    seed = seed * 1103515245u + 12345u;
+    return static_cast<uint8_t>(seed >> 16);
+  };
+  const char* titles[] = {"Bardzo długi tytuł utworu, który przewija się w strefie środkowej", "Krótki", "",
+                          "Inny długi tytuł z polskimi znakami: zażółć gęślą jaźń, a potem jeszcze trochę tekstu"};
+  int maxStep = 0;
+  for (int i = 0; i < 400; ++i) {
+    vm.nowMs += 33;
+    const uint8_t k = rnd();
+    vm.vu.left = k < 20 ? 0 : k > 235 ? 255 : rnd();
+    vm.vu.right = rnd();
+    vm.vu.peakLeft = (k & 3) == 0 ? 0 : std::max(vm.vu.left, rnd());
+    vm.vu.peakRight = std::max(vm.vu.right, rnd());
+    if (i % 100 == 0) {
+      vm.title = titles[(i / 100) % 4];
+      vm.titleSinceMs = vm.nowMs;
+    }
+    c.renderer.render(vm);
+    if (i % 100 != 0) maxStep = std::max(maxStep, dirtyArea(c.canvas));
+    c.canvas.clearDirty();
+    ColorRig fresh;
+    fresh.renderer.render(vm);
+    TEST_ASSERT_EQUAL_UINT64_MESSAGE(fresh.canvas.hash(), c.canvas.hash(), std::to_string(i).c_str());
+  }
+  // without a title change: VU spans (2 x 420 x 24 at most) and the title ink rows (< 448 x 42)
+  TEST_ASSERT_TRUE(maxStep < 2 * 420 * 24 + 448 * 42);
+  // a scroll step alone: only the ink rows of the title region
+  vm.title = titles[0];
+  vm.titleSinceMs = vm.nowMs;
+  c.renderer.render(vm);
+  c.canvas.clearDirty();
+  vm.nowMs += 2000;  // past the initial pause: the title moves, the VU stays
+  c.renderer.render(vm);
+  TEST_ASSERT_EQUAL(1, c.canvas.dirty().size());
+  TEST_ASSERT_TRUE(c.canvas.dirty()[0].h < 42);
+  TEST_ASSERT_EQUAL(448, c.canvas.dirty()[0].w);
+}
+
 void test_renderer_makes_no_port_calls() {
   Rig r;
   const size_t n = r.svc.log.size();
@@ -957,6 +1004,7 @@ int main() {
   RUN_TEST(test_renderers_golden_frames);
   RUN_TEST(test_renderers_redraw_only_changes);
   RUN_TEST(test_renderers_incremental_equals_full);
+  RUN_TEST(test_color_vu_and_title_incremental);
   RUN_TEST(test_renderer_makes_no_port_calls);
   RUN_TEST(test_canvas_clipping);
   RUN_TEST(test_demo_feed);

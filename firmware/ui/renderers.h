@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include "ui/canvas.h"
 #include "ui/ui_core.h"
@@ -37,6 +38,12 @@ class ColorRenderer {
   void threeZone(const ViewModel& vm);
   void boot(const ViewModel& vm);
   void overlay(const ViewModel& vm);
+  // VU bar: only the columns whose colour changed (level span, old and new peak) are redrawn and
+  // marked dirty; the pixels equal a full redraw of the bar.
+  bool vuBar(int bar, const Rect& r, uint8_t level, uint8_t peak);
+  // PLAYER title: the text is drawn once per title into a strip; a scroll step copies the window
+  // and marks only the rows with ink. The pixels equal drawing the text at the offset.
+  bool title(const ViewModel& vm);
 
   Rgb565Canvas& c_;
   bool valid_ = false;
@@ -44,6 +51,19 @@ class ColorRenderer {
   uint64_t keys_[kMaxRegions] = {};
   std::string overlay_;
   RenderStats stats_;
+  // VU state as drawn (valid while valid_ and vuDrawn_)
+  bool vuDrawn_[2] = {false, false};
+  uint8_t vuLevel_[2] = {0, 0};
+  uint8_t vuPeak_[2] = {0, 0};
+  std::vector<uint16_t> vuGrad_;  // colour per column of the bar
+  // title strip
+  std::vector<uint16_t> strip_;
+  std::string stripText_;
+  int stripW_ = 0;
+  int stripTextW_ = 0;
+  int inkTop_ = 0, inkRows_ = 0;  // rows of the title region with any text pixel
+  bool titleDrawn_ = false;
+  int titleOff_ = -1;
 };
 
 class GrayRenderer {

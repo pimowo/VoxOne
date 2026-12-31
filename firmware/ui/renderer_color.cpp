@@ -1,6 +1,8 @@
 // COLOR480x320 presentation (ST7796S, L0). Dark, readable, an evolution of the GEN1 TFT layout
 // (station band on top, title lines, VU, status bar at the bottom), not a copy of it.
+#include <algorithm>
 #include <cstdio>
+#include <cstring>
 
 #include "ui/renderers.h"
 
@@ -83,19 +85,14 @@ void chevron(Rgb565Canvas& c, int x, int y, int dir, Rgb col) {  // filled trian
   }
 }
 
-void vuBar(Rgb565Canvas& c, const Rect& r, uint8_t level, uint8_t peak) {
-  c.fill(r, kTrack);
-  const int len = r.w * level / 255;
-  for (int x = 0; x < len; ++x) {  // brand gradient, amber and red near full scale
-    const int pos = x * 100 / r.w;
-    const Rgb col = pos < 78 ? mix(kAccent2, kAccent, pos, 78) : pos < 90 ? kWarn : kErr;
-    c.fill(Rect{r.x + x, r.y, 1, r.h}, col);
-  }
-  if (peak > 0) {
-    const int px = r.x + (r.w - 3) * peak / 255;
-    c.fill(Rect{px, r.y, 3, r.h}, kText);
-  }
+// VU colour of column x of a bar w wide: brand gradient, amber and red near full scale.
+Rgb vuColor(int x, int w) {
+  const int pos = x * 100 / w;
+  return pos < 78 ? mix(kAccent2, kAccent, pos, 78) : pos < 90 ? kWarn : kErr;
 }
+
+constexpr int kStripMargin = 16;   // room for glyphs reaching left of the pen / right of the advance
+constexpr int kStripMaxW = 4096;   // wider titles are drawn directly (no strip)
 
 }  // namespace
 
@@ -176,26 +173,14 @@ void ColorRenderer::player(const ViewModel& vm) {
     c_.text(kR24, kPad, kArtistRect.y + 25, fitText(kR24, vm.artist, kW - 2 * kPad), kArtist);
   }
   // Title: the active centre zone, the only scrolling text on PLAYER (UX-SCR-005).
-  const int tw = textWidth(kR28, vm.title);
-  const int off = marqueeOffset(tw, kTitleR.w, vm.nowMs - vm.titleSinceMs, kScrollPxPerS, kScrollPauseMs);
-  if (region(kTitle, Key().add(vm.title).add(static_cast<uint64_t>(off)).value(), kTitleR)) {
-    drew = true;
-    c_.fill(kTitleR, kBg);
-    c_.text(kR28, kTitleR.x - off, kTitleR.y + 30, vm.title, kText);
-  }
+  if (title(vm)) drew = true;
   if (region(kVuLabels, 1, kVuLabelR)) {
     c_.fill(kVuLabelR, kBg);
     c_.text(kR18, kPad, kVuLR.y + 19, "L", kDim);
     c_.text(kR18, kPad, kVuRR.y + 19, "P", kDim);
   }
-  if (region(kVuL, Key().add(vm.vu.left).add(vm.vu.peakLeft).value(), kVuLR)) {
-    drew = true;
-    vuBar(c_, kVuLR, vm.vu.left, vm.vu.peakLeft);
-  }
-  if (region(kVuR, Key().add(vm.vu.right).add(vm.vu.peakRight).value(), kVuRR)) {
-    drew = true;
-    vuBar(c_, kVuRR, vm.vu.right, vm.vu.peakRight);
-  }
+  if (vuBar(0, kVuLR, vm.vu.left, vm.vu.peakLeft)) drew = true;
+  if (vuBar(1, kVuRR, vm.vu.right, vm.vu.peakRight)) drew = true;
   if (region(kSetup, Key().add(vm.setupCode).value(), kSetupR)) {
     c_.fill(kSetupR, kBg);
     if (!vm.setupCode.empty()) centered(c_, kR18, kSetupR.y + 19, "SETUP " + vm.setupCode, kWarn);
@@ -210,6 +195,115 @@ void ColorRenderer::player(const ViewModel& vm) {
     c_.text(kR18, kW - kPad - fw, kStatusR.y + 26, vm.format, kDim);
   }
   if (!vm.overlay.empty() && drew) overlay(vm);
+}
+
+bool ColorRenderer::vuBar(int bar, const Rect& r, uint8_t level, uint8_t peak) {
+  if (static_cast<int>(vuGrad_.size()) != r.w) {
+    vuGrad_.resize(static_cast<size_t>(r.w));
+    for (int x = 0; x < r.w; ++x) vuGrad_[static_cast<size_t>(x)] = toRgb565(vuColor(x, r.w));
+  }
+  const bool full = !valid_ || !vuDrawn_[bar];
+  if (!full && vuLevel_[bar] == level && vuPeak_[bar] == peak) return false;
+  const uint16_t track = toRgb565(kTrack);
+  const uint16_t white = toRgb565(kText);
+  const int len = r.w * level / 255;
+  const int px = peak > 0 ? (r.w - 3) * peak / 255 : -1000;
+  const int stride = c_.width();
+  uint16_t* base = c_.pixels() + static_cast<size_t>(r.y) * stride + r.x;
+  // Column colour exactly as a full redraw: track, gradient up to the level, peak mark on top.
+  auto draw = [&](int x0, int x1) {
+    x0 = std::max(x0, 0);
+    x1 = std::min(x1, r.w);
+    if (x0 >= x1) return;
+    for (int x = x0; x < x1; ++x) {
+      const uint16_t v = x >= px && x < px + 3 ? white : x < len ? vuGrad_[static_cast<size_t>(x)] : track;
+      uint16_t* p = base + x;
+      for (int y = 0; y < r.h; ++y, p += stride) *p = v;
+    }
+    c_.markDirty(Rect{r.x + x0, r.y, x1 - x0, r.h});
+  };
+  if (full) {
+    draw(0, r.w);
+  } else {
+    const int oldLen = r.w * vuLevel_[bar] / 255;
+    const int oldPx = vuPeak_[bar] > 0 ? (r.w - 3) * vuPeak_[bar] / 255 : -1000;
+    struct Span {
+      int a, b;
+    };
+    Span span[3] = {{std::min(len, oldLen), std::max(len, oldLen)}, {oldPx, oldPx + 3}, {px, px + 3}};
+    std::sort(std::begin(span), std::end(span), [](const Span& l, const Span& r) { return l.a < r.a; });
+    Span cur = span[0];
+    for (int i = 1; i < 3; ++i) {
+      if (span[i].a <= cur.b) {
+        cur.b = std::max(cur.b, span[i].b);
+      } else {
+        draw(cur.a, cur.b);
+        cur = span[i];
+      }
+    }
+    draw(cur.a, cur.b);
+  }
+  vuDrawn_[bar] = true;
+  vuLevel_[bar] = level;
+  vuPeak_[bar] = peak;
+  ++stats_.regionsDrawn;
+  return true;
+}
+
+bool ColorRenderer::title(const ViewModel& vm) {
+  const Rect& r = kTitleR;
+  const bool changed = !valid_ || !titleDrawn_ || vm.title != stripText_;
+  const int tw = changed ? textWidth(kR28, vm.title) : stripTextW_;
+  const int off = marqueeOffset(tw, r.w, vm.nowMs - vm.titleSinceMs, kScrollPxPerS, kScrollPauseMs);
+  if (!changed && off == titleOff_) return false;
+  ++stats_.regionsDrawn;
+  if (changed) {
+    stripText_ = vm.title;
+    stripTextW_ = tw;
+    titleDrawn_ = true;
+    const int w = std::max(tw, r.w) + 2 * kStripMargin;  // the window never leaves the strip
+    const uint16_t bg = toRgb565(kBg);
+    if (w <= kStripMaxW) {
+      strip_.assign(static_cast<size_t>(w) * r.h, bg);
+      Rgb565Canvas sc(w, r.h, strip_.data());
+      sc.text(kR28, kStripMargin, 30, vm.title, kText);
+      stripW_ = w;
+      inkTop_ = 0;
+      inkRows_ = 0;
+      int last = -1;
+      for (int y = 0; y < r.h; ++y) {
+        const uint16_t* row = strip_.data() + static_cast<size_t>(y) * w;
+        if (std::any_of(row, row + w, [bg](uint16_t p) { return p != bg; })) {
+          if (last < 0) inkTop_ = y;
+          last = y;
+        }
+      }
+      inkRows_ = last < 0 ? 0 : last - inkTop_ + 1;
+    } else {
+      strip_.clear();
+      strip_.shrink_to_fit();
+      stripW_ = 0;
+    }
+  }
+  titleOff_ = off;
+  if (stripW_ == 0) {  // very long title: drawn directly at the offset
+    c_.setClip(r);
+    c_.markDirty(r);
+    c_.fill(r, kBg);
+    c_.text(kR28, r.x - off, r.y + 30, vm.title, kText);
+    c_.resetClip();
+    return true;
+  }
+  // Frame column x of the region shows strip column x + off + margin (the pen sits at the margin).
+  const int y0 = changed ? 0 : inkTop_;
+  const int rows = changed ? r.h : inkRows_;
+  const int stride = c_.width();
+  for (int y = y0; y < y0 + rows; ++y) {
+    std::memcpy(c_.pixels() + static_cast<size_t>(r.y + y) * stride + r.x,
+                strip_.data() + static_cast<size_t>(y) * stripW_ + off + kStripMargin, static_cast<size_t>(r.w) * 2);
+  }
+  if (rows > 0) c_.markDirty(Rect{r.x, r.y + y0, r.w, rows});
+  return true;
 }
 
 void ColorRenderer::overlay(const ViewModel& vm) {

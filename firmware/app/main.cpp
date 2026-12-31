@@ -382,22 +382,67 @@ voxone::ui::UiInput uiInputLocked(uint32_t now) {
   return in;
 }
 
-void uiFlush() {
-  const uint32_t t0 = micros();
-  const std::vector<voxone::ui::Rect>& dirty = gCanvas->dirty();
-  for (const voxone::ui::Rect& r : dirty) {
-    gPanel.blitStride(r.x, r.y, r.w, r.h, gFrameBuf + static_cast<size_t>(r.y) * gCanvas->width() + r.x,
-                      gCanvas->width());
+// The dirty rectangles of the last frame, widened to an even x and width (the driver's direct
+// path sends 32-bit words with no per-pixel copy), are sent in slices of at most
+// kFlushBudgetPx pixels per loop pass: a full frame (150 kpx, ~60 ms of SPI) no longer holds the
+// loop for one long stretch; the console, housekeeping and the watchdog run between the slices.
+// No new frame is drawn while a flush is pending, so the panel always gets one consistent frame.
+constexpr uint32_t kFlushBudgetPx = 480 * 24;
+std::vector<voxone::ui::Rect> gFlushQueue;
+size_t gFlushRect = 0;  // next rectangle in gFlushQueue
+int gFlushRow = 0;      // next row of that rectangle
+
+bool uiFlushPending() { return gFlushRect < gFlushQueue.size(); }
+
+void uiQueueFlush() {
+  gFlushQueue.clear();
+  gFlushRect = 0;
+  gFlushRow = 0;
+  const int width = gCanvas->width();
+  for (const voxone::ui::Rect& r : gCanvas->dirty()) {
+    if (r.w <= 0 || r.h <= 0) continue;
+    const int x0 = r.x & ~1;
+    const int x1 = std::min(width, (r.x + r.w + 1) & ~1);
+    gFlushQueue.push_back(voxone::ui::Rect{x0, r.y, x1 - x0, r.h});
     ++gUiStats.rects;
-    gUiStats.pixels += static_cast<uint64_t>(r.w) * r.h;
+    gUiStats.pixels += static_cast<uint64_t>(x1 - x0) * r.h;
+    gUiStats.flushBytes += static_cast<uint64_t>(x1 - x0) * r.h * 2;
   }
-  if (!dirty.empty()) ++gUiStats.sent;
-  for (const voxone::ui::Rect& r : dirty) gUiStats.flushBytes += static_cast<uint64_t>(r.w) * r.h * 2;
+  if (!gFlushQueue.empty()) ++gUiStats.sent;
   gCanvas->clearDirty();
+}
+
+// One slice; budgetPx == 0 sends everything that is pending (boot splash).
+void uiFlushSlice(uint32_t budgetPx) {
+  if (!uiFlushPending()) return;
+  const uint32_t t0 = micros();
+  const int width = gCanvas->width();
+  uint32_t sent = 0;
+  while (uiFlushPending() && (budgetPx == 0 || sent < budgetPx)) {
+    const voxone::ui::Rect& r = gFlushQueue[gFlushRect];
+    int rows = r.h - gFlushRow;
+    if (budgetPx != 0) {
+      const int fit = static_cast<int>((budgetPx - sent) / static_cast<uint32_t>(r.w));
+      rows = std::min(rows, std::max(fit, 1));
+    }
+    const int y = r.y + gFlushRow;
+    gPanel.blitStride(r.x, y, r.w, rows, gFrameBuf + static_cast<size_t>(y) * width + r.x, width);
+    sent += static_cast<uint32_t>(r.w) * rows;
+    gFlushRow += rows;
+    if (gFlushRow >= r.h) {
+      ++gFlushRect;
+      gFlushRow = 0;
+    }
+  }
   const uint32_t us = micros() - t0;
   if (us > gUiStats.flushUsMax) gUiStats.flushUsMax = us;
   gUiStats.busyUs += us;
   gUiStats.flushUs += us;
+}
+
+void uiFlush() {
+  uiQueueFlush();
+  uiFlushSlice(0);
 }
 
 void uiRender(const voxone::ui::ViewModel& vm) {
@@ -457,7 +502,8 @@ void uiFrame(uint32_t now) {
   gUiStats.busyUs += us;
   ++gUiStats.frames;
   ++gUiStats.windowFrames;
-  uiFlush();
+  uiQueueFlush();
+  uiFlushSlice(kFlushBudgetPx);
 }
 
 // UISTAT: frames, frame rate, cost (render/flush maxima, CPU share of one core), regions,
@@ -1026,7 +1072,9 @@ void housekeeping(uint32_t now) {
 
 void loop() {
   const uint32_t now = millis();
-  if (gPanelUp && static_cast<int32_t>(now - gNextFrameMs) >= 0) {
+  if (gPanelUp && uiFlushPending()) {
+    uiFlushSlice(kFlushBudgetPx);  // the rest of the last frame first; the next one waits for it
+  } else if (gPanelUp && static_cast<int32_t>(now - gNextFrameMs) >= 0) {
     uiFrame(now);
     ++gFrame;
     gNextFrameMs += kFramePeriodMs;
