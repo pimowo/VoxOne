@@ -350,6 +350,10 @@ struct UiStats {
   uint32_t renderUsMax = 0;   // input + UI Core + presentation, per frame (window)
   uint32_t flushUsMax = 0;    // SPI transfer of the dirty rectangles, per frame (window)
   uint64_t busyUs = 0;        // render + flush time in the window
+  uint64_t coreUs = 0;        // window: API lock wait + service copy + UI Core tick/view
+  uint64_t drawUs = 0;        // window: presentation (canvas drawing)
+  uint64_t flushUs = 0;       // window: SPI transfer
+  uint64_t flushBytes = 0;    // window: bytes sent to the panel
   uint32_t windowFrames = 0;
   uint32_t windowStartMs = 0;
 };
@@ -388,10 +392,12 @@ void uiFlush() {
     gUiStats.pixels += static_cast<uint64_t>(r.w) * r.h;
   }
   if (!dirty.empty()) ++gUiStats.sent;
+  for (const voxone::ui::Rect& r : dirty) gUiStats.flushBytes += static_cast<uint64_t>(r.w) * r.h * 2;
   gCanvas->clearDirty();
   const uint32_t us = micros() - t0;
   if (us > gUiStats.flushUsMax) gUiStats.flushUsMax = us;
   gUiStats.busyUs += us;
+  gUiStats.flushUs += us;
 }
 
 void uiRender(const voxone::ui::ViewModel& vm) {
@@ -441,7 +447,10 @@ void uiFrame(uint32_t now) {
     vm = gUi->view(in, now);
     voxone::auth::secureWipe(in.setupCode);
   }
+  const uint32_t t1 = micros();
+  gUiStats.coreUs += t1 - t0;
   uiRender(vm);
+  gUiStats.drawUs += micros() - t1;
   voxone::auth::secureWipe(vm.setupCode);
   const uint32_t us = micros() - t0;
   if (us > gUiStats.renderUsMax) gUiStats.renderUsMax = us;
@@ -462,7 +471,8 @@ void printUiStat(uint32_t now) {
   const voxone::ui::RenderStats& rs = gRenderer->stats();
   Serial.printf("UISTAT screen=%s frames=%lu fps_x10=%lu cpu_permille=%lu render_us_max=%lu flush_us_max=%lu "
                 "sent=%lu rects=%lu pixels=%llu regions=%lu full=%lu lock_skips=%lu ignored=%lu fb=psram:%u "
-                "loop_stack_free=%lu heap_free=%lu heap_min=%lu psram_free=%lu window_ms=%lu\n",
+                "loop_stack_free=%lu heap_free=%lu heap_min=%lu psram_free=%lu window_ms=%lu core_pm=%lu draw_pm=%lu "
+                "flush_pm=%lu flush_kb=%lu\n",
                 voxone::ui::screenId(gUi->screen()), static_cast<unsigned long>(gUiStats.frames),
                 static_cast<unsigned long>(win ? gUiStats.windowFrames * 10000ull / win : 0),
                 static_cast<unsigned long>(win ? gUiStats.busyUs / win : 0),
@@ -474,7 +484,12 @@ void printUiStat(uint32_t now) {
                 static_cast<unsigned long>(uxTaskGetStackHighWaterMark(nullptr)),
                 static_cast<unsigned long>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),
                 static_cast<unsigned long>(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL)),
-                static_cast<unsigned long>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)), static_cast<unsigned long>(win));
+                static_cast<unsigned long>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)), static_cast<unsigned long>(win),
+                static_cast<unsigned long>(win ? gUiStats.coreUs / win : 0),
+                static_cast<unsigned long>(win ? gUiStats.drawUs / win : 0),
+                static_cast<unsigned long>(win ? gUiStats.flushUs / win : 0),
+                static_cast<unsigned long>(gUiStats.flushBytes / 1024));
+  gUiStats.coreUs = gUiStats.drawUs = gUiStats.flushUs = gUiStats.flushBytes = 0;
   gUiStats.renderUsMax = 0;
   gUiStats.flushUsMax = 0;
   gUiStats.busyUs = 0;
