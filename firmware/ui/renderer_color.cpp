@@ -40,6 +40,12 @@ const Rect kStatusR{0, 280, kW, 40};
 const Rect kSetupR{0, 256, kW, 24};
 const Rect kOverlayR{60, 120, kW - 120, 80};
 
+// The PLAYER panel outside the regions above (test: a full redraw over garbage = a fresh one).
+const Rect kPlayerGaps[] = {
+    {0, 40, kW, 6},  {0, 90, kW, 4},    {0, 128, kW, 2},   {0, 130, kPad, 42}, {kW - kPad, 130, kPad, 42},
+    {0, 172, kW, 18}, {44, 190, 420, 4}, {44, 218, 420, 10}, {44, 252, 420, 4}, {kW - kPad, 190, kPad, 66},
+};
+
 const Rect kHeaderR{0, 0, kW, 64};
 const Rect kCenterR{0, 64, kW, 192};
 const Rect kFooterR{0, 256, kW, 64};
@@ -95,6 +101,12 @@ constexpr int kStripMargin = 16;   // room for glyphs reaching left of the pen /
 constexpr int kStripMaxW = 4096;   // wider titles are drawn directly (no strip)
 
 // Centre text band of the three-zone screens: rows that can hold kB40 ink around its baseline.
+// M5c: the marquees move at most every 50 ms (20 steps/s; UI_CORE: scroll 20-30 FPS). Each step
+// resends the whole text band (on L0 every byte is read from the PSRAM frame), so the step rate,
+// not the speed, sets the cost; the VU keeps the 30 FPS frame rate.
+constexpr uint32_t kScrollStepMs = 50;
+inline uint32_t scrollAge(uint32_t ageMs) { return ageMs / kScrollStepMs * kScrollStepMs; }
+
 constexpr int kCenterBaseline = 176;
 constexpr int kCenterBoxX = 44;
 constexpr int kCenterBoxW = kW - 2 * 44;
@@ -182,9 +194,11 @@ void ColorRenderer::render(const ViewModel& vm) {
   if (!valid_) {
     ++stats_.fullRedraws;
     c_.resetClip();
-    // Only PLAYER has gaps between its regions; every other screen's regions cover the panel and
-    // fill themselves first (M5c: no second 300 KiB fill of the PSRAM frame).
-    if (vm.screen == Screen::Player) c_.fill(Rect{0, 0, kW, kH}, kBg);
+    // Every region fills itself first; only the gaps between the PLAYER regions are filled here
+    // (M5c: no second 300 KiB fill of the PSRAM frame, ~9.5 ms on L0).
+    if (vm.screen == Screen::Player) {
+      for (const Rect& g : kPlayerGaps) c_.fill(g, kBg);
+    }
     c_.markDirty(Rect{0, 0, kW, kH});
   }
   screen_ = vm.screen;
@@ -325,7 +339,7 @@ bool ColorRenderer::title(const ViewModel& vm) {
   const Rect& r = kTitleR;
   const bool changed = !valid_ || !titleDrawn_ || vm.title != titleText_;
   const int tw = changed ? textWidth(kR28, vm.title) : titleTextW_;
-  const int off = marqueeOffset(tw, r.w, vm.nowMs - vm.titleSinceMs, vm.scrollPxPerS, vm.scrollPauseMs);
+  const int off = marqueeOffset(tw, r.w, scrollAge(vm.nowMs - vm.titleSinceMs), vm.scrollPxPerS, vm.scrollPauseMs);
   if (!changed && off == titleOff_) return false;
   ++stats_.regionsDrawn;
   if (changed) {
@@ -373,7 +387,7 @@ void ColorRenderer::threeZone(const ViewModel& vm) {
   } else {
     const int tw = textWidth(kB40, vm.center);
     scrolls = tw > kCenterBoxW;
-    off = marqueeOffset(tw, kCenterBoxW, vm.nowMs - vm.centerSinceMs, vm.scrollPxPerS, vm.scrollPauseMs);
+    off = marqueeOffset(tw, kCenterBoxW, scrollAge(vm.nowMs - vm.centerSinceMs), vm.scrollPxPerS, vm.scrollPauseMs);
     ckey = Key().add(vm.center).add(vm.hasPrev).add(vm.hasNext).value();
   }
   if (region(kCenter, ckey, kCenterR)) {

@@ -953,6 +953,19 @@ void test_color_vu_and_title_incremental() {
   TEST_ASSERT_EQUAL(1, c.canvas.dirty().size());
   TEST_ASSERT_TRUE(c.canvas.dirty()[0].h < 42);
   TEST_ASSERT_EQUAL(448, c.canvas.dirty()[0].w);
+  // M5c: at 30 frames/s the title moves at most 20 times per second (a 50 ms step), and a frame
+  // without movement sends nothing for it.
+  vm.vu = {};
+  c.renderer.render(vm);
+  c.canvas.clearDirty();
+  int moves = 0;
+  for (int i = 0; i < 30; ++i) {
+    vm.nowMs += 33;
+    c.renderer.render(vm);
+    if (!c.canvas.dirty().empty()) ++moves;
+    c.canvas.clearDirty();
+  }
+  TEST_ASSERT_TRUE(moves >= 18 && moves <= 21);
 }
 
 // VOX-GEN2-23: a marquee step of the list centre redraws only the centre band (ink rows of the
@@ -1009,6 +1022,19 @@ void test_center_band_holds_every_b40_glyph() {
     if (!g.h) continue;
     TEST_ASSERT_TRUE_MESSAGE(g.yoff >= top, std::to_string(g.code).c_str());
     TEST_ASSERT_TRUE_MESSAGE(g.yoff + g.h <= bottom, std::to_string(g.code).c_str());
+  }
+}
+
+// M5c: a full redraw does not depend on what the frame held before (no blanket 300 KiB fill):
+// every scene drawn over garbage equals the same scene drawn into a fresh frame.
+void test_full_redraw_covers_the_panel() {
+  for (const auto& [name, vm] : scenes()) {
+    ColorRig fresh;
+    fresh.renderer.render(vm);
+    ColorRig dirty;
+    std::fill(dirty.buf.begin(), dirty.buf.end(), uint16_t{0xF81F});
+    dirty.renderer.render(vm);
+    TEST_ASSERT_EQUAL_UINT64_MESSAGE(fresh.canvas.hash(), dirty.canvas.hash(), name.c_str());
   }
 }
 
@@ -1387,6 +1413,7 @@ int main() {
   RUN_TEST(test_power_state_hooks_see_the_cause);
   RUN_TEST(test_center_marquee_steps_touch_only_the_band);
   RUN_TEST(test_center_band_holds_every_b40_glyph);
+  RUN_TEST(test_full_redraw_covers_the_panel);
   RUN_TEST(test_renderer_makes_no_port_calls);
   RUN_TEST(test_canvas_clipping);
   RUN_TEST(test_demo_feed);

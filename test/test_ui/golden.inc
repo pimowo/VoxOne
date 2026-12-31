@@ -1,5 +1,5 @@
     {"player", 0x5b2380b42a7f69f4ull, 0x3fdf3c41adc72df6ull},
-    {"player_scroll", 0x9106f5b1db4ab090ull, 0x5747517352d9bf9eull},
+    {"player_scroll", 0x157f68be656b362full, 0x5747517352d9bf9eull},
     {"player_connecting", 0x1b9760bb2fd89194ull, 0x11b7f36cee550884ull},
     {"player_error", 0x8ca3de6c2063dddcull, 0xc7d39117f884b6d1ull},
     {"player_mute", 0xd3c0d889ce84a1c1ull, 0xfef59412c89a3affull},
