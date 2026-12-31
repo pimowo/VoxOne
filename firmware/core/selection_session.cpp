@@ -50,13 +50,25 @@ const char* moveResultId(MoveResult r) {
   return "unknown";
 }
 
+namespace {
+
+// Time since the last event; a clock stamped before it (the main loop's round time while the
+// event came from another task or later in the same round) counts as nothing elapsed, not as a
+// wrapped ~49 days. Wrap-around of the millisecond clock itself stays handled (< 24.8 days).
+uint32_t elapsedSince(uint32_t nowMs, uint32_t eventMs) {
+  const int32_t d = static_cast<int32_t>(nowMs - eventMs);
+  return d < 0 ? 0 : static_cast<uint32_t>(d);
+}
+
+}  // namespace
+
 bool SelectionSession::refresh(const SelectableList& list, Source current, uint32_t nowMs, uint32_t timeoutMs) {
   if (!open_) return false;
   if (current != source_) {
     close(CloseReason::SourceChanged);
   } else if (list.indexOf(id_) < 0) {
     close(CloseReason::ListChanged);
-  } else if (timeoutMs != 0 && nowMs - lastEventMs_ >= timeoutMs) {
+  } else if (timeoutMs != 0 && elapsedSince(nowMs, lastEventMs_) >= timeoutMs) {
     close(CloseReason::Timeout);
   }
   return open_;
@@ -122,7 +134,7 @@ void SelectionSession::close(CloseReason reason) {
 
 uint32_t SelectionSession::leftMs(uint32_t nowMs, uint32_t timeoutMs) const {
   if (!open_ || timeoutMs == 0) return 0;
-  const uint32_t used = nowMs - lastEventMs_;
+  const uint32_t used = elapsedSince(nowMs, lastEventMs_);
   return used >= timeoutMs ? 0 : timeoutMs - used;
 }
 

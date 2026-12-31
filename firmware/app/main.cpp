@@ -998,6 +998,7 @@ void housekeeping(uint32_t now) {
   gNextHousekeepingMs = now + kHousekeepingMs;
   ApiLock lock(pdMS_TO_TICKS(20));
   if (!lock.held()) return;
+  now = millis();  // the round's time predates the UI frame, console commands and HTTP requests
   gLevels->tick(now);
   if (gSearch != nullptr) gSearch->tick(now);  // drops expired results
   voxone::core::CloseReason why = voxone::core::CloseReason::None;

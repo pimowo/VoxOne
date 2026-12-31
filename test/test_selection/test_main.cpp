@@ -229,6 +229,15 @@ void test_session_sources_list_changes_and_timeout() {
   TEST_ASSERT_EQUAL_UINT32(0, z.leftMs(5, 0));
   TEST_ASSERT_TRUE(z.refresh(l, Source::Radio, 0x00000F00u, 10000));  // 0x1F00 ms after the event
   TEST_ASSERT_FALSE(z.refresh(l, Source::Radio, 0x00002000u, 10000));
+  // A tick stamped before the last event (the main loop's time, the event from another task or
+  // later in the same round; HIL 2.0.6) is not "10 s later": nothing elapsed yet.
+  core::SelectionSession st;
+  st.move(l, Source::Radio, 1, 1, 5000);
+  TEST_ASSERT_TRUE(st.refresh(l, Source::Radio, 4950, 10000));
+  TEST_ASSERT_EQUAL_UINT32(10000, st.leftMs(4950, 10000));
+  TEST_ASSERT_TRUE(st.refresh(l, Source::Radio, 14999, 10000));
+  TEST_ASSERT_FALSE(st.refresh(l, Source::Radio, 15000, 10000));
+  TEST_ASSERT_EQUAL_STRING("timeout", core::closeReasonId(st.lastClose()));
 }
 
 // ---------------------------------------------------------------- RadioPlayer selection
