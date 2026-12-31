@@ -42,6 +42,7 @@ class St7796s final : public gfx::Panel {
   SPIClass spi_;
   bool pwm_ = false;
   bool asleep_ = false;
+  uint32_t sleepEdgeMs_ = 0;  // millis() of the last SLPIN / SLPOUT
 };
 
 }  // namespace voxone

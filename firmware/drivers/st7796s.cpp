@@ -101,15 +101,22 @@ void St7796s::setBacklight(uint8_t percent) {
 
 void St7796s::sleep(bool on) {
   if (on == asleep_) return;
+  // Datasheet: 5 ms after SLPIN / SLPOUT before the next command; 120 ms between SLPIN and
+  // SLPOUT (either order). The panel sleeps only after the 1.2 s goodbye and wakes on a gesture
+  // after the wake guard, so the 120 ms wait below is a bound that practically never blocks; the
+  // wake itself costs 5 ms of the loop, not 120.
+  const uint32_t since = millis() - sleepEdgeMs_;
+  if (since < 120) delay(120 - since);
   if (on) {
     command(kDisplayOff);
     command(kSleepIn);
-    delay(5);  // SLPIN: 5 ms before the next command
+    delay(5);
   } else {
     command(kSleepOut);
-    delay(120);  // SLPOUT: 120 ms before DISPON (datasheet)
+    delay(5);
     command(kDisplayOn);
   }
+  sleepEdgeMs_ = millis();
   asleep_ = on;
 }
 

@@ -19,6 +19,7 @@
 #include <string>
 #include <vector>
 
+#include "core/power_state.h"
 #include "radio/stream_title.h"
 #include "ui/demo_feed.h"
 #include "ui/canvas.h"
@@ -1251,6 +1252,25 @@ void test_headless_power_rules() {
   TEST_ASSERT_TRUE(ui::headlessPower(Action::Click, false, false) == H::None);
 }
 
+// PowerState: the hooks (console log, level rule) see the cause of this transition, not the last one.
+void test_power_state_hooks_see_the_cause() {
+  using voxone::core::PowerCause;
+  using voxone::core::PowerState;
+  std::vector<std::string> seen;
+  PowerState p;
+  p.setHooks({[&](uint32_t) { seen.push_back(std::string("enter:") + voxone::core::powerCauseId(p.lastCause())); },
+              [&](uint32_t) { seen.push_back(std::string("wake:") + voxone::core::powerCauseId(p.lastCause())); }});
+  TEST_ASSERT_TRUE(p.enter(PowerCause::Button, 10));
+  TEST_ASSERT_FALSE(p.enter(PowerCause::Api, 20));  // already in standby: no hook, cause kept
+  TEST_ASSERT_TRUE(p.wake(PowerCause::Play, 30));
+  TEST_ASSERT_TRUE(p.enter(PowerCause::Api, 40));
+  TEST_ASSERT_EQUAL(3, static_cast<int>(seen.size()));
+  TEST_ASSERT_EQUAL_STRING("enter:button", seen[0].c_str());
+  TEST_ASSERT_EQUAL_STRING("wake:play", seen[1].c_str());
+  TEST_ASSERT_EQUAL_STRING("enter:api", seen[2].c_str());
+  TEST_ASSERT_TRUE(p.standby());
+}
+
 void test_menu_and_standby_frames_render() {
   std::vector<uint16_t> fb(480 * 320);
   ui::Rgb565Canvas c(480, 320, fb.data());
@@ -1306,6 +1326,7 @@ int main() {
   RUN_TEST(test_double_window_only_where_double_acts);
   RUN_TEST(test_headless_power_rules);
   RUN_TEST(test_menu_and_standby_frames_render);
+  RUN_TEST(test_power_state_hooks_see_the_cause);
   RUN_TEST(test_renderer_makes_no_port_calls);
   RUN_TEST(test_canvas_clipping);
   RUN_TEST(test_demo_feed);
