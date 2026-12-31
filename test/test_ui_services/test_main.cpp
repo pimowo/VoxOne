@@ -122,6 +122,7 @@ struct World {
 
 void test_play_pause_and_now_playing() {
   World w;
+  TEST_ASSERT_EQUAL_STRING("", w.in().station.c_str());  // cold start: no station (UX-PWR-005)
   w.player.play(w.b);
   w.step(6);
   w.core->tick(w.in(), w.t);
@@ -138,6 +139,9 @@ void test_play_pause_and_now_playing() {
   w.act(Action::Click);  // stop
   TEST_ASSERT_EQUAL(audio::State::Idle, w.in().audioState);
   TEST_ASSERT_EQUAL_STRING("stop accepted", w.port->last().c_str());
+  // Stopped: PLAYER names the station PLAY resumes (UX-PWR-002), nothing plays.
+  TEST_ASSERT_EQUAL_STRING("Beta", w.in().station.c_str());
+  TEST_ASSERT_EQUAL_UINT32(0, w.in().playingId);
   const int connects = w.be.connects;
   w.act(Action::Click);  // resume the same station
   w.step(4);

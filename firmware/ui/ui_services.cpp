@@ -44,6 +44,12 @@ UiInput buildInput(const Services& s, const audio::Snapshot& snap, const NetInfo
     const radio::NowPlaying np = s.player->nowPlaying(snap, list);
     in.station = np.name;
     in.temporary = np.temporary;
+    if (in.station.empty()) {
+      // Stopped (STOP, SOFT_STANDBY wake): the station PLAY resumes, so PLAYER shows the
+      // remembered station (UX-PWR-002). Cold start: no cursor, the field stays empty (UX-PWR-005).
+      const radio::Station* last = s.player->cursor() != 0 ? list.find(s.player->cursor()) : nullptr;
+      if (last != nullptr) in.station = last->name;
+    }
     in.playingId = np.stationId;
     in.stationCount = static_cast<uint32_t>(list.size());
     const uint32_t now = s.clock ? s.clock() : 0;
