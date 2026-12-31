@@ -112,6 +112,13 @@ ten kod nie istnieje. Wersjonowanie i checkpointy: [gen2/VERSIONING.md](gen2/VER
 - [ ] <a id="g2-tests"></a> **G2-TESTS** (M2c/M3) Przejrzeć 125 testów GEN1 (tag
   `gen1-r11c-hw07`) i przyjąć do `test/manifest.json` tylko te, które dotyczą kodu GEN2; bez
   harnessów wycinających funkcje z tekstu źródła.
+  Niestabilny test hosta: `test/http/test_http_connections.py`
+  `test_burst_of_new_connections_is_answered_without_syn_retries`. Jedno połączenie z serii
+  12 na pętli zwrotnej hosta czeka ~1 s (ponowienie SYN jądra), próg testu to 900 ms.
+  Pomiar 2026-12-31, ten sam test 15× na serwerze hosta: 2.0.5 (`61ff1aa`) 4/15 FAIL,
+  2.0.6 (`e81d34b`) 1/15. Błąd był już przed M5a, więc nie jest regresją. Ustalić przyczynę
+  po stronie serwera hosta (backlog `listen`, drenaż `accept`) i naprawić. Progu nie
+  podnosić; wynik nie zastępuje HIL L0 serii połączeń ([G2-NET](#g2-net)).
 - [ ] <a id="g2-board"></a> **G2-BOARD** Deskryptor płyty `voxone` (VoxOne / VoxOne-DIN)
   dopiero po ustaleniu pinmapy PCB; bez zgadywania pinów. `voxone-bench` usunąć przed Stable.
 - [ ] <a id="g2-ux"></a> **G2-UX** Wdrożyć normę UX GEN2 z `docs/gen2/` (UX_CONTRACT, UI_CORE,
@@ -158,7 +165,12 @@ ten kod nie istnieje. Wersjonowanie i checkpointy: [gen2/VERSIONING.md](gen2/VER
   - MENU (szkic, INFORMACJE), SOFT_STANDBY i wybudzenie (POWER‑DŁUGO dziś bez skutku), ekrany
     ERROR/UPDATE/GOODBYE w użyciu (dziś tylko w modelu), OTA;
   - `MONO128x64`, motywy (Spectrum), ikony źródeł, źródła inne niż radio na ŹRÓDŁA;
-  - ustawienia przewijania i jasności z MENU/WWW (dziś stałe wartości z UI_CORE §9).
+  - ustawienia przewijania i jasności z MENU/WWW (dziś stałe wartości z UI_CORE §9);
+  - koszt rysowania na L0 (HIL 2.0.6, `e81d34b`). Pełna ramka przy zmianie ekranu to do 110 ms
+    przesyłu SPI 40 MHz, a w takim oknie 10 s FPS spada do ~24. Podczas gry UI zajmuje
+    45–50% pętli (VU i przewijany tytuł co ramkę), stos pętli ma min. 2820 B wolnego. Przed
+    MENU i wejściami fizycznymi zmierzyć i ewentualnie ograniczyć: DMA/asynchroniczny przesył,
+    mniejsze regiony VU, rzadsze przewijanie. Bez zmiany progów odbioru bez decyzji.
 - [ ] <a id="g2-upstream"></a> **G2-UPSTREAM** Przy każdej aktualizacji ESP32-audioI2S sprawdzić
   kryteria usunięcia P0–P12 z [rejestru](../third_party/UPSTREAM-AUDIO.md); defekty P2, P4, P5,
   P7, P8, P12 są nadal w upstream master 60148c1. Zgłoszenia upstream tylko po decyzji OWNER.

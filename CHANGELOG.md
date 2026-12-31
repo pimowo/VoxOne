@@ -49,9 +49,33 @@ fizyczne, MENU, standby, 128×64 i OTA w kolejnych etapach ([docs/TODO.md](docs/
   z `Retry-After` w limicie nie są FAIL-em, a przestoje są tylko raportowane. Limity 16/16
   i backlog 4 bez zmian.
 
+### Fixed
+
+- Akcje UI nie docierały do usług (lista, MUTE, głośność, stop, nawigacja w LINE):
+  `ServicePort` trzymał kopię jeszcze pustych `Services` z chwili planszy startowej. Teraz
+  trzyma referencję. Wykrył to HIL L0, test hosta podłącza usługi w kolejności firmware.
+- Sesja wyboru stacji nie zamyka się już od razu "po czasie", gdy `tick` dostanie znacznik
+  czasu sprzed ostatniego zdarzenia (czas rundy pętli sprzed ramki UI i konsoli, albo REST
+  `next` z wątku HTTP). `SelectionSession` liczy to jako zero upływu, a `housekeeping` bierze
+  czas dopiero po zajęciu blokady API.
+
 ### Removed
 
 - Wzorzec testowy TFT z M2a (`TestPattern`, czcionka 5×7), który zastąpiło UI.
+
+### HIL
+
+- L0, obraz bench `e81d34b`: 14/14 faz PASS. Plansza → PLAYER (`splash_ms=119`), prawdziwe
+  radio, VU z audio, GŁOŚNOŚĆ/MUTE, STACJA z `GRA`, NEXT/cancel z REST na panelu, ŹRÓDŁA,
+  LINE, stop i wznowienie, kod SETUP: zrzut odrzucony i zamaskowany w `state`.
+  - Regresja 60 s (4 WS + HTTP + radio przy rysującym UI): 29,6–30 FPS, CPU UI 45–50%,
+    rysowanie ≤ 21 ms, przesył ≤ 48 ms, 0 przerw I2S.
+  - Zmiana ekranu, czyli pełna ramka 480×320 przy 40 MHz: przesył do 110 ms.
+  - Stos pętli min. 2820 B, sterta min. 131 KB.
+  - NVS bez zmian, coredump pusty, 0 sekretów w logach i we flash.
+  - Dwa wcześniejsze przebiegi znalazły oba powyższe błędy.
+- M0 (tester `e81d34b`): 30 FPS, rysowanie ≤ 8,7 ms, przesył ≤ 8,7 ms, 7 zrzutów bez
+  niezgodności FNV. Oba wyświetlacze: ocena wzrokowa OWNERA PENDING.
 
 ## [2.0.5] - 2026-12-28
 
