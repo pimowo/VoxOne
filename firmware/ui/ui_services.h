@@ -34,6 +34,8 @@ UiInput buildInput(const Services& s, const audio::Snapshot& snap, const NetInfo
 
 class ServicePort final : public UiPort {
  public:
+  // Keeps a reference: `s` outlives the port and may be wired after it (firmware: the port is
+  // built for the boot splash, the services in setup() afterwards).
   ServicePort(const Services& s, std::function<audio::Snapshot()> snapshot) : s_(s), snapshot_(std::move(snapshot)) {}
   void playPause() override;
   void toggleMute() override;
@@ -50,7 +52,7 @@ class ServicePort final : public UiPort {
  private:
   uint32_t now() const { return s_.clock ? s_.clock() : 0; }
   uint32_t timeout() const { return s_.levels != nullptr ? s_.levels->returnTimeoutMs() : 0; }
-  Services s_;
+  const Services& s_;
   std::function<audio::Snapshot()> snapshot_;
   std::string last_;
 };

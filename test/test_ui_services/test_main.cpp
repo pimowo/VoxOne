@@ -76,11 +76,13 @@ struct World {
     a = stations.add("Alfa", "http://a.example/a.mp3").id;
     b = stations.add("Beta", "http://b.example/b.mp3").id;
     c = stations.add("Gamma", "http://c.example/c.mp3").id;
+    // Firmware order (app/main.cpp): the port exists from the boot splash on, the services are
+    // wired later in setup(). The port must see them (HIL 2.0.6: a copy left every command dead).
+    port = new ui::ServicePort(svc, [this] { return ctl.snapshot(); });
     svc.player = &player;
     svc.stations = &stations;
     svc.levels = &levels;
     svc.clock = [this] { return t; };
-    port = new ui::ServicePort(svc, [this] { return ctl.snapshot(); });
     core = new ui::UiCore(*port);
     core->begin(t);
     core->bootDone(t);
