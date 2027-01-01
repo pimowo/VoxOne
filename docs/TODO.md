@@ -143,7 +143,7 @@ ten kod nie istnieje. Wersjonowanie i checkpointy: [gen2/VERSIONING.md](gen2/VER
   pongami); panel WWW v1 (pełny przepływ w Chromium po Wi-Fi na L0) — Teraz gra, Moje stacje, Audio, Sprzęt,
   System (`docs/gen2/WWW_PANEL.md` §8). Z panelu zostaje: odbiór wyglądu i obsługi przez OWNERA
   (komputer i telefon, prawdziwe stacje i odsłuch), import/eksport i „Artysta - Tytuł” (WWW-032/033), biblioteka (WWW-040), wyświetlacz
-  (WWW-060), Wi-Fi/RTC/OTA/restart (WWW-080…083), HA w panelu, źródła inne niż radio; pomiar
+  (WWW-060), RTC/OTA/restart (WWW-080…083; Wi‑Fi od 2.0.10), HA w panelu, źródła inne niż radio; pomiar
   8 h sesji tylko na zegarze hosta. VoxOneHA: ponowne łączenie, 4001/`401` → logowanie,
   `503 setup_required` → wstrzymanie (`docs/GEN2_API.md`, WebSocket → Sesja). Dalej:
   UI Core, wejścia, wyświetlacze, standby, mDNS, przejęcie przez HA z powrotem
@@ -210,6 +210,20 @@ ten kod nie istnieje. Wersjonowanie i checkpointy: [gen2/VERSIONING.md](gen2/VER
   - odbiór OWNERA: płynność przewijania przy 20 krokach/s i odsłuch (bez trzasków przy
     przewijaniu), wygląd sekcji „Wyświetlacz” i „Wejście lokalne” na komputerze i telefonie — PENDING OWNER;
   - WWW-060 dalej bez kontrastu, inwersji i motywu (brak w API i w panelach), Spectrum „wkrótce”.
+  Zrobione w 2.0.10 (M4e, host + HIL L0; `docs/gen2/WIFI.md`, `docs/GEN2_API.md` „Wi‑Fi i portal
+  konfiguracji”, `UI_CORE.md` §12, `WWW_PANEL.md` §8): produkcyjne Wi‑Fi (`wifi.cfg`, bez NVS),
+  AP konfiguracyjny WPA2 z portalem, ekran NET_SETUP, sekcja panelu „Sieć” ze zmianą i rollbackiem
+  (część WWW-080). HIL L0 obrazu `ed5cb24` z klientem Wi‑Fi bridge (wlan0) w roli telefonu,
+  pakiet `VOXONE-GEN2-24-M4E-20270101T053442Z`. Z M4e zostaje:
+  - fizycznie — PENDING OWNER: prawdziwy telefon (Android i iPhone) — samo otwarcie portalu po
+    dołączeniu do AP (captive portal), czytelność formularza, złe i dobre hasło, „Zakończ”;
+    odczyt nazwy i hasła AP z TFT ST7796S (kontrast, grupy po 4) i SSD1322; zmiana sieci w panelu
+    z telefonu i komputera, w tym na inną sieć z innym adresem IP (na L0 sprawdzona tylko ta sama
+    sieć z innym poświadczeniem: PSK hex ↔ hasło);
+  - opcja DHCP 114 (adres portalu, RFC 8910) — ustawiona, ale klient NM na bridge jej nie pokazał;
+    potwierdzić na telefonie albo przechwyceniem DHCP;
+  - poza zakresem M4e: mDNS, HTTPS w LAN, konfiguracja Wi‑Fi enkoderem ([D045](#d045)), wiele
+    zapisanych sieci, Enterprise/WEP (świadomie nieobsługiwane), 8 h soak z AP.
 - [ ] <a id="g2-upstream"></a> **G2-UPSTREAM** Przy każdej aktualizacji ESP32-audioI2S sprawdzić
   kryteria usunięcia P0–P12 z [rejestru](../third_party/UPSTREAM-AUDIO.md); defekty P2, P4, P5,
   P7, P8, P12 są nadal w upstream master 60148c1. Zgłoszenia upstream tylko po decyzji OWNER.

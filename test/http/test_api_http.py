@@ -226,7 +226,7 @@ class ApiHttpTest(unittest.TestCase):
         # Every file of web/ (flat) is served: "/" is index.html, the rest under its own name.
         types = {".html": "text/html", ".mjs": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml"}
         files = {("/" if f.name == "index.html" else "/" + f.name): (f.name, types[f.suffix])
-                 for f in sorted((REPO / "web").iterdir())}
+                 for f in sorted((REPO / "web").iterdir()) if f.is_file()}
         for route, (name, ctype) in files.items():
             status, headers, body = s.request(route)
             self.assertEqual(status, 200, route)
@@ -235,7 +235,11 @@ class ApiHttpTest(unittest.TestCase):
             self.assertEqual(body, (REPO / "web" / name).read_bytes(), route)
         csp = s.request("/")[1]["Content-Security-Policy"]
         self.assertIn("default-src 'self'", csp)
-        self.assertEqual(sorted(p.name for p in (REPO / "web").iterdir()), sorted(n for n, _ in files.values()))
+        self.assertEqual(sorted(p.name for p in (REPO / "web").iterdir() if p.is_file()), sorted(n for n, _ in files.values()))
+        # web/portal/ (M4e) is only for clients of the configuration AP: not served on the LAN.
+        for f in sorted((REPO / "web" / "portal").iterdir()):
+            if f.name != "index.html":
+                self.assertEqual(s.request("/" + f.name)[0], 404, f.name)
 
 
 if __name__ == "__main__":

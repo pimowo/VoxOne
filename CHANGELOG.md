@@ -6,6 +6,49 @@ kodu jest w pliku [VERSION](VERSION); każdy wpis ma tag git o tej samej nazwie.
 
 ## [Unreleased]
 
+## [2.0.10] - 2027-01-01
+
+Wersja rozwojowa (VOX-GEN2-24, M4e): produkcyjne Wi‑Fi, AP konfiguracyjny i portal onboardingu
+(wariant A). Nadal etap rozwojowy, nie wydanie Stable. HIL L0 obrazu `ed5cb24` z klientem Wi‑Fi
+na bridge w roli telefonu: po factory reset AP WPA2 `VoxOne-XXXX` (złe hasło AP odrzucone),
+portal (DNS, przekierowanie, blokada reszty API, CSRF/Origin), złe hasło sieci → błąd bez zapisu,
+dobre → IP, zapis i zamknięcie AP, kod SETUP, konto; restart łączy się sam; zmiana z panelu: złe
+hasło → rollback (6 s), PSK hex i hasło → sukces i zapis; zapisany zły PSK → 3 próby → awaryjny AP
+→ odzyskanie przez portal; factory reset usuwa `wifi.cfg` (0 trafień sekretów w surowym flashu);
+NVS zmienia się tylko w `phy`; radio + 4 WS + HTTP bez regresji. Fizyczny telefon, router i odczyt
+TFT: PENDING OWNER ([docs/TODO.md](docs/TODO.md), G2-UX).
+
+### Added
+
+- `/voxone/wifi.cfg` (VXWF v1: długość, CRC, zapis temp → odczyt → rename; uszkodzony plik
+  zostaje jako dowód, potem `wifi.cfg.rejected`). Sterownik Wi‑Fi bez NVS (`nvs_enable=0`,
+  `WIFI_STORAGE_RAM`). Hasło Wi‑Fi jest w partycji GEN2 jawnie (WPA2 go wymaga; partycja nie jest
+  szyfrowana — [docs/gen2/WIFI.md](docs/gen2/WIFI.md) §3); factory reset je usuwa (`RESET … wifi=removed`).
+- Menedżer Wi‑Fi (`firmware/net/wifi_manager`): stany `unconfigured`/`connecting`/`online`/
+  `retrying`/`provisioning_ap`/`failed`, 3 próby startowe → awaryjny AP, backoff po utracie sieci
+  bez portalu, limity prób i skanów.
+- AP konfiguracyjny `VoxOne-XXXX` (WPA2‑PSK, losowe hasło 12 liter na sesję, tylko TFT i natywna
+  konsola USB `NETSETUP`), DHCP z DNS (opcja 114 ustawiona, na L0 niepotwierdzona klientem), lokalny DNS na adresie AP, portal
+  `web/portal/` (po polsku, bez CDN) tylko dla klientów AP: Host, token portalu, Origin, limity ciała.
+- Panel WWW „Sieć” i `GET /api/v2/network`, `GET|POST /api/v2/network/scan`,
+  `PUT /api/v2/network/wifi` ze zmianą z rollbackiem; hasło nigdy nie jest zwracane.
+- Ekran NET_SETUP „KONFIGURACJA WI‑FI” (ST7796S i SSD1322): nazwa AP, hasło w grupach po 4 (przy
+  szerokich literach mniejszy font, nigdy ucięte), adres, stan; `VXUI1 snap` odmawia, gdy hasło
+  AP jest na ekranie.
+- Konsola: `NETCFG`, `NET wifi=<stan> error= ap= saved=`, `NET ap=…`, `NET attempt …`,
+  `NET change …`, `NETSTAT` co 10 s (bez SSID i haseł); tylko bench: `VXFAULT1 wifi-badpsk`.
+- Testy: `test_wifi` (stan, format, portal, API, ekran), `test_wifi_http` (serwer hosta z
+  symulowanym sterownikiem, AP na 127.0.0.2), `network.test.mjs`, `wifi_chromium`,
+  `test_net_setup_fits`/`renders` w `test_ui`.
+
+### Changed
+
+- `network.state` w API i WebSocket: `unconfigured`/`connecting`/`online`/`retrying`/
+  `provisioning_ap`/`failed` (było `off`/`connecting`/`connected`/`failed`).
+- Obraz bench startuje jak produkcyjny (zapisana sieć albo AP); `VXWIFI1` dalej podaje dane
+  stanowiska tylko do RAM. `NET http=listening` nie zawiera już adresu (jest w `NET ip=`).
+- Serwer HTTP podaje frazy statusu 201/202/204/302/304 (były „Error”).
+
 ## [2.0.9] - 2026-12-31
 
 Wersja rozwojowa (VOX-GEN2-23, M5c): koszt przewijania i list na wyświetlaczu oraz ustawienia
