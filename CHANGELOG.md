@@ -11,7 +11,23 @@ kodu jest w pliku [VERSION](VERSION); każdy wpis ma tag git o tej samej nazwie.
 Wersja rozwojowa (VOX-GEN2-25, M4f): VoxOneBT jako drugie źródło audio GEN2 (UART PROTO2 + I2S RX,
 jeden tor wyjścia i jedna warstwa głośności). Nadal etap rozwojowy, nie wydanie Stable. Wymaga
 VoxOneBT 0.7.0 (`PCM_UNITY_1`); moduł 0.6.x jest rozpoznawany jako niezgodny i nie jest oferowany.
-HIL_PLACEHOLDER
+HIL L0 obrazu `c46ab45` z VoxOneBT 0.7.0 (`8f5ce8a`, zapis do aktywnego slotu app1) i BlueALSA
+na bridge w roli telefonu, pakiet `VOXONE-GEN2-25-M4F-20270101T123444Z`, 25/25 faz: 921600 8N1,
+RX15/TX16, I2S BCLK1/WS2/DIN17, handshake `PCM_UNITY 1` także po flashu modułu przy działającym
+MAIN i po restarcie; moduł 0.6.7 = `incompatible`, nieoferowany; połączenie telefonu nie zmienia
+źródła; jawny wybór zatrzymuje radio i otwiera trasę 48 kHz w 0,1 s, VU reaguje; kanały L/R
+poprawne; wejście stałe 16386 (−6 dBFS, jedna warstwa tłumienia), wyjście 4892 przy 100 %,
+40 przy 30 %, 0 przy MUTE, LINE = poziom 100 %; 44,1 i 48 kHz; PAUSE/PLAY wysłane (skutek
+w telefonie UNCONFIRMED: BlueALSA bez odtwarzacza AVRCP), `next` → 409; Absolute Volume telefonu
+64/127 → głośność MAIN 50; przerwa w strumieniu bez starej próbki, wznowienie 0,7 s;
+rozłączenie zamyka trasę w 0,2 s, VoxOneBT zostaje wybrane, radio milczy; powrót do radia je
+wznawia; 60 s BT: 0 przepełnień RX, 0 przerw I2S, korekta dryfu ~45 ppm (44,1 kHz ~77 ppm);
+radio + 4 WS + HTTP bez nowych przerw I2S; NVS zmienia się tylko w `phy`, coredump pusty, 0
+sekretów i adresów MAC w logach i API. Wcześniejsze przebiegi tego etapu wykryły dwa błędy,
+poprawione przed wydaniem: `SAMPLE_RATE` zgłaszany przez stos A2DP przed `CONNECTED` był gubiony
+(trasa się nie otwierała) oraz flush P13 wołał `zeroI2Sbuff()` na działającym kanale (błąd w logu
+przy każdej zmianie trasy). Odsłuch (trzaski), prawdziwy telefon (AVRCP, metadane) i ekran TFT:
+PENDING OWNER ([docs/TODO.md](docs/TODO.md), G2-UX).
 
 ### Added
 

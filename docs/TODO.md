@@ -133,8 +133,7 @@ ten kod nie istnieje. Wersjonowanie i checkpointy: [gen2/VERSIONING.md](gen2/VER
   Zrobione w 2.0.1 (M4a, host + HIL L0): model ustawień `user.cfg`, wspólna nastawa „Maksymalna
   głośność” / „Poziom LINE”, MUTE, LINE i sesja wyboru stacji w API (`docs/GEN2_API.md`). Z M4a
   zostaje: odsłuch OWNERA na L0 (poziom, brak trzasku przy MUTE i wejściu/wyjściu z LINE);
-  `unsupported_for_source` sprawdzone tylko na hoście (na urządzeniu jest jedynie radio) —
-  potwierdzić na L0 razem z VoxOneBT i HA; zapis `last` przy standby (host PASS w 2.0.7; HIL L0 2.0.7 tylko w trybie `fixed`).
+  `unsupported_for_source` na L0 potwierdzone z VoxOneBT w 2.0.11 — zostaje potwierdzenie z HA; zapis `last` przy standby (host PASS w 2.0.7; HIL L0 2.0.7 tylko w trybie `fixed`).
   Zrobione w 2.0.2 (M4b, host + HIL L0): kanał stanu WebSocket `GET /api/v2/ws` tylko do odczytu
   (`docs/GEN2_API.md`). Z M4b zostaje: schemat transportu do HA na tym kanale i test
   z prawdziwym HA; ewentualne komendy przez WS (dziś 1008).
@@ -224,8 +223,24 @@ ten kod nie istnieje. Wersjonowanie i checkpointy: [gen2/VERSIONING.md](gen2/VER
     potwierdzić na telefonie albo przechwyceniem DHCP;
   - poza zakresem M4e: mDNS, HTTPS w LAN, konfiguracja Wi‑Fi enkoderem ([D045](#d045)), wiele
     zapisanych sieci, Enterprise/WEP (świadomie nieobsługiwane), 8 h soak z AP.
+  Zrobione w 2.0.11 (M4f, host + HIL L0; `docs/GEN2_API.md` „Źródła i VoxOneBT”, `UI_CORE.md` §13,
+  `WWW_PANEL.md`, łatka P13): VoxOneBT 0.7.0 jako źródło GEN2 — UART PROTO2 921600, I2S1 RX, jeden
+  tor wyjścia i jedna warstwa głośności, `core/source_manager`, `/api/v2/sources`, ŹRÓDŁA/PLAYER BT,
+  panel WWW. HIL L0 obrazu `c46ab45` z BlueALSA na bridge w roli telefonu, 25/25 faz, pakiet
+  `VOXONE-GEN2-25-M4F-20270101T123444Z` (przebiegi 1–2 w `…T112056Z`, `…T115133Z` wykryły i
+  zweryfikowały poprawki `SAMPLE_RATE` przed `CONNECTED` i flusha P13). Z M4f zostaje:
+  - fizycznie — PENDING OWNER: odsłuch przełączania radio ↔ VoxOneBT, przerwy i wznowienia,
+    44,1/48 kHz i korekty dryfu (~45–77 ppm pominiętych ramek, bez powtórzeń) — brak trzasków;
+    prawdziwy telefon Android i iPhone: skutek PLAY/PAUSE w telefonie, metadane (BlueALSA nie ma
+    odtwarzacza AVRCP — na L0 tylko „Brak metadanych”), suwak głośności telefonu w obie strony,
+    reconnect telefonu; odbiór ekranów PLAYER/ŹRÓDŁA dla VoxOneBT na TFT i w panelu WWW;
+  - licznik `i2s_underrun_gaps` liczy ciszę przy zmianie źródła (radio → BT, BT → radio) jak
+    niedobór; w stanie ustalonym 0 — rozważyć klasyfikację przejść osobno (jak `i2s_start_gaps`);
+  - zapas stosu pętli UI `loop_stack_free` 1364 B na L0 przy obciążeniu (jak w 2.0.10) — obserwować;
+  - tylko L0 ma złącze modułu w deskryptorze płyty; DIN0/S0/M0 oraz soak 8 h z BT nie były testowane;
+    tor MAIN→VoxOneBT (A2DP TX, [D039](#d039)/[D056](#d056)) poza zakresem.
 - [ ] <a id="g2-upstream"></a> **G2-UPSTREAM** Przy każdej aktualizacji ESP32-audioI2S sprawdzić
-  kryteria usunięcia P0–P12 z [rejestru](../third_party/UPSTREAM-AUDIO.md); defekty P2, P4, P5,
+  kryteria usunięcia P0–P13 z [rejestru](../third_party/UPSTREAM-AUDIO.md); defekty P2, P4, P5,
   P7, P8, P12 są nadal w upstream master 60148c1. Zgłoszenia upstream tylko po decyzji OWNER.
 
 
@@ -420,7 +435,10 @@ ten kod nie istnieje. Wersjonowanie i checkpointy: [gen2/VERSIONING.md](gen2/VER
   po wyborze źródła, niezerowy transfer I2S do DAC także przy opóźnionym stanie AVRCP, synchronizację ustawionej
   głośności oraz zachowanie MUTE; sprawdzić brak słyszalnych ubytków przy krótkiej kontencji I2S, zamknięcie
   toru po fizycznym zatrzymaniu PCM i ograniczenie restartów I2S1 do pięciu kolejnych nieudanych prób. [Pełny
-  zakres, warunki i dowody](HISTORY.md#d027).
+  zakres, warunki i dowody](HISTORY.md#d027). GEN2 2.0.11 (HIL L0, BlueALSA): niezerowy tor I2S → DAC
+  zmierzony cyfrowo (wejście −6 dBFS, wyjście zależne od głośności, MUTE 0), zamknięcie toru po zatrzymaniu
+  PCM i rozłączeniu; słyszalność, prawdziwy telefon i krótka kontencja I2S — PENDING OWNER (limit restartów
+  I2S1 to zachowanie GEN1, w GEN2 tor otwiera się na nowo przy każdym połączeniu).
 
 - [ ] <a id="d028"></a> **D028** Fizycznie przetestować media z Home Assistant jako pasywne źródło `SOURCE_HA`: metadane
   title/artist i `N/A` zamiast bitrate na TFT/OLED, odrzucenie mediów przy innym źródle i w standby, pozostanie

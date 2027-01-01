@@ -355,6 +355,9 @@ nie zmienia ekranu ani źródła.
 - **Klatki golden:** `player_bt_playing`, `player_bt_waiting`, `player_bt_unavailable` w obu
   prezentacjach; klatki radia bez zmian (`toText` dopisuje `placeholder=` tylko, gdy różni się
   od „Brak stacji”).
+- **HIL L0 (obraz `c46ab45`, BlueALSA w roli telefonu):** `VXUI1 state` po rozłączeniu telefonu:
+  PLAYER, źródło „VoxOneBT”, stan „Czekam na telefon”, pusta stacja z „Brak telefonu”; ekran
+  logicznie zgodny z klatką `player_bt_waiting` (pakiet `VOXONE-GEN2-25-M4F-20270101T123444Z`).
 - **Zostaje — PENDING OWNER/HIL:** odbiór wyglądu ekranów VoxOneBT na ST7796S i SSD1322 z
   prawdziwym telefonem; ikony źródeł w belce (poza M4f).
 
