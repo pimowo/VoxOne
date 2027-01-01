@@ -8,7 +8,9 @@ Cause: VoxOne M4f plays VoxOneBT (A2DP sink, I2S master TX, 16-bit stereo Philip
 Change: performAudioTask(), no-decoder branch only: a weak hook audio_external_pcm() (AudioTask
   context) may return PCM words for SamplesBuff (m_outBuff is the scratch, unused without a
   decoder), the stream's sample rate (setSampleRate() in AudioTask, same as a decoder) and a
-  flush request (SamplesBuff reset + zeroI2Sbuff). At the start of an external stream
+  flush request (SamplesBuff reset; the DMA ring, at most DMA_DESC_NUM x DMA_FRAME_NUM frames, plays
+  out and auto_clear then sends zeros: zeroI2Sbuff() would only log an error on the running
+  channel, L0 HIL VOX-GEN2-25 run 2). At the start of an external stream
   m_f_firstChunkCall is set, so playChunk() takes the P12 DMA lead and the mute flag from
   setMute() (stopSong() left the ramp muted). While it runs the task sleeps 2 ticks instead of 50.
   calculateVUlevel() measured only while a decoder exists (otherwise the VU falls): it now also
@@ -48,7 +50,7 @@ diff --git a/src/Audio.cpp b/src/Audio.cpp
          for (size_t i = 0; i < len / 2; i++) {
  
              // Always stereo
-@@ -8610,13 +8616,38 @@ void Audio::performAudioTask() {
+@@ -8610,13 +8616,37 @@ void Audio::performAudioTask() {
          return;
      } else {
          gain_ramp();
@@ -62,9 +64,8 @@ diff --git a/src/Audio.cpp b/src/Audio.cpp
 +            extWords = audio_external_pcm(m_outBuff.get(), std::min(SamplesBuff.freeSpace(), m_outbuffSize), SamplesBuff.bufferFilled(), &extRate, &extFlush);
 +            extWords &= ~static_cast<size_t>(1);
 +        }
-+        if (extFlush) { // stream stopped or switched: no stale samples
++        if (extFlush) { // stream stopped or switched: no stale samples (the DMA ring plays out, then auto_clear zeros)
 +            SamplesBuff.reset();
-+            zeroI2Sbuff();
 +            m_f_extPcm = false;
 +        }
 +        if (extRate) {

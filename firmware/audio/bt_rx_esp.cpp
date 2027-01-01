@@ -73,7 +73,7 @@ void applyRoute(bool* flush) {
   }
   gFeed->reset(gRate);
   gI2sUnderrun.disarm();
-  *flush = true;  // the library drops SamplesBuff and zeroes the DMA (P13)
+  *flush = true;  // the library drops SamplesBuff (P13); the TX DMA ring plays out, then zeros
   gAppliedGen = want.generation;
   gAckGen.store(want.generation, std::memory_order_release);
 }

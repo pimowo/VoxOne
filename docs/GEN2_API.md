@@ -760,7 +760,7 @@ albo powtórzenie jednej ramki najwyżej co 480 ramek: różnica kwarców), po p
 (PAUSE w telefonie) startuje od nowa z pełnym zapasem i nie liczy tego jako niedoboru I2S.
 Trasa otwiera się tylko przy aktywnym VoxOneBT, gotowym module, połączonym telefonie i
 częstotliwości 16–48 kHz; każda zmiana (44,1 ↔ 48 kHz, nowe połączenie) zamyka starą trasę
-z opróżnieniem kolejki i DMA. Radio → VoxOneBT: radio zatrzymuje się od razu (zapamiętany zamiar
+z opróżnieniem kolejki (pierścień DMA ≤ 80 ms dogrywa się, potem zera). Radio → VoxOneBT: radio zatrzymuje się od razu (zapamiętany zamiar
 grania). VoxOneBT → radio: trasa zamyka się, a radio wznawia ostatnią stację (nowe połączenie
 LIVE) dopiero po potwierdzeniu opróżnienia przez `AudioTask` (najwyżej 300 ms) i tylko, jeśli
 grało przed przełączeniem. Obraz bez złącza lub bez modułu zachowuje się jak przed P13.

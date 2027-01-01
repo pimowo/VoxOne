@@ -62,9 +62,9 @@
     },
     {
       "file": "0013-external-pcm-input.patch",
-      "sha256": "7633dd62e338376d5efc1fc8d986316e0708b526dcf08d1835f65e836cb5574b"
+      "sha256": "2d583fd2e5fc1586ef076d31f1881267f73babbbd03327ce7368e9f40375256d"
     }
   ],
-  "patchedTree": "90a4b765cc178f83b0ac91bc416d69fa1d842e92b4f83a41f0985b975e4d3b93",
+  "patchedTree": "fe51877b651a6ed1b0d723ffc0271128664d65d8153f2dfbc1ac537d8d0b9cd0",
   "patchedFiles": 42
 }
