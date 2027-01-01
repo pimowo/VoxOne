@@ -288,6 +288,31 @@ void test_link_reboot_clears_state() {
   TEST_ASSERT_TRUE(l.usable());
 }
 
+void test_link_rate_before_connected() {
+  // HIL L0 (GEN2-25): the ESP32 A2DP sink reports the codec configuration before CONNECTED.
+  Link l;
+  uint32_t now = 0;
+  identify(l, now);
+  feed(l, "SAMPLE_RATE 48000\n", now += 5);
+  TEST_ASSERT_EQUAL_UINT32(0, l.view().sampleRate);
+  feed(l, "CONNECTED\nVOL_SESSION_BEGIN 7 1\n", now += 5);
+  TEST_ASSERT_EQUAL_UINT32(48000, l.view().sampleRate);
+  feed(l, "DISCONNECTED\n", now += 5);
+  TEST_ASSERT_EQUAL_UINT32(0, l.view().sampleRate);
+  // the same rate again: announced during the next setup, not carried over by MAIN
+  feed(l, "CONNECTED\n", now += 5);
+  TEST_ASSERT_EQUAL_UINT32(0, l.view().sampleRate);
+  feed(l, "DISCONNECTED\nSAMPLE_RATE 44100\nCONNECTED\n", now += 5);
+  TEST_ASSERT_EQUAL_UINT32(44100, l.view().sampleRate);
+  feed(l, "SAMPLE_RATE 48000\n", now += 5);  // a change while connected
+  TEST_ASSERT_EQUAL_UINT32(48000, l.view().sampleRate);
+  // a module reboot forgets a pending rate
+  feed(l, "DISCONNECTED\nSAMPLE_RATE 44100\nREADY\n", now += 5);
+  feed(l, snapshot("DISCONNECTED\n", 1), now += 10);
+  feed(l, "CONNECTED\n", now += 5);
+  TEST_ASSERT_EQUAL_UINT32(0, l.view().sampleRate);
+}
+
 void test_link_keepalive_and_loss() {
   Link l;
   uint32_t now = 0;
@@ -753,6 +778,7 @@ int main() {
   RUN_TEST(test_link_metadata_burst_and_clipping);
   RUN_TEST(test_link_never_stores_names);
   RUN_TEST(test_link_reboot_clears_state);
+  RUN_TEST(test_link_rate_before_connected);
   RUN_TEST(test_link_keepalive_and_loss);
   RUN_TEST(test_link_commands);
   RUN_TEST(test_volume_mapping);

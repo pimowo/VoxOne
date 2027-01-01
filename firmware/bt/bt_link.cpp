@@ -272,6 +272,8 @@ void Link::setConnected(bool on) {
   playback_ = 0;
   view_.playing = false;
   clearMedia();  // a new connection never shows the previous phone's track
+  if (on) view_.sampleRate = pendingRate_;  // reported during the connection setup
+  pendingRate_ = 0;
   ++view_.connectionSeq;
   if (!on) {
     sessionLive_ = false;
@@ -340,6 +342,7 @@ void Link::onEvent(const char* key, const char* arg, uint32_t nowMs) {
     sessionLive_ = false;
     unityRequested_ = unityAnswered_ = false;
     view_.pcmUnity = false;
+    pendingRate_ = 0;
     snap_ = Snap{};
     queue("GET_STATUS");
     nextProbeMs_ = nowMs + t_.probeMs;
@@ -361,6 +364,7 @@ void Link::onEvent(const char* key, const char* arg, uint32_t nowMs) {
     setConnected(true);
   } else if (std::strcmp(key, "DISCONNECTED") == 0) {
     setConnected(false);
+    pendingRate_ = 0;
   } else if (std::strcmp(key, "PLAYING") == 0 || std::strcmp(key, "PAUSED") == 0 ||
              std::strcmp(key, "STOPPED") == 0) {
     if (view_.connected) {
@@ -377,7 +381,7 @@ void Link::onEvent(const char* key, const char* arg, uint32_t nowMs) {
       }
     }
   } else if (std::strcmp(key, "SAMPLE_RATE") == 0) {
-    if (numbers(arg, n, 1) && view_.connected) view_.sampleRate = n[0];
+    if (numbers(arg, n, 1)) (view_.connected ? view_.sampleRate : pendingRate_) = n[0];
   } else if (std::strcmp(key, "VU") == 0) {
     if (numbers(arg, n, 2)) {
       view_.vuLeft = static_cast<uint16_t>(n[0] > 32768 ? 32768 : n[0]);

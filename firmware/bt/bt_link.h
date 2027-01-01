@@ -177,6 +177,9 @@ class Link {
   uint8_t peerVolume_ = 0;
   bool sessionStart_ = false;
   uint32_t commandSeq_ = 0;
+  // SAMPLE_RATE seen while no phone is connected: the A2DP stack reports the codec configuration
+  // before the connection (HIL L0, GEN2-25), so it belongs to the connection that follows.
+  uint32_t pendingRate_ = 0;
 };
 
 // Absolute Volume (0..127) <-> user volume (0..100), rounding half up. The pair is a round trip
