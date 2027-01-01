@@ -118,12 +118,38 @@ ViewModel::Tone btTone(BtUiState s) {
 }
 
 bool isBt(const UiInput& in) { return in.source == core::Source::Bluetooth; }
+bool isHa(const UiInput& in) { return in.source == core::Source::HomeAssistant; }
+
+ViewModel::Tone haTone(HaUiState s) {
+  switch (s) {
+    case HaUiState::Playing: return ViewModel::Tone::Ok;
+    case HaUiState::Connecting: return ViewModel::Tone::Busy;
+    case HaUiState::Error: return ViewModel::Tone::Error;
+    default: return ViewModel::Tone::Idle;
+  }
+}
 
 }  // namespace
 
 std::string stateText(const UiInput& in) {
   if (isBt(in)) return btStateText(in.btState);
   char buf[96];
+  if (isHa(in)) {
+    switch (in.haState) {
+      case HaUiState::Idle: return "Czeka na Home Assistant";
+      case HaUiState::Connecting: return "Łączenie…";
+      case HaUiState::Playing: return "Gra";
+      case HaUiState::Finished: return "Zakończono";
+      case HaUiState::Error:
+        if (in.audioError == audio::Error::HttpStatus && in.httpStatus > 0) {
+          std::snprintf(buf, sizeof(buf), "Błąd: serwer odmówił (HTTP %d)", in.httpStatus);
+        } else {
+          std::snprintf(buf, sizeof(buf), "Błąd: %s", errorText(in.audioError));
+        }
+        return buf;
+    }
+    return "";
+  }
   switch (in.audioState) {
     case audio::State::Idle: return "Zatrzymano";
     case audio::State::Connecting: return "Łączenie…";
@@ -763,6 +789,12 @@ ViewModel UiCore::view(const UiInput& in, uint32_t nowMs) const {
     v.placeholder = phone ? "Brak metadanych" : "Brak telefonu";
     v.tone = btTone(in.btState);
     v.format = in.btState == BtUiState::Playing ? formatText(in) : "";
+  } else if (isHa(in)) {
+    // The station line carries the media album; no stale radio station.
+    v.station = in.album;
+    v.placeholder = in.haState == HaUiState::Idle ? "Brak mediów" : "Home Assistant";
+    v.tone = haTone(in.haState);
+    v.format = in.haState == HaUiState::Playing ? formatText(in) : "";
   } else {
     v.station = in.station;
     switch (in.audioState) {

@@ -66,6 +66,7 @@
 #include "core/selection_session.h"
 #include "core/source_manager.h"
 #include "drivers/st7796s.h"
+#include "ha/ha_source.h"
 #include "input/input_esp.h"
 #include "net/bench_provisioning.h"
 #include "net/http_server.h"
@@ -91,6 +92,11 @@
 #if VOXONE_BENCH_AUDIO_CONTROL && !VOXONE_BENCH_PROVISIONING
 #error "VOXONE_BENCH_AUDIO_CONTROL needs the bench console (VOXONE_BENCH_PROVISIONING)"
 #endif
+
+// GEN2-26: the loopTask runs the UI, the console, HTTP/WS and the API handlers; the Arduino
+// default of 8 KiB left 1364 B at the worst measured point (M4f). 12 KiB keeps a real margin; the
+// per-pass helpers below are noinline so their frames do not add up inside loop().
+SET_LOOP_TASK_STACK_SIZE(12 * 1024);
 
 namespace {
 
@@ -137,6 +143,7 @@ voxone::api::ServiceStates gServices{"absent", "absent", "absent", "absent"};
 voxone::api::Sources* gApi = nullptr;
 // M4f: the one source mechanism (device, WWW, API) and the VoxOneBT link (nullptr = not wired).
 voxone::core::SourceManager* gSourceMgr = nullptr;
+voxone::ha::HaSource* gHa = nullptr;  // GEN2-26: Home Assistant source (with the audio service)
 voxone::bt::Control* gBt = nullptr;
 voxone::bt::VolumeSync gVolumeSync;
 voxone::auth::AuthService* gAuth = nullptr;
@@ -168,6 +175,9 @@ class ServicePort final : public voxone::radio::AudioPort {
   }
   voxone::audio::Error stop(uint32_t* ticket) override { return voxone::audio::requestStop(ticket); }
   voxone::audio::Snapshot snapshot() override { return voxone::audio::snapshot(); }
+  voxone::audio::Error playMedia(const char* url, uint32_t tag, uint32_t* ticket) override {
+    return voxone::audio::requestPlay(url, tag, ticket, voxone::audio::PlayKind::Media);
+  }
 };
 
 // level_control -> AudioService level register.
@@ -530,7 +540,7 @@ bool uiBegin() {
   return true;
 }
 
-void uiFrame(uint32_t now) {
+__attribute__((noinline)) void uiFrame(uint32_t now) {
   if (gUi == nullptr) return;
   const uint32_t t0 = micros();
   voxone::ui::ViewModel vm;
@@ -594,7 +604,7 @@ voxone::ui::Action toAction(voxone::input::Event e) {
 // Each loop pass: the UI tells the input layer where a double acts and whether only POWER
 // counts; queued events are handled under the API lock (the same path as VXUI1). While a request
 // holds the lock (KDF), the events wait in the bounded queue.
-void inputPoll(uint32_t now) {
+__attribute__((noinline)) void inputPoll(uint32_t now) {
   voxone::input::InputEngine* eng = voxone::input::esp::engine();
   if (eng == nullptr) return;
   if (gUi != nullptr) {
@@ -701,6 +711,13 @@ void standbyHousekeeping(uint32_t now) {
   if (!lock.held()) return;
   gStandbyStopAtMs = 0;
   if (!gPower.standby() || gPlayer == nullptr) return;
+  if (gHa != nullptr && gSourceMgr != nullptr && gSourceMgr->active() == voxone::core::Source::HomeAssistant) {
+    const voxone::ha::Outcome h = gHa->stop();  // the HA media ends (HA sees idle), no resume later
+    char out[96];
+    std::snprintf(out, sizeof(out), "POWER audio=stop source=home_assistant result=%s", voxone::ha::statusId(h.status));
+    printLine(out);
+    return;
+  }
   const voxone::radio::PlayOutcome r = gPlayer->stop();
   char out[96];
   std::snprintf(out, sizeof(out), "POWER audio=stop result=%s", voxone::radio::playStatusId(r.status));
@@ -730,7 +747,7 @@ void uiPanelPower() {
 
 // UISTAT: frames, frame rate, cost (render/flush maxima, CPU share of one core), regions,
 // heap and loopTask stack. Every 10 s with STATUS; in the bench image also on VXUI1 stats.
-void printUiStat(uint32_t now) {
+__attribute__((noinline)) void printUiStat(uint32_t now) {
   if (gUi == nullptr) {
     printLine("UISTAT ui=off");
     return;
@@ -1567,6 +1584,10 @@ void setup() {
   gUiServices.stations = &stations;
   gUiServices.levels = &levels;
   gUiServices.power = &gPower;
+  // Home Assistant (GEN2-26): a plain source on the same audio owner as the radio.
+  static voxone::ha::HaSource haSource(audioUp ? &servicePort : nullptr);
+  if (audioUp) gHa = &haSource;
+  gUiServices.ha = gHa;
   // VoxOneBT (M4f): only with the audio service (the library owns the DAC and the one gain) and
   // a module connector on the board; whether a module answers is the link's probe.
   {
@@ -1590,6 +1611,8 @@ void setup() {
                   static_cast<unsigned long>(voxone::audio::btrx::kRingFrames),
                   static_cast<unsigned long>(voxone::bt::esp::kTaskStack));
   }
+  Serial.printf("HA service=%s tls=http_only url_max=%lu\n", gHa != nullptr ? "ready" : "off",
+                static_cast<unsigned long>(voxone::audio::kMediaUrlMax));
   {
     voxone::core::SourcePorts ports;
     ports.radioActive = [] {
@@ -1610,6 +1633,10 @@ void setup() {
                     static_cast<unsigned long>(r.generation));
     };
     ports.routeApplied = [](uint32_t gen) { return voxone::audio::btrx::applied(gen); };
+    ports.homeAssistant = gHa != nullptr;
+    ports.haStop = [] {
+      if (gHa != nullptr) gHa->leave();
+    };
     static voxone::core::SourceManager sourceMgr(std::move(ports));
     gSourceMgr = &sourceMgr;
   }
@@ -1701,7 +1728,8 @@ void setup() {
                                   &netApi,
                                   voxone::api::findPortalAsset,
                                   gSourceMgr,
-                                  gBt};
+                                  gBt,
+                                  gHa};
   gApi = &api;
   {
     ApiLock lock;
@@ -1917,8 +1945,8 @@ void loop() {
       Serial.printf("AUDIOSTAT state=%s error=%s cause=%s class=%s retries=%u/%u session=%lu attempts=%lu "
                     "recoveries=%lu codec=%s bitrate=%lu vu=%u,%u frames=%lu station=%lu req=%lu/%lu "
                     "audio_task_stack_free=%lu ctl_stack_free=%lu ctl_tick_gap_max_ms=%lu level=%u level_target=%u "
-                    "i2s_underrun_buf=%lu i2s_underrun_gaps=%lu i2s_start_buf=%lu i2s_start_gaps=%lu i2s_ovf=%lu "
-                    "i2s_buf_frames=%lu rate=%lu\n",
+                    "i2s_underrun_buf=%lu i2s_underrun_gaps=%lu i2s_start_buf=%lu i2s_start_gaps=%lu i2s_switch_buf=%lu "
+                    "i2s_switch_gaps=%lu i2s_ovf=%lu i2s_buf_frames=%lu rate=%lu\n",
                     voxone::audio::stateId(a.state), voxone::audio::errorId(a.error), voxone::audio::errorId(a.cause),
                     voxone::audio::errorClassId(a.errorClass), static_cast<unsigned>(a.retries),
                     static_cast<unsigned>(a.maxRetries), static_cast<unsigned long>(a.session),
@@ -1932,8 +1960,18 @@ void loop() {
                     static_cast<unsigned long>(voxone::audio::takeTickGapMaxMs()), static_cast<unsigned>(a.volume),
                     static_cast<unsigned>(a.levelTarget), static_cast<unsigned long>(a.media.i2sUnderrunBuffers),
                     static_cast<unsigned long>(a.media.i2sUnderrunGaps), static_cast<unsigned long>(a.media.i2sStartupBuffers),
-                    static_cast<unsigned long>(a.media.i2sStartupGaps), static_cast<unsigned long>(a.media.i2sOverflows),
+                    static_cast<unsigned long>(a.media.i2sStartupGaps), static_cast<unsigned long>(a.media.i2sSwitchBuffers),
+                    static_cast<unsigned long>(a.media.i2sSwitchGaps), static_cast<unsigned long>(a.media.i2sOverflows),
                     static_cast<unsigned long>(a.media.i2sBufferFrames), static_cast<unsigned long>(a.media.sampleRate));
+      if (gHa != nullptr) {
+        const voxone::ha::View hv = gHa->view();  // no URL, no host, no metadata
+        Serial.printf("HASTAT state=%s error=%s media=%lu finished=%lu errors=%lu engine_finished=%lu source=%s\n",
+                      voxone::ha::stateId(hv.state),
+                      hv.state == voxone::ha::State::Error ? voxone::audio::errorId(hv.error) : "none",
+                      static_cast<unsigned long>(hv.mediaId), static_cast<unsigned long>(hv.finished),
+                      static_cast<unsigned long>(hv.errors), static_cast<unsigned long>(a.finishedCount),
+                      gSourceMgr != nullptr ? voxone::core::sourceId(gSourceMgr->active()) : "radio");
+      }
       if (gLevels != nullptr) {
         const voxone::audio::LevelView lv = gLevels->view();
         Serial.printf("LEVELSTAT mode=%s volume=%u muted=%d max=%u output=%u last_pending=%d last_saves=%lu "

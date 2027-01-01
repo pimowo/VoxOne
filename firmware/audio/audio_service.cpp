@@ -77,8 +77,8 @@ bool begin(const I2sOut& pins, const ServiceConfig& cfg, std::function<bool()> n
 
 bool started() { return gTask != nullptr; }
 
-Error requestPlay(const char* url, uint32_t tag, uint32_t* ticket) {
-  return gCtl ? gCtl->requestPlay(url, tag, ticket) : Error::Busy;
+Error requestPlay(const char* url, uint32_t tag, uint32_t* ticket, PlayKind kind) {
+  return gCtl ? gCtl->requestPlay(url, tag, ticket, kind) : Error::Busy;
 }
 
 Error requestStop(uint32_t* ticket) { return gCtl ? gCtl->requestStop(ticket) : Error::Busy; }

@@ -370,7 +370,38 @@ void textOrNull(JsonWriter& w, const char* key, const std::string& v) {
 
 }  // namespace
 
-std::string sourcesJson(const Sources& src, bool counters) {
+// GEN2-26: the Home Assistant source state (never the URL; the host for admin views only).
+void haObject(JsonWriter& w, const Sources& src, bool admin) {
+  w.key("homeAssistant");
+  if (src.ha == nullptr) {
+    w.null();
+    return;
+  }
+  const ha::View v = src.ha->view();
+  w.beginObject().field("state", ha::stateId(v.state));
+  w.key("error");
+  if (v.state == ha::State::Error) {
+    w.value(audio::errorId(v.error));
+  } else {
+    w.null();
+  }
+  w.key("httpStatus");
+  if (v.state == ha::State::Error && v.httpStatus > 0) {
+    w.value(static_cast<int64_t>(v.httpStatus));
+  } else {
+    w.null();
+  }
+  w.field("mediaId", v.mediaId);
+  textOrNull(w, "title", v.title);
+  textOrNull(w, "artist", v.artist);
+  textOrNull(w, "album", v.album);
+  if (admin) textOrNull(w, "host", v.host);
+  w.field("finished", v.finished).field("errors", v.errors);
+  w.field("tls", "http_only").field("urlMaxBytes", static_cast<uint32_t>(audio::kMediaUrlMax));
+  w.endObject();
+}
+
+std::string sourcesJson(const Sources& src, bool counters, bool admin) {
   const core::BtFacts f = btFacts(src);
   const core::Source active = src.sourceManager != nullptr ? src.sourceManager->active() : core::Source::Radio;
   JsonWriter w;
@@ -447,6 +478,7 @@ std::string sourcesJson(const Sources& src, bool counters) {
     }
     w.endObject();
   }
+  haObject(w, src, admin);
   w.endObject();
   return w.str();
 }
@@ -644,6 +676,7 @@ constexpr Route kRoutes[] = {
     {"/api/v2/playback", "POST", Access::Admin, Body::Json, kPlaybackBodyMax},
     {"/api/v2/settings", "GET, PATCH", Access::Admin, Body::Json, kSettingsBodyMax, false, true},
     {"/api/v2/sources", "GET, PUT", Access::Admin, Body::Json, kSourcesBodyMax, false, true},  // M4f
+    {"/api/v2/ha/media", "POST", Access::Admin, Body::Json, kHaMediaBodyMax},  // GEN2-26
     {"/api/v2/ws", "GET", Access::Admin, Body::None, 0},  // M4b: WebSocket handshake (GET + Upgrade)
     {"/api/v2/network", "GET", Access::Admin, Body::None, 0},              // M4e
     {"/api/v2/network/scan", "GET, POST", Access::Admin, Body::Ignored, 64},  // M4e
@@ -694,6 +727,7 @@ const Route* findRoute(const Sources& src, const std::string& path) {
       if (path == kWsRoute && src.ws == nullptr) return nullptr;
       if (path == kSearchRoute && src.search == nullptr) return nullptr;
       if (path.rfind(kNetworkPrefix, 0) == 0 && src.network == nullptr) return nullptr;
+      if (path == "/api/v2/ha/media" && (src.ha == nullptr || src.sourceManager == nullptr)) return nullptr;
       return &r;
     }
   }
@@ -907,6 +941,10 @@ Response stationFailure(const radio::StoreOutcome& r) {
 
 void radioEvent(const Sources& src, const std::string& line) {
   if (src.event) src.event("RADIO " + line);
+}
+
+void haEvent(const Sources& src, const std::string& line) {  // GEN2-26: never the URL or metadata
+  if (src.event) src.event("HA " + line);
 }
 
 // Body: stations JSON plus the result of this change.
@@ -1207,22 +1245,25 @@ Response btPlayback(const Sources& src, const std::string& a, bool radioItem, ui
   return busy();
 }
 
-// PUT /api/v2/sources {"source": "radio" | "bluetooth"}: an explicit choice (UX-SRC-003/006).
+// PUT /api/v2/sources {"source": "radio" | "bluetooth" | "home_assistant"}: an explicit choice
+// (UX-SRC-003/006).
 Response sourcesWrite(const Sources& src, const JsonObject& o) {
   if (src.sourceManager == nullptr) return fail(503, "sources_unavailable", "Wybór źródła nie działa w tej konfiguracji");
   static const char* const kKeys[] = {"source", nullptr};
   const JsonField* f = o.find("source");
   if (!o.onlyKeys(kKeys) || f == nullptr || f->type != JsonField::Type::String) {
-    return fail(400, "invalid_request", "Wymagane jedno pole source: radio albo bluetooth");
+    return fail(400, "invalid_request", "Wymagane jedno pole source: radio, bluetooth albo home_assistant");
   }
   core::Source s;
   if (f->str == "radio") {
     s = core::Source::Radio;
   } else if (f->str == "bluetooth") {
     s = core::Source::Bluetooth;
+  } else if (f->str == "home_assistant") {
+    s = core::Source::HomeAssistant;
   } else {
     if (src.event) src.event("SOURCE select=? result=unavailable");
-    return fail(409, "source_unavailable", "To źródło nie jest dostępne w tej konfiguracji", f->str == "home_assistant" ? "home_assistant" : nullptr);
+    return fail(409, "source_unavailable", "To źródło nie jest dostępne w tej konfiguracji");
   }
   const uint32_t t = src.nowMs ? src.nowMs() : 0;
   const core::SelectResult r = src.sourceManager->select(s, btFacts(src), t);
@@ -1243,7 +1284,135 @@ Response sourcesWrite(const Sources& src, const JsonObject& o) {
     case core::SelectResult::Unavailable:
       break;
   }
+  if (s == core::Source::HomeAssistant) {
+    return fail(409, "source_unavailable", "Źródło Home Assistant nie jest dostępne w tym obrazie", core::sourceId(s));
+  }
   return fail(409, "source_unavailable", "To źródło nie jest dostępne (VoxOneBT nie został wykryty)", core::sourceId(s));
+}
+
+// GEN2-26: Home Assistant as the active source. PLAY without new media: live -> unchanged,
+// otherwise no_media (a finished / stopped media URL is not kept); STOP and PAUSE stop the media
+// (no fake pause); stations, search results and the list are not part of this source.
+Response haPlayback(const Sources& src, const std::string& a, bool radioItem, uint32_t t) {
+  if (radioItem || a == "confirm") {
+    radioEvent(src, "playback action=" + a + " result=unsupported_for_source source=home_assistant");
+    return fail(409, "unsupported_for_source", "Aktywne źródło to Home Assistant: najpierw wybierz Radio internetowe",
+                "home_assistant");
+  }
+  if (src.ha == nullptr) return fail(503, "ha_unavailable", "Źródło Home Assistant nie działa w tej konfiguracji");
+  const ha::Outcome r = a == "play" ? src.ha->resume() : src.ha->stop();
+  radioEvent(src, "playback action=" + a + " source=home_assistant result=" + ha::statusId(r.status) +
+                      " media=" + std::to_string(r.mediaId) + " ticket=" + std::to_string(r.ticket));
+  switch (r.status) {
+    case ha::Status::Accepted:
+    case ha::Status::Unchanged: {
+      if (a == "play") wakeForPlay(src, t);
+      const bool accepted = r.status == ha::Status::Accepted;
+      JsonWriter w;
+      w.beginObject().field("api", kApi).field("action", a).field("result", accepted ? "accepted" : "unchanged");
+      w.field("source", "home_assistant").field("mediaId", r.mediaId).key("ticket");
+      if (accepted && r.ticket != 0) {
+        w.value(r.ticket);
+      } else {
+        w.null();
+      }
+      w.field("status", "/api/v2/sources").endObject();
+      return json(accepted ? 202 : 200, w.str());
+    }
+    case ha::Status::NoMedia:
+      return fail(409, "no_media", "Brak mediów z Home Assistant do odtworzenia (PLAY bez nowych mediów)",
+                  "home_assistant");
+    case ha::Status::Busy:
+      return busy();
+    default:
+      break;
+  }
+  return fail(503, "audio_unavailable", "Usługa audio nie działa w tej konfiguracji");
+}
+
+// POST /api/v2/ha/media {"url", "title"?, "artist"?, "album"?, "contentType"?, "length"?}
+// (GEN2-26). Only while Home Assistant is the active source: a media URL never switches the
+// source (409 source_not_active, the current audio continues). The URL is never logged nor
+// returned; metadata travels in its own fields. New media replaces the previous one.
+Response haMedia(const Sources& src, JsonObject& o) {
+  static const char* const kKeys[] = {"url", "title", "artist", "album", "contentType", "length", nullptr};
+  const JsonField* url = o.find("url");
+  bool ok = o.onlyKeys(kKeys) && url != nullptr && url->type == JsonField::Type::String;
+  ha::Media m;
+  if (ok) {
+    for (const char* k : {"title", "artist", "album", "contentType"}) {
+      const JsonField* f = o.find(k);
+      if (f == nullptr || f->type == JsonField::Type::Null) continue;
+      if (f->type != JsonField::Type::String) {
+        ok = false;
+        break;
+      }
+      std::string& dst = std::strcmp(k, "title") == 0    ? m.title
+                         : std::strcmp(k, "artist") == 0 ? m.artist
+                         : std::strcmp(k, "album") == 0  ? m.album
+                                                         : m.contentType;
+      dst = f->str;
+    }
+    const JsonField* len = o.find("length");
+    if (ok && len != nullptr && len->type != JsonField::Type::Null) {
+      ok = len->type == JsonField::Type::Integer && len->integer >= 0;
+      if (ok) m.length = len->integer;
+    }
+  }
+  if (!ok) {
+    o.wipe();
+    return fail(400, "invalid_request",
+                "Wymagane pole url (tekst); opcjonalnie title, artist, album, contentType (tekst), length (liczba >= 0)");
+  }
+  m.url = url->str;
+  o.wipe();
+  const core::Source active = src.sourceManager->active();
+  if (active != core::Source::HomeAssistant) {
+    auth::secureWipe(m.url);
+    haEvent(src, std::string("media result=source_not_active source=") + core::sourceId(active));
+    return fail(409, "source_not_active",
+                "Home Assistant nie jest aktywnym źródłem: najpierw wybierz je (PUT /api/v2/sources)", core::sourceId(active));
+  }
+  if (src.sourceManager->switching()) {
+    auth::secureWipe(m.url);
+    Response e = fail(409, "source_busy", "Trwa przełączanie źródła: spróbuj ponownie");
+    e.headers.emplace_back("Retry-After", "1");
+    return e;
+  }
+  const ha::Outcome r = src.ha->play(m);
+  auth::secureWipe(m.url);
+  haEvent(src, std::string("media result=") + ha::statusId(r.status) +
+                      (r.status == ha::Status::Invalid ? std::string(" check=") + ha::mediaCheckId(r.check) : std::string()) +
+                      " media=" + std::to_string(r.mediaId) + " ticket=" + std::to_string(r.ticket));
+  switch (r.status) {
+    case ha::Status::Accepted: {
+      wakeForPlay(src, src.nowMs ? src.nowMs() : 0);
+      JsonWriter w;
+      w.beginObject().field("api", kApi).field("result", "accepted").field("source", "home_assistant");
+      w.field("mediaId", r.mediaId).field("ticket", r.ticket).field("status", "/api/v2/sources").endObject();
+      return json(202, w.str());
+    }
+    case ha::Status::Invalid:
+      switch (r.check) {
+        case ha::MediaCheck::TlsUnverified:
+          return fail(400, "tls_unverified",
+                      "Adres https nie jest obsługiwany: dekoder nie weryfikuje certyfikatów TLS (użyj http w sieci lokalnej)",
+                      nullptr, "url");
+        case ha::MediaCheck::UserInfo:
+          return fail(400, "url_userinfo", "Adres nie może zawierać nazwy użytkownika ani hasła", nullptr, "url");
+        case ha::MediaCheck::InvalidText:
+          return fail(400, "invalid_text", "Metadane: do 128 bajtów UTF-8 bez znaków sterujących (contentType do 64)",
+                      nullptr, r.field);
+        default:
+          return fail(400, "invalid_url", "Adres: http://host..., bez spacji i znaków sterujących, do 768 bajtów",
+                      nullptr, "url");
+      }
+    case ha::Status::Busy:
+      return busy();
+    default:
+      break;
+  }
+  return fail(503, "audio_unavailable", "Usługa audio nie działa w tej konfiguracji");
 }
 
 Response playback(const Sources& src, const JsonObject& o) {
@@ -1317,6 +1486,7 @@ Response playback(const Sources& src, const JsonObject& o) {
     return unsupportedForSource(source);
   }
   if (source == core::Source::Bluetooth) return btPlayback(src, a, station != nullptr || byResult, t);
+  if (source == core::Source::HomeAssistant) return haPlayback(src, a, station != nullptr || byResult, t);
   if (a == "next" || a == "previous" || a == "browse" || a == "select" || a == "cancel") {
     radio::SelectOutcome r;
     if (a == "browse") {
@@ -1781,6 +1951,16 @@ Response Router::handle(net::HttpRequest& q) {
     a.status = au.authorize(cookie(q, kSessionCookie), header(q, "x-csrf-token"), true, t);
     if (a.status != auth::AuthStatus::Ok) return authFailure(a);
     return sourcesWrite(src_, o);
+  }
+
+  if (path == "/api/v2/ha/media") {
+    auth::AuthResult a;  // the session may have expired while the body was read
+    a.status = au.authorize(cookie(q, kSessionCookie), header(q, "x-csrf-token"), true, t);
+    if (a.status != auth::AuthStatus::Ok) {
+      o.wipe();
+      return authFailure(a);
+    }
+    return haMedia(src_, o);
   }
 
   if (path == "/api/v2/config/hardware") {

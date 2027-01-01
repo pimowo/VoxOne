@@ -361,3 +361,35 @@ nie zmienia ekranu ani źródła.
 - **Zostaje — PENDING OWNER/HIL:** odbiór wyglądu ekranów VoxOneBT na ST7796S i SSD1322 z
   prawdziwym telefonem; ikony źródeł w belce (poza M4f).
 
+
+## 14. Wdrożenie M4g (2.0.12): źródło Home Assistant
+
+Trzecie źródło (po radiu i VoxOneBT), zwykłe i bez automatów: ŹRÓDŁA → „Home Assistant” wybiera
+je przez ten sam `SourceManager::select` co `PUT /api/v2/sources`, a bieżące źródło się zatrzymuje.
+Urządzenie nigdy samo nie przełącza na HA ani z powrotem. Media przychodzą tylko przez
+`POST /api/v2/ha/media` przy aktywnym HA ([GEN2_API.md](../GEN2_API.md) „Źródło Home Assistant”).
+
+- **UiInput:** `haState` (`HaUiState`: Idle, Connecting, Playing, Finished, Error —
+  `ui_services::haUiState` z `ha::HaSource::view()`). `title` / `artist` / `album` pochodzą z
+  metadanych HA; bez tytułu pokazywany jest tytuł strumienia. `audioError` / `httpStatus` są
+  ustawione przy błędzie. Pola radia (stacja) są czyszczone.
+- **PLAYER:** pasek stanu:
+  - „Czeka na Home Assistant” (brak mediów albo po STOP);
+  - „Łączenie…” (ton zajętości);
+  - „Gra” (ton OK), format przy graniu;
+  - „Zakończono”;
+  - „Błąd: serwer odmówił (HTTP n)” / „Błąd: …” (ton błędu).
+
+  Wiersz stacji pokazuje album, a bez niego placeholder: „Brak mediów” (idle) albo
+  „Home Assistant”. Nic z radia nie zostaje na ekranie HA.
+- **Gesty (źródło bez listy):**
+  - KLIK zatrzymuje grające media. Bez grających mediów KLIK to PLAY → `no_media`: urządzenie
+    nie odtwarza starych mediów ponownie i nie udaje pauzy.
+  - Obrót w trybie Nawigacja oraz DŁUGO w trybie Głośność → nakładka „Brak listy”.
+  - DWUKLIK → ŹRÓDŁA.
+  - Głośność, MUTE i LINE jak dla radia.
+- **Panel WWW:** „Teraz gra” dla HA pokazuje tytuł/wykonawcę/album i „z <host>” (tylko host,
+  z kanału WS administratora). PLAY jest wyłączony bez mediów, poprzednia/następna wyłączone,
+  z podpowiedzią, że media wysyła Home Assistant.
+- **Zostaje — PENDING OWNER/HIL:** odbiór wyglądu ekranu HA na ST7796S i SSD1322, odsłuch
+  komunikatów TTS z prawdziwego HA.

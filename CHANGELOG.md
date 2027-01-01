@@ -6,6 +6,66 @@ kodu jest w pliku [VERSION](VERSION); każdy wpis ma tag git o tej samej nazwie.
 
 ## [Unreleased]
 
+## [2.0.12] - 2027-01-01
+
+Wersja rozwojowa (VOX-GEN2-26, M4g): ogólne źródło Home Assistant w MAIN oraz integracja
+VoxOneHA 2.0.0 (osobne repo, GEN2). HA jest zwykłym źródłem bez automatów i bez MQTT:
+- samo otrzymanie adresu mediów nie przełącza źródła (`409 source_not_active`);
+- zapis stanu, przełączenie i powrót robi integracja.
+
+Nadal etap rozwojowy, nie wydanie Stable. <!-- HIL -->
+
+### Added
+
+- Źródło Home Assistant (`firmware/ha/ha_source`):
+  - na liście ŹRÓDŁA po VoxOneBT; wybór tylko jawny i zatrzymuje bieżące źródło;
+  - przy wyjściu z HA radio wznawia ostatnią stację tylko, jeśli grało (BT → HA czeka na
+    opróżnienie toru jak BT → radio);
+  - stany `idle` / `connecting` / `playing` / `finished` / `error`;
+  - po końcu mediów urządzenie zostaje na HA;
+  - SOFT_STANDBY zatrzymuje media.
+- `POST /api/v2/ha/media` (sesja administratora + CSRF + Origin):
+  - pole `url` plus osobne `title` / `artist` / `album` / `contentType` / `length`;
+  - tylko `http://`: `https://` → `400 tls_unverified`, bo biblioteka nie weryfikuje TLS;
+  - URL do 768 B, bez danych logowania; walidacja UTF-8 metadanych;
+  - nowe media zastępują poprzednie;
+  - URL nie trafia do logów, API ani WS (admin WS pokazuje tylko host).
+- Sterowanie przy HA:
+  - STOP / PAUSE zatrzymują media (bez udawanej pauzy);
+  - PLAY bez grających mediów → `409 no_media`;
+  - NEXT / PREV / stacja → `409 unsupported_for_source`;
+  - głośność, MUTE i LINE jak dla każdego źródła.
+- Silnik audio: tryb mediów skończonych (`PlayKind::Media`). Naturalny koniec → `event=finished`,
+  bez ponawiania i bez „network stall”; czekanie na sieć tylko przed startem.
+- `GET /api/v2/sources` i sekcja WS `sources`: obiekt `homeAssistant` (stan, błąd z `httpStatus`,
+  `mediaId`, metadane, liczniki, `tls=http_only`).
+- UI PLAYER HA: „Czeka na Home Assistant”, „Łączenie…”, „Gra”, „Zakończono”, „Błąd: …”, album albo
+  „Brak mediów”; KLIK = STOP / PLAY (`no_media`).
+- Panel WWW: „Teraz gra” dla HA (metadane, „z <host>”), PLAY/NEXT/PREV zablokowane bez mediów / listy.
+- Konsola: `HA service=… tls=http_only url_max=768`, `HA media result=…` (bez URL-a, hosta
+  i metadanych), `HASTAT` co 10 s.
+- Pomiar I2S: `i2s_switch_buf` / `i2s_switch_gaps` — zamierzona cisza przy zmianie źródła, STOP,
+  zmianie trasy i pauzie BT (także ogon PCM starego źródła po rozbrojeniu licznika, rozbrojenie
+  przy żądaniu trasy BT). `i2s_underrun_*` liczą teraz wyłącznie rzeczywiste przerwy DMA; bez
+  zmiany dźwięku.
+- Testy: `test_ha` (silnik, walidacja, HaSource, SourceManager, UI), `test_ha_http` (serwer hosta
+  `--ha 1` z symulowanymi mediami skończonymi i błędami HTTP), model panelu, nowy test licznika
+  przerw I2S.
+
+### Changed
+
+- Stos zadania pętli Arduino (UI, wejścia, konsola bench) 8 → 12 KiB. `uiFrame`, `inputPoll`,
+  `printUiStat` nie są już wklejane w `loop()`: ramka `loop()` spadła z 1712 do 640 B, więc
+  ramki gałęzi się nie sumują.
+- `AudioControl` kopiuje tylko ostatnie polecenie z kolejki; bufor URL poleceń 768 B dla mediów,
+  stacje nadal 256 B.
+
+### Security
+
+- Stwierdzone: ESP32-audioI2S 4.0.1 na Arduino 3.x łączy strumienie `https://` przez
+  `setInsecure()`. Media HA są dlatego tylko `http://`. Stacje radiowe `https://` nadal nie są
+  weryfikowane (ryzyko w TODO G2-AUDIO); wyszukiwarka stacji weryfikuje TLS osobnym klientem.
+
 ## [2.0.11] - 2027-01-01
 
 Wersja rozwojowa (VOX-GEN2-25, M4f): VoxOneBT jako drugie źródło audio GEN2 (UART PROTO2 + I2S RX,

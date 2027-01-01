@@ -18,6 +18,8 @@ struct BackendStatus {
   uint32_t i2sUnderrunGaps = 0;     // contiguous runs of such buffers (audible gaps)
   uint32_t i2sStartupBuffers = 0;   // ... of them within the first 3 s of a source (start-up)
   uint32_t i2sStartupGaps = 0;
+  uint32_t i2sSwitchBuffers = 0;    // GEN2-26: intentional silence at a switch/stop/pause (not above)
+  uint32_t i2sSwitchGaps = 0;
   uint32_t i2sOverflows = 0;        // every DMA buffer sent without new data (also idle / after EOF)
   uint32_t i2sBufferFrames = 0;     // frames per DMA buffer (underrun frames = buffers * this)
   uint32_t libraryReconnects = 0;  // monotonic: the library's own "Stream lost -> reconnect"

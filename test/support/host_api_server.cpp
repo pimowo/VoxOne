@@ -37,6 +37,10 @@
 //   (0 = never), [--bt-absent 1] no module answers (VoxOneBT not offered). The phone plays after
 //   PLAY and pauses after PAUSE; metadata and 44,1 kHz only while connected. "BT ..." on stderr.
 //   Without --bt, --source fixes the active source as before.
+// GEN2-26: [--ha 1] the Home Assistant source (ha::HaSource) in the real SourceManager (also
+//   without --bt). Simulated media: a URL with "simframes=N" ends naturally after N decoded
+//   frames (finite media, EOF); "simhttp=N" fails with HTTP status N; a host ending in ".invalid"
+//   cannot connect (as for stations).
 #include <algorithm>
 #include <chrono>
 #include <csignal>
@@ -69,6 +73,7 @@
 #include "bt/bt_control.h"
 #include "core/source_manager.h"
 #include "config/settings_store.h"
+#include "ha/ha_source.h"
 #include "api/ws_feed.h"
 #include "net/http_server.h"
 #include "net/ws_server.h"
@@ -204,6 +209,14 @@ struct SimBackend final : voxone::audio::AudioBackend {
     const bool fail = host.size() >= 8 && host.compare(host.size() - 8, 8, ".invalid") == 0;
     st.httpStatus = 0;
     st.running = !fail;
+    endAt = 0;
+    const size_t f = u.find("simframes=");
+    if (f != std::string::npos) endAt = st.pcmFrames + std::strtoul(u.c_str() + f + 10, nullptr, 10);
+    const size_t h = u.find("simhttp=");
+    if (h != std::string::npos) {
+      st.httpStatus = static_cast<int>(std::strtoul(u.c_str() + h + 8, nullptr, 10));
+      st.running = false;
+    }
     ++connects;
     std::fprintf(stderr, "SIM connect n=%d ok=%d\n", connects, fail ? 0 : 1);
     return !fail;
@@ -216,7 +229,12 @@ struct SimBackend final : voxone::audio::AudioBackend {
   }
   int connects = 0;
   int volume = -1;
+  uint32_t endAt = 0;  // finite media: frames at which the file ends (0 = a stream)
   void status(voxone::audio::BackendStatus& out) override {
+    if (st.running && endAt != 0 && st.pcmFrames >= endAt) {
+      st.running = false;  // natural end of the file (no failure hint)
+      std::fprintf(stderr, "SIM eof\n");
+    }
     if (st.running) {
       st.pcmFrames += 1152;
       st.bitrate = 128000;
@@ -420,8 +438,13 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "BT route=%s rate=%u gen=%u\n", r.on ? "on" : "off", r.sampleRate, r.generation);
   };
   sourcePorts.routeApplied = [](uint32_t) { return true; };
+  const bool haSim = argValue(argc, argv, "--ha", 0u) != 0;
+  voxone::ha::HaSource haSource(&port);
+  sourcePorts.homeAssistant = haSim;
+  sourcePorts.haStop = [&haSource] { haSource.leave(); };
   voxone::core::SourceManager sourceManager(std::move(sourcePorts));
-  auto activeSource = [&sourceManager, btSim, source] { return btSim ? sourceManager.active() : source; };
+  const bool managed = btSim || haSim;
+  auto activeSource = [&sourceManager, managed, source] { return managed ? sourceManager.active() : source; };
   std::atomic<bool> audioStop{false};
   std::thread audioOwner([&] {  // the host "audioCtl" task
     uint32_t lastTick = nowMs();
@@ -564,8 +587,9 @@ int main(int argc, char** argv) {
                                  &power,
                                  wifiSim ? &netApi : nullptr,
                                  voxone::api::findPortalAsset,
-                                 btSim ? &sourceManager : nullptr,
-                                 btSim ? &simBt : nullptr};
+                                 managed ? &sourceManager : nullptr,
+                                 btSim ? &simBt : nullptr,
+                                 haSim ? &haSource : nullptr};
   voxone::api::FeedConfig feedCfg;
   feedCfg.meterMs = argValue(argc, argv, "--ws-meter-ms", feedCfg.meterMs);
   feedCfg.systemMs = argValue(argc, argv, "--ws-system-ms", feedCfg.systemMs);
@@ -629,6 +653,8 @@ int main(int argc, char** argv) {
     if (btSim) {
       simBt.tick(now);
       sourceManager.tick(voxone::bt::facts(simBt.view(), simBt.usable(), true), now);
+    } else if (haSim) {
+      sourceManager.tick(voxone::core::BtFacts{}, now);
     }
     voxone::core::CloseReason why = voxone::core::CloseReason::None;
     if (player.tick(activeSource(), now, levels.returnTimeoutMs(), &why)) {

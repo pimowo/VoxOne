@@ -240,7 +240,7 @@ void StateFeed::build(Section s, uint32_t now, std::string& key, std::string& da
       key = data;
       return;
     case SourceList:
-      data = sourcesJson(src_, false);
+      data = sourcesJson(src_, false, true);  // admin feed: the HA media host
       key = data;
       return;
     case Stations: {

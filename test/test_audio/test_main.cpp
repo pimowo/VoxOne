@@ -1025,7 +1025,8 @@ void test_audio_json_is_read_only_state_without_url() {
 
 // VOX-GEN2-18: only DMA buffers that went out without data between two PCM writes of the same
 // source are an underrun; idle / connect / after-EOF overflows only count as raw. Gaps within
-// the first 3 s of a source are also counted as start-up gaps.
+// the first 3 s of a source are also counted as start-up gaps. GEN2-26: the first gap after a
+// disarm (switch / stop / pause) is intentional silence (switch gap), not a DMA gap.
 void test_i2s_underrun_counts_only_gaps_inside_playback() {
   voxone::audio::I2sUnderrun u;
   for (int i = 0; i < 50; ++i) u.onOverflow();  // idle channel before any source
@@ -1034,6 +1035,13 @@ void test_i2s_underrun_counts_only_gaps_inside_playback() {
   u.onPcm(10000);                                // first PCM of the source
   TEST_ASSERT_EQUAL_UINT32(0, u.underrunBuffers());
   TEST_ASSERT_EQUAL_UINT32(0, u.gaps());
+  u.onOverflow();
+  u.onOverflow();
+  u.onPcm(10300);                                // first gap after the switch: switch silence
+  TEST_ASSERT_EQUAL_UINT32(0, u.underrunBuffers());
+  TEST_ASSERT_EQUAL_UINT32(0, u.gaps());
+  TEST_ASSERT_EQUAL_UINT32(2, u.switchBuffers());
+  TEST_ASSERT_EQUAL_UINT32(1, u.switchGaps());
   u.onOverflow();
   u.onOverflow();
   u.onPcm(10500);                                // start-up gap (lead still building up)
@@ -1052,6 +1060,7 @@ void test_i2s_underrun_counts_only_gaps_inside_playback() {
   TEST_ASSERT_EQUAL_UINT32(2, u.gaps());
   TEST_ASSERT_EQUAL_UINT32(2, u.startupBuffers());  // steady state, not start-up
   TEST_ASSERT_EQUAL_UINT32(1, u.startupGaps());
+  TEST_ASSERT_EQUAL_UINT32(1, u.switchGaps());
   for (int i = 0; i < 200; ++i) u.onOverflow();  // end of the source, channel idles
   u.disarm();                                    // stop() / next connect()
   for (int i = 0; i < 9; ++i) u.onOverflow();
@@ -1059,11 +1068,50 @@ void test_i2s_underrun_counts_only_gaps_inside_playback() {
   u.onPcm(90020);
   TEST_ASSERT_EQUAL_UINT32(5, u.underrunBuffers());
   TEST_ASSERT_EQUAL_UINT32(2, u.gaps());
+  u.onPcm(93100);                                // no gap in 3 s: the transition is over
   u.onOverflow();
-  u.onPcm(92999);                                // start-up window is per source
-  TEST_ASSERT_EQUAL_UINT32(3, u.startupBuffers());
-  TEST_ASSERT_EQUAL_UINT32(2, u.startupGaps());
-  TEST_ASSERT_EQUAL_UINT32(50 + 7 + 2 + 3 + 200 + 9 + 1, u.overflows());
+  u.onPcm(93200);                                // a real gap again (start-up window is over)
+  TEST_ASSERT_EQUAL_UINT32(3, u.gaps());
+  TEST_ASSERT_EQUAL_UINT32(1, u.startupGaps());
+  TEST_ASSERT_EQUAL_UINT32(1, u.switchGaps());
+  TEST_ASSERT_EQUAL_UINT32(50 + 7 + 2 + 2 + 3 + 200 + 9 + 1, u.overflows());
+}
+
+// GEN2-26 (M4f log, radio -> BT): the route is requested (disarm) while the radio still
+// decodes; its last PCM re-arms the counter and the silence up to the first BT PCM, >3 s after
+// the radio's own start, was committed as a steady-state gap. Now it is a switch gap; a BT pause
+// (feed restart -> disarm) likewise.
+void test_i2s_underrun_switch_tail_and_pause_are_not_gaps() {
+  voxone::audio::I2sUnderrun u;
+  u.disarm();
+  for (uint32_t t = 0; t < 10000; t += 20) u.onPcm(t);  // radio plays
+  u.disarm();                                            // BT route requested
+  u.onPcm(10010);                                        // radio tail (re-arms)
+  u.onPcm(10030);
+  for (int i = 0; i < 51; ++i) u.onOverflow();           // radio stopped, BT not yet
+  u.onPcm(10400);                                        // first BT PCM
+  TEST_ASSERT_EQUAL_UINT32(0, u.gaps());
+  TEST_ASSERT_EQUAL_UINT32(51, u.switchBuffers());
+  for (uint32_t t = 10420; t < 20000; t += 20) u.onPcm(t);  // BT plays
+  TEST_ASSERT_EQUAL_UINT32(0, u.gaps());
+  u.disarm();                                               // BT pause: feed restart
+  for (int i = 0; i < 100; ++i) u.onOverflow();
+  u.onPcm(30000);
+  u.onOverflow();
+  u.onPcm(30020);  // the restart's first gap
+  TEST_ASSERT_EQUAL_UINT32(0, u.gaps());
+  TEST_ASSERT_EQUAL_UINT32(2, u.switchGaps());
+  TEST_ASSERT_EQUAL_UINT32(52, u.switchBuffers());
+  // Same tail without the disarm at the route request: 51 buffers committed as a gap
+  // (the old measurement) - the case the request-time disarm fixes.
+  voxone::audio::I2sUnderrun old;
+  old.disarm();
+  for (uint32_t t = 0; t < 10000; t += 20) old.onPcm(t);
+  for (int i = 0; i < 51; ++i) old.onOverflow();
+  old.onPcm(10400);
+  TEST_ASSERT_EQUAL_UINT32(1, old.gaps());
+  TEST_ASSERT_EQUAL_UINT32(51, old.underrunBuffers());
+  TEST_ASSERT_EQUAL_UINT32(0, old.startupGaps());
 }
 
 void test_i2s_underrun_concurrent_isr_and_pcm() {
@@ -1119,6 +1167,7 @@ int main(int, char**) {
   RUN_TEST(test_status_line_has_no_url_and_clean_metadata);
   RUN_TEST(test_audio_json_is_read_only_state_without_url);
   RUN_TEST(test_i2s_underrun_counts_only_gaps_inside_playback);
+  RUN_TEST(test_i2s_underrun_switch_tail_and_pause_are_not_gaps);
   RUN_TEST(test_i2s_underrun_concurrent_isr_and_pcm);
   return UNITY_END();
 }

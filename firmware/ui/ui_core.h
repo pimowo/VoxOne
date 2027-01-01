@@ -55,6 +55,15 @@ enum class BtUiState : uint8_t {
   Switching,    // SourceManager is moving the audio route
 };
 
+// GEN2-26: Home Assistant as the active source (ha/ha_source View).
+enum class HaUiState : uint8_t {
+  Idle,        // ready, no media: "Czeka na Home Assistant" (never pretends to play)
+  Connecting,
+  Playing,
+  Finished,    // the last media ended naturally
+  Error,
+};
+
 struct UiInput {
   // audio (AudioService snapshot)
   audio::State audioState = audio::State::Idle;
@@ -90,7 +99,10 @@ struct UiInput {
   std::vector<core::Source> sources{core::Source::Radio};  // available, UX-SRC-005 order
   // VoxOneBT (only read while source == Bluetooth; artist/title above carry its AVRCP metadata)
   BtUiState btState = BtUiState::Unavailable;
-  std::string album;            // AVRCP album, "" = none
+  std::string album;            // AVRCP album (BT) / HA media album, "" = none
+  // Home Assistant (only read while source == HomeAssistant; artist/title/album above carry its
+  // metadata, audioError/httpStatus its failure)
+  HaUiState haState = HaUiState::Idle;
   // network
   bool network = false;
   std::string ip;               // "" = unknown

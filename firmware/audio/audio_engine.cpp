@@ -126,11 +126,11 @@ bool isHlsUrl(const char* url) {
   return true;
 }
 
-bool validUrl(const char* url) {
+bool validUrl(const char* url, size_t maxLen) {
   if (url == nullptr) return false;
-  const size_t len = std::strlen(url);
+  const size_t len = strnlen(url, maxLen + 1);
   const size_t scheme = schemeLength(url);
-  if (scheme == 0 || len > kUrlMax || len == scheme) return false;
+  if (scheme == 0 || len > maxLen || len == scheme) return false;
   for (size_t i = 0; i < len; ++i) {
     const unsigned char c = static_cast<unsigned char>(url[i]);
     if (c <= 0x20 || c >= 0x7F) return false;
@@ -142,7 +142,7 @@ bool validUrl(const char* url) {
 void urlOrigin(const char* url, char* out, size_t outSize) {
   if (outSize == 0) return;
   out[0] = '\0';
-  if (!validUrl(url)) return;
+  if (!validUrl(url, kMediaUrlMax)) return;
   const size_t scheme = schemeLength(url);
   const char* host = url + scheme;
   const char* end = host + std::strcspn(host, "/?#");
@@ -216,8 +216,8 @@ uint32_t Engine::backoffFor(uint8_t retry) const {
   return cfg_.backoffMs[i];
 }
 
-Error Engine::play(const char* url, uint32_t nowMs) {
-  if (!validUrl(url)) {
+Error Engine::play(const char* url, uint32_t nowMs, PlayKind kind) {
+  if (!validUrl(url, kind == PlayKind::Media ? kMediaUrlMax : kUrlMax)) {
     emit("event=play_rejected error=%s", errorId(Error::BadUrl));
     return Error::BadUrl;
   }
@@ -226,6 +226,9 @@ Error Engine::play(const char* url, uint32_t nowMs) {
   urlOrigin(url_, origin_, sizeof(origin_));
   ++snap_.session;
   snap_.hasSource = true;
+  snap_.kind = kind;
+  snap_.finished = false;
+  mediaStarted_ = false;
   snap_.hls = isHlsUrl(url_);
   snap_.retries = 0;
   snap_.retryInMs = 0;
@@ -236,8 +239,8 @@ Error Engine::play(const char* url, uint32_t nowMs) {
   snap_.cause = Error::None;
   snap_.errorClass = ErrorClass::None;
   failedSinceSuccess_ = false;
-  emit("event=play session=%lu source=%s hls=%d", static_cast<unsigned long>(snap_.session), origin_,
-       snap_.hls ? 1 : 0);
+  emit("event=play session=%lu source=%s hls=%d kind=%s", static_cast<unsigned long>(snap_.session), origin_,
+       snap_.hls ? 1 : 0, kind == PlayKind::Media ? "media" : "stream");
   if (!netUp()) {
     backend_.status(snap_.media);
     waitNetwork();
@@ -254,6 +257,8 @@ void Engine::stop() {
   origin_[0] = '\0';
   snap_.hasSource = false;
   snap_.hls = false;
+  snap_.finished = false;
+  mediaStarted_ = false;
   snap_.state = State::Idle;
   snap_.error = Error::None;
   snap_.cause = Error::None;
@@ -285,10 +290,28 @@ void Engine::waitNetwork() {
        static_cast<unsigned>(snap_.retries));
 }
 
+// Media: the natural end of the file. The session is over: idle, no URL kept.
+void Engine::finish() {
+  backend_.stop();
+  std::memset(url_, 0, sizeof(url_));
+  snap_.hasSource = false;
+  snap_.state = State::Idle;
+  snap_.error = Error::None;
+  snap_.cause = Error::None;
+  snap_.errorClass = ErrorClass::None;
+  snap_.retryInMs = 0;
+  snap_.playingSinceMs = 0;
+  snap_.finished = true;
+  ++snap_.finishedCount;
+  mediaStarted_ = false;
+  emit("event=finished session=%lu", static_cast<unsigned long>(snap_.session));
+}
+
 void Engine::attempt(uint32_t nowMs) {
   backend_.stop();
   backend_.status(snap_.media);
   lastFrames_ = snap_.media.pcmFrames;
+  attemptFrames_ = lastFrames_;
   attemptStartMs_ = nowMs;
   lastProgressMs_ = nowMs;
   netLost_ = false;  // a new connection: an earlier loss no longer says anything about it
@@ -329,11 +352,12 @@ void Engine::fail(Error e, uint32_t nowMs) {
   } else {
     emit("event=failed error=%s class=%s", errorId(e), errorClassId(cls));
   }
-  if (cls == ErrorClass::Network) {
+  const bool media = snap_.kind == PlayKind::Media;
+  if (cls == ErrorClass::Network && !(media && mediaStarted_)) {
     waitNetwork();
     return;
   }
-  if (cls == ErrorClass::Transient && snap_.retries < cfg_.maxRetries) {
+  if (cls == ErrorClass::Transient && snap_.retries < cfg_.maxRetries && !media) {
     ++snap_.retries;
     snap_.error = e;
     snap_.errorClass = cls;
@@ -347,7 +371,7 @@ void Engine::fail(Error e, uint32_t nowMs) {
   }
   snap_.state = State::Error;
   snap_.retryInMs = 0;
-  if (cls == ErrorClass::Transient) {
+  if (cls == ErrorClass::Transient && !media) {
     snap_.error = Error::RetriesExhausted;
     snap_.cause = e;
   } else {
@@ -370,10 +394,16 @@ void Engine::tick(uint32_t nowMs) {
   switch (snap_.state) {
     case State::Connecting:
       if (!m.running) {
-        fail(classifyStop(up), nowMs);
+        const Error why = classifyStop(up);
+        if (snap_.kind == PlayKind::Media && why == Error::StreamEnded && m.pcmFrames != attemptFrames_) {
+          finish();  // a short file decoded completely between two ticks
+        } else {
+          fail(why, nowMs);
+        }
       } else if (progressed) {
         snap_.state = State::Playing;
         snap_.playingSinceMs = nowMs;
+        if (snap_.kind == PlayKind::Media) mediaStarted_ = true;
         snap_.error = Error::None;
         snap_.errorClass = ErrorClass::None;
         if (failedSinceSuccess_) ++snap_.recoveries;
@@ -399,8 +429,13 @@ void Engine::tick(uint32_t nowMs) {
         netBack_ = false;
       }
       if (!m.running) {
-        fail(classifyStop(up), nowMs);
-      } else if (!snap_.hls && netLost_ && netBack_ && since(nowMs, netBackMs_) >= cfg_.networkSettleMs &&
+        const Error why = classifyStop(up);
+        if (snap_.kind == PlayKind::Media && why == Error::StreamEnded) {
+          finish();
+        } else {
+          fail(why, nowMs);
+        }
+      } else if (snap_.kind == PlayKind::Stream && !snap_.hls && netLost_ && netBack_ && since(nowMs, netBackMs_) >= cfg_.networkSettleMs &&
                  since(nowMs, lastProgressMs_) >= cfg_.netLossStallMs) {
         // The connection did not survive the Wi-Fi loss: reconnect now, like after a network
         // wait (no retry used); the normal stall limit stays as the fallback.

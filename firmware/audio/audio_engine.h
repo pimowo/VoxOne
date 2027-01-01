@@ -19,6 +19,13 @@
 // Progress = decoded PCM frames advancing (silence decodes too, so VU is never used); HLS gets
 // a longer stall limit because segment/playlist fetches can pause decoding. The URL is never
 // reported: events and the snapshot carry the host only.
+//
+// GEN2-26 (Home Assistant source): a play request is either a stream (radio: retries, network
+// wait, stall reconnect, a server-side end is a transient failure) or finite media (HA: a file /
+// announcement handed over by Home Assistant). Media: a natural end after decoded audio is
+// `finished` (-> idle, snapshot.finished, event=finished), any failure after the start is a final
+// error (no automatic retry: a replayed announcement would be wrong), a network wait only before
+// the first attempt. Media URLs may be up to kMediaUrlMax (signed HA URLs); stations stay kUrlMax.
 #pragma once
 
 #include <cstddef>
@@ -29,7 +36,10 @@
 
 namespace voxone::audio {
 
-constexpr size_t kUrlMax = 256;
+constexpr size_t kUrlMax = 256;        // stations, console
+constexpr size_t kMediaUrlMax = 768;   // GEN2-26: finite media (HA signed URLs)
+
+enum class PlayKind : uint8_t { Stream, Media };
 
 enum class State : uint8_t { Idle, Connecting, Playing, Retrying, WaitingNetwork, Error };
 
@@ -75,8 +85,8 @@ struct WatchdogConfig {
   uint32_t netLossWindowMs = 120000;  // network back this long -> the loss is no longer fresh
 };
 
-// Validates an http:// or https:// URL (printable ASCII, no spaces, <= kUrlMax, host present).
-bool validUrl(const char* url);
+// Validates an http:// or https:// URL (printable ASCII, no spaces, <= maxLen, host present).
+bool validUrl(const char* url, size_t maxLen = kUrlMax);
 // Writes "<scheme>://<host[:port]>" (no user info, path or query) into out; "" if invalid.
 void urlOrigin(const char* url, char* out, size_t outSize);
 // True when the URL path (before ? or #) ends with ".m3u8" (case-insensitive).
@@ -101,6 +111,9 @@ struct Snapshot {
   bool hasSource = false;         // a play request is active (the URL itself is never exposed)
   bool hls = false;               // source treated as HLS (stall limit)
   uint32_t playingSinceMs = 0;
+  PlayKind kind = PlayKind::Stream;  // of the current / last session
+  bool finished = false;          // the last media session ended naturally (cleared by play/stop)
+  uint32_t finishedCount = 0;     // natural media ends since boot
   BackendStatus media;            // codec, bitrate, VU, metadata, counters, failure hints
   // Set by the Controller in its published copy (the engine leaves them 0):
   uint32_t sourceTag = 0;         // opaque tag of the applied play request (radio station id), 0 = none
@@ -119,7 +132,7 @@ class Engine {
 
   // BadUrl (nothing changed) or None: a new session replaces the previous one; without network
   // it waits in waiting_network.
-  Error play(const char* url, uint32_t nowMs);
+  Error play(const char* url, uint32_t nowMs, PlayKind kind = PlayKind::Stream);
   void stop();                                   // cancels a scheduled retry / network wait
   Error setVolume(int percent);                  // BadVolume or None
   void tick(uint32_t nowMs);                     // poll backend, advance states, watchdog
@@ -132,6 +145,7 @@ class Engine {
   void attempt(uint32_t nowMs);
   void fail(Error e, uint32_t nowMs);
   void waitNetwork();
+  void finish();
   Error classifyStop(bool netUp) const;
   void emit(const char* fmt, ...) __attribute__((format(printf, 2, 3)));
   bool netUp() const { return networkUp_ && networkUp_(); }
@@ -141,11 +155,13 @@ class Engine {
   NetworkUp networkUp_;
   Event event_;
   Snapshot snap_;
-  char url_[kUrlMax + 1] = {};
+  char url_[kMediaUrlMax + 1] = {};
   char origin_[kUrlMax + 1] = {};
   uint32_t attemptStartMs_ = 0;
   uint32_t lastProgressMs_ = 0;
   uint32_t lastFrames_ = 0;
+  uint32_t attemptFrames_ = 0;    // frames counter at the attempt (media: audio decoded since)
+  bool mediaStarted_ = false;     // media session reached playing (no network wait / retry after)
   uint32_t retryAtMs_ = 0;
   uint32_t netUpSinceMs_ = 0;
   bool netSeenUp_ = false;

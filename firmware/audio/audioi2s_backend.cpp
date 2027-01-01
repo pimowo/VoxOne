@@ -149,7 +149,9 @@ uint32_t AudioI2sBackend::lastLibraryError(char* out, size_t outSize) const {
 bool AudioI2sBackend::connect(const char* url) {
   if (gAudio == nullptr) return false;
   // Close the previous source and deliver its queued events now, so that none of them is
-  // attributed to the new source after the hints are cleared below.
+  // attributed to the new source after the hints are cleared below. Disarmed before stopSong
+  // as well: the silence after the old source's last PCM is a switch, not an underrun.
+  gI2sUnderrun.disarm();
   gAudio->stopSong();
   gAudio->loop();
   gI2sUnderrun.disarm();
@@ -165,6 +167,7 @@ bool AudioI2sBackend::connect(const char* url) {
 }
 
 void AudioI2sBackend::stop() {
+  gI2sUnderrun.disarm();
   if (gAudio != nullptr) gAudio->stopSong();
   gI2sUnderrun.disarm();
 }
@@ -189,6 +192,8 @@ void AudioI2sBackend::status(BackendStatus& out) {
   out.i2sUnderrunGaps = gI2sUnderrun.gaps();
   out.i2sStartupBuffers = gI2sUnderrun.startupBuffers();
   out.i2sStartupGaps = gI2sUnderrun.startupGaps();
+  out.i2sSwitchBuffers = gI2sUnderrun.switchBuffers();
+  out.i2sSwitchGaps = gI2sUnderrun.switchGaps();
   out.i2sOverflows = gI2sUnderrun.overflows();
   out.i2sBufferFrames = gAudio->settings.DMA_FRAME_NUM;
   out.bitrate = gAudio->getBitRate();

@@ -14,6 +14,7 @@
 #include "bt/bt_control.h"
 #include "core/power_state.h"
 #include "core/source_manager.h"
+#include "ha/ha_source.h"
 #include "net/wifi_manager.h"
 #include "radio/radio_player.h"
 #include "radio/station_store.h"
@@ -28,6 +29,7 @@ struct Services {
   core::PowerState* power = nullptr;         // nullptr = no SOFT_STANDBY
   core::SourceManager* sources = nullptr;    // M4f: nullptr = the radio only
   bt::Control* bt = nullptr;                 // M4f: nullptr = no VoxOneBT link in this image
+  ha::HaSource* ha = nullptr;                // GEN2-26: nullptr = no Home Assistant source
   std::function<uint32_t()> clock;           // ms
 };
 
@@ -41,6 +43,8 @@ UiInput buildInput(const Services& s, const audio::Snapshot& snap, const NetInfo
 
 // M4e: NET_SETUP fields of UiInput from the Wi-Fi manager (the AP password for the panel only).
 void fillNetSetup(UiInput& in, const net::NetStatus& s, const net::ApCredentials& ap, const std::string& portalUrl);
+// GEN2-26: HA state of PLAYER.
+HaUiState haUiState(ha::State s);
 // BT state of PLAYER from the link and the PCM route.
 BtUiState btUiState(const bt::LinkView& v, bool usable, const bt::StreamView& st);
 

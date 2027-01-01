@@ -61,6 +61,10 @@ class AudioPort {
   virtual audio::Error play(const char* url, uint32_t tag, uint32_t* ticket) = 0;
   virtual audio::Error stop(uint32_t* ticket) = 0;
   virtual audio::Snapshot snapshot() = 0;
+  // GEN2-26: finite media of the Home Assistant source (audio_engine.h PlayKind::Media).
+  virtual audio::Error playMedia(const char* /*url*/, uint32_t /*tag*/, uint32_t* /*ticket*/) {
+    return audio::Error::BadUrl;
+  }
 };
 
 // AudioPort over a Controller (host server, tests); the device uses the AudioService facade.
@@ -72,6 +76,9 @@ class ControllerPort final : public AudioPort {
   }
   audio::Error stop(uint32_t* ticket) override { return ctl_.requestStop(ticket); }
   audio::Snapshot snapshot() override { return ctl_.snapshot(); }
+  audio::Error playMedia(const char* url, uint32_t tag, uint32_t* ticket) override {
+    return ctl_.requestPlay(url, tag, ticket, audio::PlayKind::Media);
+  }
 
  private:
   audio::Controller& ctl_;

@@ -221,7 +221,7 @@ export function createPilot({ rest, toast }) {
     setText(ui.error, np.errorText ?? '');
     show(ui.error, Boolean(np.errorText));
     ui.meta.replaceChildren(...[np.temporary ? 'Z wyszukiwania — niezapisana' : null, np.codec, np.bitrate, np.sampleRate,
-      np.hls ? 'HLS' : null].filter(Boolean).map((t) => el('span', { class: 'tag', text: t })));
+      np.hls ? 'HLS' : null, np.ha && np.host ? `z ${np.host}` : null].filter(Boolean).map((t) => el('span', { class: 'tag', text: t })));
     show(ui.meta, ui.meta.childElementCount > 0);
     const vu = vuView(state);
     show(ui.vu, vu !== null);
@@ -232,21 +232,23 @@ export function createPilot({ rest, toast }) {
     // transport
     const live = Boolean(np.live);
     ui.play.replaceChildren(icon(live ? (np.bt ? 'pause' : 'stop') : 'play'));
-    const playLabel = np.bt ? (live ? 'PAUZA (telefon)' : 'PLAY (telefon)') : live ? 'STOP' : 'PLAY — wznów ostatnią stację';
+    const playLabel = np.bt ? (live ? 'PAUZA (telefon)' : 'PLAY (telefon)') : live ? 'STOP'
+      : np.ha ? 'PLAY — media przychodzą z Home Assistant' : 'PLAY — wznów ostatnią stację';
     ui.play.setAttribute('aria-label', playLabel);
     ui.play.title = playLabel;
     ui.play.dataset.action = live ? 'stop' : 'play';
     const sel = selectionView(state);
     ui.play.disabled = busy || !np.known || (!live && !np.canResume);
     // VoxOneBT has no list: NEXT/PREV are unsupported_for_source (UX-PLY-008).
-    ui.prev.disabled = busy || !np.known || np.bt === true || (sel.open && sel.first);
-    ui.next.disabled = busy || !np.known || np.bt === true || (sel.open && sel.last);
+    ui.prev.disabled = busy || !np.known || np.bt === true || np.noList === true || (sel.open && sel.first);
+    ui.next.disabled = busy || !np.known || np.bt === true || np.noList === true || (sel.open && sel.last);
     if (ticket !== null && !isPending(ticket, state)) {
       ticket = null;
       pendingLabel = '';
     }
     ui.pending.textContent = pendingLabel || (!np.canResume && !live && np.known
-      ? (np.bt ? 'Połącz telefon z VoxOneBT (Bluetooth).' : 'Wybierz stację w „Moich stacjach”.') : '');
+      ? (np.bt ? 'Połącz telefon z VoxOneBT (Bluetooth).'
+        : np.ha ? 'Home Assistant jest gotowy: media wysyła integracja VoxOneHA.' : 'Wybierz stację w „Moich stacjach”.') : '');
     // selection (pending choice, from the device)
     show(ui.sel, sel.open);
     if (sel.open) {

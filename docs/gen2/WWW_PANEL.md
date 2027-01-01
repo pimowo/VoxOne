@@ -166,6 +166,9 @@ certyfikatu (`setInsecure()`). Przycisk „Dodaj”, bez odsłuchu. Brak dowodu 
   UXD-029). Panel WWW nie jest potrzebny do pracy HA.
 - **WWW-121** Przejęcie odtwarzania przez HA i powrót (UX-HA-002…009) są widoczne
   w nagłówku i w „Teraz gra” (np. źródło HA i informacja o źródle powrotu).
+  *Zastąpione w 2.0.12 (UXD-062):* panel pokazuje źródło HA jak każde inne — stan, metadane
+  i „z <host>” (tylko host, kanał WS administratora); przejęcie i powrót prowadzi VoxOneHA i panel
+  ich nie raportuje.
 - **WWW-122** VoxOneHA uwierzytelnia się zwykłym mechanizmem GEN2 jako administrator (UXD-054):
   logowanie istniejącym endpointem, sesja i CSRF tylko w pamięci integracji, ponowne
   logowanie po wygaśnięciu albo 401, backoff zgodny z limiterem, WebSocket z tym samym cookie

@@ -15,10 +15,17 @@ const BT_STATE = {
   connected: 'Połączono', playing: 'Gra', paused: 'Pauza', lost: 'Moduł VoxOneBT nie odpowiada',
 };
 
+// GEN2-26: Home Assistant source states (GET /api/v2/sources, WS section "sources").
+const HA_STATE = {
+  idle: 'Czeka na Home Assistant', connecting: 'Łączenie…', playing: 'Gra', finished: 'Zakończono',
+  error: 'Błąd odtwarzania mediów z Home Assistant',
+};
+
 // Sources from the device: the active one, the offered ones (UX-SRC-005 order) and the module.
 export function sourcesView(state) {
   const s = isObj(state.sources) ? state.sources : null;
-  if (!s) return { known: false, active: 'radio', available: [], switching: false, writable: false, bt: null };
+  if (!s) return { known: false, active: 'radio', available: [], switching: false, writable: false, bt: null, ha: null };
+  const h = isObj(s.homeAssistant) ? s.homeAssistant : null;
   const available = Array.isArray(s.available)
     ? s.available.filter((x) => isObj(x) && typeof x.id === 'string')
       .map((x) => ({ id: x.id, name: typeof x.name === 'string' ? x.name : x.id, active: x.active === true }))
@@ -41,6 +48,49 @@ export function sourcesView(state) {
       album: text(b.album),
       firmware: text(b.firmware),
     },
+    ha: h && {
+      state: typeof h.state === 'string' ? h.state : 'idle',
+      stateText: HA_STATE[h.state] ?? 'Stan nieznany',
+      error: text(h.error),
+      httpStatus: Number.isInteger(h.httpStatus) ? h.httpStatus : null,
+      title: text(h.title),
+      artist: text(h.artist),
+      album: text(h.album),
+      host: text(h.host),  // admin feed only (WebSocket); never the URL
+      mediaId: Number.isInteger(h.mediaId) ? h.mediaId : 0,
+    },
+  };
+}
+
+// GEN2-26: Home Assistant as the active source: its media state and metadata, never the radio's.
+function haNowPlaying(src, a) {
+  const h = src.ha;
+  const live = Boolean(h && (h.state === 'playing' || h.state === 'connecting'));
+  const title = h ? [h.artist, h.title].filter(Boolean).join(' – ') || null : null;
+  const errorText = h && h.state === 'error'
+    ? audioErrorText({ state: 'error', error: h.error, httpStatus: h.httpStatus }) || null : null;
+  return {
+    known: true,
+    ha: true,
+    noList: true,
+    source: SOURCE.home_assistant,
+    station: h ? h.album : null,
+    placeholder: h && h.state === 'idle' ? 'Brak mediów' : 'Home Assistant',
+    lastStation: null,
+    title: live || (h && h.state === 'finished') ? title : null,
+    streamName: null,
+    codec: h && h.state === 'playing' && a ? text(a.codec) : null,
+    bitrate: null,
+    sampleRate: h && h.state === 'playing' && a ? sampleRateText(a.sampleRate) || null : null,
+    hls: false,
+    host: h ? h.host : null,
+    state: h ? h.state : 'idle',
+    stateText: h ? h.stateText : HA_STATE.idle,
+    errorText,
+    live,
+    playing: Boolean(h && h.state === 'playing'),
+    canResume: false,  // PLAY without new media: no_media (the media comes from Home Assistant)
+    temporary: false,
   };
 }
 
@@ -80,6 +130,7 @@ export function nowPlaying(state) {
   if (!a) return { known: false };
   const src = sourcesView(state);
   if (a.activeSource === 'bluetooth' || (src.known && src.active === 'bluetooth')) return btNowPlaying(src);
+  if (a.activeSource === 'home_assistant' || (src.known && src.active === 'home_assistant')) return haNowPlaying(src, a);
   const live = isLive(a);
   const station = text(a.stationName);
   return {

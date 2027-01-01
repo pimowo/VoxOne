@@ -31,6 +31,7 @@
 #include "core/power_state.h"
 #include "core/selection_session.h"
 #include "core/source_manager.h"
+#include "ha/ha_source.h"
 #include "net/http_message.h"
 #include "net/http_server.h"
 #include "radio/radio_player.h"
@@ -109,6 +110,9 @@ struct Sources {
   // (nullptr = no module link in this image: BT is never listed).
   core::SourceManager* sourceManager = nullptr;
   bt::Control* bt = nullptr;
+  // GEN2-26: the Home Assistant source (nullptr = not in this image: no /api/v2/ha/media, the
+  // source is never listed). Media only while it is the active source (409 source_not_active).
+  ha::HaSource* ha = nullptr;
 };
 
 using Response = net::HttpResponse;
@@ -119,6 +123,7 @@ constexpr size_t kStationBodyMax = 2048;  // stations: name (64 B) + URL (256 B)
 constexpr size_t kPlaybackBodyMax = 1024;
 constexpr size_t kSettingsBodyMax = 1024;
 constexpr size_t kSourcesBodyMax = 256;
+constexpr size_t kHaMediaBodyMax = 4096;  // GEN2-26: URL (768 B) + metadata (3 x 128 B), escapes included
 constexpr const char* kSessionCookie = "vx_session";
 
 class Router final : public net::HttpHandler {
@@ -159,7 +164,8 @@ std::string settingsJson(const Sources& src);
 // GET /api/v2/sources (M4f): active source, the available ones in UX-SRC-005 order and VoxOneBT
 // (state, metadata, route; counters only with `counters`, the WebSocket section leaves them out).
 // No MAC, no module or phone name.
-std::string sourcesJson(const Sources& src, bool counters = true);
+// admin: the HA media host is included (WebSocket feed); the public GET never carries it.
+std::string sourcesJson(const Sources& src, bool counters = true, bool admin = false);
 core::BtFacts btFacts(const Sources& src);
 // Shared by GET /api/v2/audio and the WebSocket state (one writer per object, M4b).
 class JsonWriter;

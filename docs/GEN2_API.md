@@ -179,10 +179,11 @@ kolejka audio, wybór):
 | `unsupported_for_source` | 409 | `next`, `previous`, `browse`, `select`, `confirm`, `cancel` przy źródle bez listy (VoxOneBT, HA, brak źródła; UX-LST-006); od M4f także `play` ze `stationId` / wynikiem wyszukiwania, gdy aktywny jest VoxOneBT (najpierw jawny wybór radia) | id źródła: `bluetooth`, `home_assistant`, `none` |
 | `bt_not_connected` | 409 | `play`/`pause`/`stop` przy VoxOneBT bez połączonego telefonu (M4f) | — |
 | `bt_unavailable` | 409 / 503 | moduł nie odpowiada, jest niezgodny albo obraz nie ma łącza VoxOneBT (503) | — |
-| `source_unavailable` | 409 | `PUT /api/v2/sources`: źródło niewykryte (VoxOneBT) albo jeszcze niewdrożone (HA) | id źródła |
+| `source_unavailable` | 409 | `PUT /api/v2/sources`: źródło niewykryte (VoxOneBT) albo niedostępne w tym obrazie (HA bez usługi audio; od 2.0.12 HA jest wdrożone) | id źródła |
 | `source_busy` | 409 + `Retry-After: 1` | `PUT /api/v2/sources` w trakcie powrotu do radia (czekanie na opróżnienie toru BT) | — |
 | `unsupported_in_output_mode` | 409 | `volume` i `mute` w trybie LINE (UX-LVL-009) | `line` |
-| `no_media` | 409 | `play` bez `stationId`, gdy od startu nie odtworzono żadnej stacji albo została usunięta (UXD-039, UXD-059) | — |
+| `no_media` | 409 | `play` bez `stationId`, gdy od startu nie odtworzono żadnej stacji albo została usunięta (UXD-039, UXD-059); przy HA — gdy media nie grają (M4g) | — / `home_assistant` |
+| `source_not_active` | 409 | `POST /api/v2/ha/media`, gdy HA nie jest aktywnym źródłem (M4g; media nigdy nie przełączają źródła) | aktywne źródło |
 | `no_selection` | 409 | `confirm` bez otwartego wyboru (zamknięty, anulowany, po czasie powrotu) | — |
 
 Błąd wartości ustawienia ma dodatkowo pole `field` (nazwa klucza API), np.
@@ -803,6 +804,92 @@ route= applied= route_rate= frames= starts= gaps= drops= repeats= ovf_frames= rx
 lines= bad= overlong= partial= unknown= err= status_timeouts= identifies= reboots= lost= sent=
 out_drops= peer_vol= stale_vol= link_stack_free=` — bez MAC, nazw i metadanych.
 
+## Źródło Home Assistant (M4g, 2.0.12)
+
+Home Assistant jest **zwykłym źródłem** (`home_assistant`, na liście ŹRÓDŁA po VoxOneBT, zawsze
+dostępne w obrazie z usługą audio). Firmware nie ma automatów, MQTT ani powrotów: wybór tylko
+jawny (ekran ŹRÓDŁA, panel WWW, `PUT /api/v2/sources` `{"source":"home_assistant"}`), wybór
+zatrzymuje bieżące źródło (radio zapamiętuje zamiar grania jak przy VoxOneBT; BT → HA czeka na
+opróżnienie toru jak BT → radio, `switching=true`). Opuszczenie HA zatrzymuje media HA, a radio
+wznawia ostatnią stację tylko, jeśli grało przed przełączeniem. Zapis, odtworzenie i powrót do
+poprzedniego źródła (TTS, dzwonki) robi wyłącznie integracja VoxOneHA ≥ 2.0.0.
+
+**Media.** `POST /api/v2/ha/media` (sesja administratora + CSRF + Origin, ciało ≤ 4096 B):
+
+```json
+{"url":"http://ha.lan:8123/api/tts_proxy/….mp3?authSig=…","title":"…","artist":"…",
+ "album":"…","contentType":"audio/mpeg","length":12345}
+```
+
+- `url` wymagany, pozostałe opcjonalne (`null` = brak). Metadane idą osobnymi polami i nie są
+  doklejane do URL-a.
+- `url`: tylko `http://` (małe litery, jak stacje), ≤ 768 B (stacje: 256 B), bez danych
+  logowania w części autorytetu (`user@host`).
+- Teksty: poprawny UTF-8 bez znaków sterujących, ≤ 128 B. `contentType` ≤ 64 drukowalnych ASCII.
+- Przyjęcie → `202 {"result":"accepted","source":"home_assistant","mediaId":n,"ticket":t,
+  "status":"/api/v2/sources"}`. Nowe media zastępują poprzednie (`mediaId` rośnie).
+
+Odmowy:
+
+| Status | Kod | Kiedy |
+|---|---|---|
+| `409` | `source_not_active` (`reason` = aktywne źródło) | HA nie jest aktywne; bieżący dźwięk gra dalej, źródło się nie zmienia |
+| `409` | `source_busy` + `Retry-After: 1` | trwa przełączanie źródła |
+| `400` | `invalid_request` | brak `url` lub zły typ albo nieznane pole |
+| `400` | `tls_unverified` (`field`=`url`) | adres `https://` |
+| `400` | `url_userinfo` (`field`=`url`) | dane logowania w URL-u |
+| `400` | `invalid_url` (`field`=`url`) | inny schemat, długość, znaki |
+| `400` | `invalid_text` (`field` = pole) | zły tekst metadanych |
+
+URL jest czyszczony z pamięci zaraz po przekazaniu do silnika. Nigdy nie trafia do logów, API
+ani WS; publicznie nie ma nawet hosta.
+
+**TLS.** Biblioteka audio (ESP32-audioI2S 4.0.1 na Arduino 3.x) łączy się z `https://` przez
+`setInsecure()`, bez weryfikacji certyfikatu. Dlatego media HA są tylko `http://` (HA
+w sieci lokalnej, URL wewnętrzny); `https://` → `tls_unverified`, a w obiekcie stanu
+`"tls":"http_only"`. Stacje radiowe `https://` nadal łączą się bez weryfikacji — ryzyko
+opisane w [TODO G2-AUDIO](TODO.md#g2-audio); wyszukiwarka stacji (M4d) weryfikuje TLS osobnym
+klientem.
+
+**Odtwarzanie.** Silnik gra media HA jako plik skończony (`PlayKind::Media`): naturalny koniec
+strumienia → `finished`, bez ponawiania i bez „network stall”. Czekanie na sieć jest tylko przed
+startem; błąd po starcie → `error`. Stan HA:
+- `idle`: brak mediów albo po STOP;
+- `connecting`, `playing`;
+- `finished`: koniec naturalny, źródło zostaje HA;
+- `error`: `error` = kod audio, np. `http_status` z `httpStatus`, `connect_failed`.
+
+`POST /api/v2/playback` przy HA:
+- `stop` / `pause` zatrzymują media (`202`, bez udawanej pauzy; `pause` = STOP);
+- `play`: `200 unchanged`, gdy media grają, inaczej `409 no_media` (PLAY nie odtwarza starych
+  mediów ponownie);
+- `next` / `previous` / `browse` / `select` / `confirm` / `cancel` oraz `play` ze stacją →
+  `409 unsupported_for_source` (`reason` `home_assistant`);
+- `volume` / `mute` jak dla każdego źródła; w LINE `unsupported_in_output_mode`.
+
+SOFT_STANDBY zatrzymuje media HA (`POWER audio=stop source=home_assistant`).
+
+**Stan.** `GET /api/v2/sources` (publiczny) i sekcja WS `sources`:
+
+```json
+"homeAssistant":{"state":"playing","error":null,"httpStatus":null,"mediaId":4,"title":"Dzwonek",
+ "artist":null,"album":null,"finished":3,"errors":0,"tls":"http_only","urlMaxBytes":768}
+```
+
+- `host` (sam host URL-a, bez ścieżki i zapytania) jest tylko w kanale WS dla sesji
+  administratora; panel pokazuje „z <host>”.
+- `title`: tytuł z HA, a bez niego tytuł strumienia.
+- `homeAssistant` = `null`, gdy obraz nie ma usługi audio (wtedy także `ha/media` → `404`).
+- UI: PLAYER pokazuje „Czeka na Home Assistant” / „Łączenie…” / „Gra” / „Zakończono” /
+  „Błąd: …” (UI_CORE §14).
+
+**Konsola.**
+- `HA service=<ready|off> tls=http_only url_max=768` przy starcie.
+- `HA media result=<accepted|invalid|busy|…> [check=…] media= ticket=` oraz
+  `HA media result=source_not_active source=…` — bez URL-a, hosta i metadanych.
+- Co 10 s, razem z AUDIOSTAT: `HASTAT state= error= media= finished= errors= engine_finished=
+  source=`.
+
 ## WebSocket: kanał stanu (M4b)
 
 `firmware/net/ws_frame` (kodek RFC 6455), `firmware/net/ws_server` (tablica połączeń),
@@ -1165,7 +1252,7 @@ VU, zapas stosów, `ctl_tick_gap_max_ms` — najdłuższa przerwa między publik
 audio w ostatnim okresie, czyli czas blokującego wywołania biblioteki w `audioCtl`; liczniki
 wyjścia I2S od startu: `i2s_underrun_buf` — bufory DMA wysłane bez nowych danych w trakcie
 odtwarzania źródła, `i2s_underrun_gaps` — liczba takich przerw, `i2s_start_buf`/`i2s_start_gaps` — ich część w
-pierwszych 3 s źródła (rozruch), `i2s_ovf` — wszystkie takie
+pierwszych 3 s źródła (rozruch), `i2s_switch_buf`/`i2s_switch_gaps` (od 2.0.12) — zamierzona cisza przy zmianie źródła, STOP, zmianie trasy i pauzie BT: pierwsza przerwa po każdym rozbrojeniu licznika (do 3 s po następnym PCM, także ogon PCM starego źródła po rozbrojeniu) liczona jest tylko tutaj, nie w `i2s_underrun_*` — te liczą już wyłącznie rzeczywiste przerwy DMA; sam pomiar, bez zmiany dźwięku, `i2s_ovf` — wszystkie takie
 bufory, także na biegu jałowym i po końcu źródła, `i2s_buf_frames` — ramek na bufor, `rate=`
 — częstotliwość próbkowania; sygnał z przerwania I2S przez łatkę P11, niedobór w ramkach =
 `i2s_underrun_buf × i2s_buf_frames`) i `STATUS … cpu0=… cpu1=… fps=…` (obciążenie rdzeni z czasu zadań IDLE,

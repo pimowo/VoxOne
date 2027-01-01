@@ -100,7 +100,7 @@ obowiązuje: działa tylko POWER według UX-INP-007.
   - radio LIVE: PAUSE zatrzymuje strumień (STOP); kolejny PLAY otwiera nowe połączenie LIVE,
     bez bufora i bez wznawiania od miejsca zatrzymania;
   - SD i DLNA: prawdziwa pauza; PLAY wznawia od zachowanej pozycji;
-  - HA: polecenie transportu trafia do HA, a stan zmienia się dopiero po potwierdzeniu
+  - HA (*zastąpione w 2.0.12, §7a: STOP/PLAY lokalne, PLAY bez mediów → `no_media`*): polecenie transportu trafia do HA, a stan zmienia się dopiero po potwierdzeniu
     z HA (UX-HA-013); dla TTS i materiału bez pauzy HA odrzuca pauzę, VoxOne pokazuje krótki
     komunikat odmowy i niczego nie udaje; KLIK nie wykonuje ukrytego STOP (UXD-058).
 
@@ -186,6 +186,33 @@ obowiązuje: działa tylko POWER według UX-INP-007.
   Assistant według §7a.
 
 ## 7a. Home Assistant
+
+> **Decyzja architekta VOX-GEN2-26 (M4g, 2.0.12) — zastępuje część poniższych wymagań.**
+> HA jest w firmware **zwykłym źródłem bez automatów**:
+> - wybierane tylko jawnie (ŹRÓDŁA, WWW, `PUT /api/v2/sources`); wybór zatrzymuje bieżące źródło;
+> - media przychodzą przez `POST /api/v2/ha/media` tylko przy aktywnym HA. W przeciwnym razie
+>   `409 source_not_active`: samo otrzymanie URL-a nigdy nie przełącza źródła;
+> - po końcu mediów urządzenie zostaje na HA (`finished`).
+>
+> Zapamiętanie stanu, przełączenie, wysłanie mediów i powrót (radio: ta sama stacja tylko, jeśli
+> grało; STOP zostaje STOP; ręczna zmiana, STOP lub standby w trakcie → bez powrotu; kolejne
+> media dziedziczą stan sprzed pierwszych) robi **integracja VoxOneHA ≥ 2.0.0**. Kontrakt:
+> [GEN2_API.md](../GEN2_API.md) „Źródło Home Assistant”, README VoxOneHA.
+>
+> Status wymagań poniżej:
+> - **Nadal obowiązują w firmware:** UX-HA-001 (ale tylko `http://`, bo `https://` daje
+>   `tls_unverified`), UX-HA-005, UX-HA-008, UX-HA-010, UX-HA-011 (walidacja i autoryzacja przed
+>   startem).
+> - **Zastąpione — realizuje je VoxOneHA, nie firmware:** UX-HA-002 (przejęcie; bez fade),
+>   UX-HA-003, UX-HA-004 (DLNA/SD/PAUSE — gdy te źródła powstaną), UX-HA-006, UX-HA-007,
+>   UX-HA-009 (stan przejęcia raportuje integracja, urządzenie raportuje tylko stan źródła HA).
+> - **Zastąpione / odłożone:** UX-HA-012 (wybudzenie ze standby przez media: dziś media
+>   wymagają aktywnego HA; SOFT_STANDBY zatrzymuje media HA).
+> - **Zastąpione:** UX-HA-013 / UX-PLY-009 dla HA. PLAY/STOP są lokalne: KLIK / STOP / PAUSE
+>   zatrzymują media (jawny STOP, bez udawanej pauzy). PLAY bez grających mediów daje
+>   `409 no_media`; stare media nie są odtwarzane ponownie.
+>
+> Pierwotna treść zostaje poniżej jako historia decyzji.
 
 - **UX-HA-001** HA jest źródłem audio (UX-SRC-005). HA nie wysyła dźwięku: przekazuje adres
   HTTP(S), który VoxOne pobiera i dekoduje. Integracja jest lokalna (REST + WebSocket), bez

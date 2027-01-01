@@ -268,6 +268,35 @@ test('sources: VoxOneBT state from the device, never the stopped radio', () => {
   assert.deepEqual([lost.placeholder, lost.title, lost.live], ['Moduł niedostępny', null, false]);
 });
 
+test('sources: Home Assistant is a plain source, its own state, no URL', () => {
+  const ha = { state: 'idle', error: null, httpStatus: null, mediaId: 0, title: null, artist: null, album: null,
+    finished: 0, errors: 0, tls: 'http_only', urlMaxBytes: 768 };
+  const sources = { api: 'voxone.v2', active: 'home_assistant', switching: false, writable: true,
+    available: [{ id: 'radio', name: 'Radio internetowe', active: false },
+      { id: 'home_assistant', name: 'Home Assistant', active: true }], bluetooth: null, homeAssistant: ha };
+  const sv = sourcesView({ sources });
+  assert.deepEqual(sv.available.map((x) => x.id), ['radio', 'home_assistant']);
+  assert.equal(sv.ha.stateText, 'Czeka na Home Assistant');
+  const state = { audio: { ...audio, state: 'idle', activeSource: 'home_assistant', stationName: 'Radio A' }, sources,
+    meter: { vu: { left: 255, right: 0 } } };
+  const idle = nowPlaying(state);
+  assert.deepEqual([idle.ha, idle.source, idle.station, idle.placeholder, idle.live, idle.playing, idle.canResume],
+    [true, 'Home Assistant', null, 'Brak mediów', false, false, false]);
+  assert.equal(idle.title, null);  // never the radio's
+  assert.equal(vuView(state), null);
+  const playing = { ...state, audio: { ...state.audio, state: 'playing' },
+    sources: { ...sources, homeAssistant: { ...ha, state: 'playing', mediaId: 2, title: 'Dzwonek', artist: 'HA',
+      album: 'Ogłoszenia', host: 'ha.local:8123' } } };
+  const np = nowPlaying(playing);
+  assert.deepEqual([np.title, np.station, np.live, np.stateText, np.host], ['HA – Dzwonek', 'Ogłoszenia', true, 'Gra', 'ha.local:8123']);
+  assert.deepEqual(vuView(playing), { left: 1, right: 0 });
+  const err = nowPlaying({ ...state, sources: { ...sources, homeAssistant: { ...ha, state: 'error', error: 'http_status',
+    httpStatus: 404 } } });
+  assert.match(err.errorText, /HTTP 404/);
+  const fin = nowPlaying({ ...state, sources: { ...sources, homeAssistant: { ...ha, state: 'finished', title: 'Koniec' } } });
+  assert.deepEqual([fin.stateText, fin.live, fin.title], ['Zakończono', false, 'Koniec']);
+});
+
 test('level: LINE disables volume and MUTE', () => {
   assert.deepEqual([levelView({ level }).adjustable, levelView({ level }).muteAvailable], [true, true]);
   const line = levelView({ level: { ...level, outputMode: 'line', volumeAdjustable: false, muteAvailable: false } });

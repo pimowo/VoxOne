@@ -146,6 +146,7 @@ void request(const core::Route& r) {
   gWant = r;
   portEXIT_CRITICAL(&gMux);
   gWantGen.store(r.generation, std::memory_order_release);
+  gI2sUnderrun.disarm();  // GEN2-26: the switch starts now; the old source's tail is switch silence
 }
 
 bool applied(uint32_t generation) {

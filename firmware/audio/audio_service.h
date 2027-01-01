@@ -31,7 +31,7 @@ bool started();
 // Immediate validation (BadUrl / BadVolume), otherwise queued for audioCtl (Busy when the
 // request queue is full). PLAY without network is accepted: the engine waits for it.
 // tag/ticket: see audio_control.h (radio station id; ticket of the accepted request).
-Error requestPlay(const char* url, uint32_t tag = 0, uint32_t* ticket = nullptr);
+Error requestPlay(const char* url, uint32_t tag = 0, uint32_t* ticket = nullptr, PlayKind kind = PlayKind::Stream);
 Error requestStop(uint32_t* ticket = nullptr);
 // Output level (percent of the backend scale), never Busy: only audio/level_control calls it
 // (user scale, limit, MUTE, LINE are mapped there).

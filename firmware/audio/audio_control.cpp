@@ -17,11 +17,12 @@ Error Controller::push(const Cmd& c, uint32_t* ticket) {
   return Error::None;
 }
 
-Error Controller::requestPlay(const char* url, uint32_t tag, uint32_t* ticket) {
-  if (!validUrl(url)) return Error::BadUrl;
+Error Controller::requestPlay(const char* url, uint32_t tag, uint32_t* ticket, PlayKind kind) {
+  if (!validUrl(url, kind == PlayKind::Media ? kMediaUrlMax : kUrlMax)) return Error::BadUrl;
   Cmd c;
   c.kind = Kind::Play;
   c.tag = tag;
+  c.play = kind;
   std::snprintf(c.url, sizeof(c.url), "%s", url);
   const Error e = push(c, ticket);
   std::memset(c.url, 0, sizeof(c.url));
@@ -50,7 +51,9 @@ Error Controller::requestLevel(int percent, bool transition, uint32_t* ticket) {
 void Controller::step(uint32_t nowMs, bool tick) {
   // Take everything waiting now (queue: at most kQueueDepth, plus the level register) in one
   // lock, so every ticket handed out before this point is applied in this step.
-  Cmd batch[kQueueDepth];
+  // Only the last play/stop reaches the engine: one copy, not the whole queue (the control
+  // task stack; media URLs are up to kMediaUrlMax).
+  Cmd last;
   size_t n = 0;
   bool level = false;
   bool transition = false;
@@ -61,7 +64,8 @@ void Controller::step(uint32_t nowMs, bool tick) {
     std::lock_guard<std::mutex> g(queueLock_);
     while (count_ > 0) {
       Cmd& slot = queue_[head_];
-      batch[n++] = slot;
+      if (count_ == 1) last = slot;
+      ++n;
       std::memset(slot.url, 0, sizeof(slot.url));
       head_ = (head_ + 1) % kQueueDepth;
       --count_;
@@ -75,20 +79,16 @@ void Controller::step(uint32_t nowMs, bool tick) {
     levelRequests_ = 0;
     accepted = accepted_;
   }
-  const size_t lastSource = n > 0 ? n - 1 : 0;  // the last play/stop: the only one that reaches the engine
-  uint32_t superseded = 0;
-  for (size_t i = 0; i < n; ++i) {
-    Cmd& c = batch[i];
-    if (i != lastSource) {
-      ++superseded;
-    } else if (c.kind == Kind::Play) {
-      engine_.play(c.url, nowMs);
-      tag_ = c.tag;
+  const uint32_t superseded = n > 0 ? static_cast<uint32_t>(n - 1) : 0;
+  if (n > 0) {
+    if (last.kind == Kind::Play) {
+      engine_.play(last.url, nowMs, last.play);
+      tag_ = last.tag;
     } else {
       engine_.stop();
       tag_ = 0;
     }
-    std::memset(c.url, 0, sizeof(c.url));
+    std::memset(last.url, 0, sizeof(last.url));
   }
   bool levelChanged = false;
   if (level) {

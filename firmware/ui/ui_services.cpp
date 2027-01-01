@@ -24,6 +24,17 @@ BtUiState btUiState(const bt::LinkView& v, bool usable, const bt::StreamView& st
   return BtUiState::Connected;
 }
 
+HaUiState haUiState(ha::State s) {
+  switch (s) {
+    case ha::State::Idle: return HaUiState::Idle;
+    case ha::State::Connecting: return HaUiState::Connecting;
+    case ha::State::Playing: return HaUiState::Playing;
+    case ha::State::Finished: return HaUiState::Finished;
+    case ha::State::Error: return HaUiState::Error;
+  }
+  return HaUiState::Idle;
+}
+
 UiInput buildInput(const Services& s, const audio::Snapshot& snap, const NetInfo& net) {
   UiInput in;
   const core::Source kSource = s.sources != nullptr ? s.sources->active() : core::Source::Radio;
@@ -61,6 +72,28 @@ UiInput buildInput(const Services& s, const audio::Snapshot& snap, const NetInfo
         in.album = v.album;
         in.sampleRate = v.sampleRate;
       }
+    }
+  }
+  if (kSource == core::Source::HomeAssistant) {
+    // Only the HA media's own state and metadata (never a radio track or station).
+    in.artist.clear();
+    in.title.clear();
+    in.audioError = audio::Error::None;
+    in.httpStatus = 0;
+    if (s.ha != nullptr) {
+      const ha::View v = s.ha->view();
+      in.haState = haUiState(v.state);
+      in.artist = v.artist;
+      in.title = v.title;
+      in.album = v.album;
+      if (v.state == ha::State::Error) {
+        in.audioError = v.error;
+        in.httpStatus = v.httpStatus;
+      }
+    }
+    if (in.haState != HaUiState::Playing) {
+      in.codec.clear();
+      in.bitrate = 0;
     }
   }
   in.network = net.up;
@@ -113,6 +146,17 @@ void ServicePort::playPause() {
     const bool playing = s_.bt->view().state == bt::ModuleState::Playing;
     const bt::CommandResult r = playing ? s_.bt->pause() : s_.bt->play();
     last_ = std::string(playing ? "bt pause " : "bt play ") + bt::commandResultId(r);
+    return;
+  }
+  if (active() == core::Source::HomeAssistant) {
+    if (s_.ha == nullptr) {
+      last_ = "ha unavailable";
+      return;
+    }
+    // Live media -> stop; otherwise PLAY has nothing to resume (no_media, UX: no fake pause).
+    const bool live = s_.ha->live();
+    const ha::Outcome r = live ? s_.ha->stop() : s_.ha->resume();
+    last_ = std::string(live ? "ha stop " : "ha play ") + ha::statusId(r.status);
     return;
   }
   if (s_.player == nullptr) {

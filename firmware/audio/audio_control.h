@@ -37,7 +37,8 @@ class Controller {
   // (requestLevel: None or BadVolume, never Busy).
   // A play request is accepted without network: the engine waits for it (waiting_network).
   // ticket (optional) receives the request's ticket when accepted.
-  Error requestPlay(const char* url, uint32_t tag = 0, uint32_t* ticket = nullptr);
+  // kind Media (GEN2-26, HA): finite media, URL up to kMediaUrlMax (audio_engine.h).
+  Error requestPlay(const char* url, uint32_t tag = 0, uint32_t* ticket = nullptr, PlayKind kind = PlayKind::Stream);
   Error requestStop(uint32_t* ticket = nullptr);
   Error requestLevel(int percent, bool transition = false, uint32_t* ticket = nullptr);
 
@@ -54,7 +55,8 @@ class Controller {
   struct Cmd {
     Kind kind = Kind::Stop;
     uint32_t tag = 0;
-    char url[kUrlMax + 1] = {};
+    PlayKind play = PlayKind::Stream;
+    char url[kMediaUrlMax + 1] = {};
   };
 
   Error push(const Cmd& c, uint32_t* ticket);
