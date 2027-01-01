@@ -5,6 +5,8 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "net/tls_policy.h"
+
 namespace voxone::audio {
 
 constexpr size_t kTextMax = 64;  // metadata kept for status/API (truncated, NUL-terminated)
@@ -39,6 +41,9 @@ struct BackendStatus {
   bool unsupportedContent = false;  // non-audio Content-Type (P10 log "unsupported content type")
   bool unsupported = false; // codec / container not supported
   bool timeout = false;     // header or data timeout reported by the library
+  // GEN2-27: refusal / failure of the last TLS connect of this source (library P14, audio_tls_esp):
+  // a certificate verdict, time_unavailable (no clock), handshake or no_memory; None = no TLS issue.
+  net::TlsFailure tls = net::TlsFailure::None;
 };
 
 class AudioBackend {

@@ -53,6 +53,7 @@ export function sourcesView(state) {
       stateText: HA_STATE[h.state] ?? 'Stan nieznany',
       error: text(h.error),
       httpStatus: Number.isInteger(h.httpStatus) ? h.httpStatus : null,
+      tlsError: text(h.tlsError),
       title: text(h.title),
       artist: text(h.artist),
       album: text(h.album),
@@ -68,7 +69,7 @@ function haNowPlaying(src, a) {
   const live = Boolean(h && (h.state === 'playing' || h.state === 'connecting'));
   const title = h ? [h.artist, h.title].filter(Boolean).join(' – ') || null : null;
   const errorText = h && h.state === 'error'
-    ? audioErrorText({ state: 'error', error: h.error, httpStatus: h.httpStatus }) || null : null;
+    ? audioErrorText({ state: 'error', error: h.error, httpStatus: h.httpStatus, tls: h.tlsError }) || null : null;
   return {
     known: true,
     ha: true,

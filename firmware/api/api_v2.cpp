@@ -269,6 +269,7 @@ std::string audioJson(const audio::Snapshot& s, const char* stationName, const A
       .field("cause", audio::errorId(s.cause))
       .field("errorClass", audio::errorClassId(s.errorClass))
       .field("httpStatus", static_cast<uint32_t>(m.httpStatus > 0 ? m.httpStatus : 0))
+      .field("tls", net::tlsFailureId(m.tls))
       .field("retries", static_cast<uint32_t>(s.retries))
       .field("maxRetries", static_cast<uint32_t>(s.maxRetries))
       .field("retryInMs", s.retryInMs)
@@ -391,13 +392,19 @@ void haObject(JsonWriter& w, const Sources& src, bool admin) {
   } else {
     w.null();
   }
+  w.key("tlsError");  // GEN2-27: why the media's TLS connect was refused (null = not a TLS failure)
+  if (v.state == ha::State::Error && v.tls != net::TlsFailure::None) {
+    w.value(net::tlsFailureId(v.tls));
+  } else {
+    w.null();
+  }
   w.field("mediaId", v.mediaId);
   textOrNull(w, "title", v.title);
   textOrNull(w, "artist", v.artist);
   textOrNull(w, "album", v.album);
   if (admin) textOrNull(w, "host", v.host);
   w.field("finished", v.finished).field("errors", v.errors);
-  w.field("tls", "http_only").field("urlMaxBytes", static_cast<uint32_t>(audio::kMediaUrlMax));
+  w.field("tls", "verified").field("urlMaxBytes", static_cast<uint32_t>(audio::kMediaUrlMax));
   w.endObject();
 }
 
@@ -1394,17 +1401,13 @@ Response haMedia(const Sources& src, JsonObject& o) {
     }
     case ha::Status::Invalid:
       switch (r.check) {
-        case ha::MediaCheck::TlsUnverified:
-          return fail(400, "tls_unverified",
-                      "Adres https nie jest obsługiwany: dekoder nie weryfikuje certyfikatów TLS (użyj http w sieci lokalnej)",
-                      nullptr, "url");
         case ha::MediaCheck::UserInfo:
           return fail(400, "url_userinfo", "Adres nie może zawierać nazwy użytkownika ani hasła", nullptr, "url");
         case ha::MediaCheck::InvalidText:
           return fail(400, "invalid_text", "Metadane: do 128 bajtów UTF-8 bez znaków sterujących (contentType do 64)",
                       nullptr, r.field);
         default:
-          return fail(400, "invalid_url", "Adres: http://host..., bez spacji i znaków sterujących, do 768 bajtów",
+          return fail(400, "invalid_url", "Adres: http:// lub https://host..., bez spacji i znaków sterujących, do 768 bajtów",
                       nullptr, "url");
       }
     case ha::Status::Busy:

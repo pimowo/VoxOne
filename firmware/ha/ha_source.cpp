@@ -62,7 +62,6 @@ const char* mediaCheckId(MediaCheck c) {
   switch (c) {
     case MediaCheck::Ok: return "ok";
     case MediaCheck::InvalidUrl: return "invalid_url";
-    case MediaCheck::TlsUnverified: return "tls_unverified";
     case MediaCheck::UserInfo: return "url_userinfo";
     case MediaCheck::InvalidText: return "invalid_text";
   }
@@ -86,13 +85,12 @@ MediaCheck checkMedia(const Media& m, const char** field) {
   MediaCheck r = MediaCheck::Ok;
   if (!audio::validUrl(m.url.c_str(), audio::kMediaUrlMax) || m.url.size() != std::strlen(m.url.c_str())) {
     r = MediaCheck::InvalidUrl;
-  } else if (startsWithNoCase(m.url, "https://")) {
-    r = MediaCheck::TlsUnverified;
-  } else if (!startsWithNoCase(m.url, "http://")) {
+  } else if (!startsWithNoCase(m.url, "http://") && !startsWithNoCase(m.url, "https://")) {
     r = MediaCheck::InvalidUrl;
   } else {
-    const size_t end = m.url.find_first_of("/?#", 7);
-    const std::string authority = m.url.substr(7, end == std::string::npos ? std::string::npos : end - 7);
+    const size_t start = startsWithNoCase(m.url, "https://") ? 8 : 7;
+    const size_t end = m.url.find_first_of("/?#", start);
+    const std::string authority = m.url.substr(start, end == std::string::npos ? std::string::npos : end - start);
     if (authority.find('@') != std::string::npos) r = MediaCheck::UserInfo;
   }
   if (r == MediaCheck::Ok) {
@@ -234,6 +232,7 @@ View HaSource::viewLocked(const audio::Snapshot& snap) {
         v.state = State::Error;
         v.error = snap.error == audio::Error::RetriesExhausted ? snap.cause : snap.error;
         v.httpStatus = snap.media.httpStatus;
+        v.tls = snap.media.tls;
       } else {
         v.state = snap.finished ? State::Finished : State::Idle;
       }

@@ -1,7 +1,7 @@
 // Host test (VOX-GEN2-26, M4g): Home Assistant as a plain GEN2 source.
 //  - audio::Engine PlayKind::Media: natural end -> finished (idle, no retry), failures final, a
 //    network wait only before the start, stations still limited to kUrlMax, media to kMediaUrlMax;
-//  - ha::checkMedia: http only (https -> tls_unverified), no user info, length, metadata UTF-8;
+//  - ha::checkMedia: http:// and https:// (GEN2-27, verified TLS), no user info, length, metadata UTF-8;
 //  - ha::HaSource: states over the real Controller, new media replaces old, stop / resume
 //    (no_media) / leave, a replaced session reads idle, the URL never in the view;
 //  - core::SourceManager: HA listed last when present, explicit select only, Radio -> HA -> Radio
@@ -31,11 +31,13 @@ struct FakeBackend : audio::AudioBackend {
   audio::BackendStatus st;
   int connects = 0;
   bool failConnect = false;
+  voxone::net::TlsFailure tls = voxone::net::TlsFailure::None;  // TLS verdict of a failed connect
   std::string lastUrl;
   bool connect(const char* url) override {
     ++connects;
     lastUrl = url;
     st.httpStatus = 0;
+    st.tls = failConnect ? tls : voxone::net::TlsFailure::None;
     st.running = !failConnect;
     return !failConnect;
   }
@@ -184,7 +186,12 @@ void test_check_media() {
   TEST_ASSERT_EQUAL(ha::MediaCheck::Ok, ha::checkMedia(media(), &field));
   TEST_ASSERT_NULL(field);
   TEST_ASSERT_EQUAL(ha::MediaCheck::InvalidUrl, ha::checkMedia(media("HTTP://HA.local/x.mp3")));  // as stations
-  TEST_ASSERT_EQUAL(ha::MediaCheck::TlsUnverified, ha::checkMedia(media("https://ha.local/x.mp3")));
+  TEST_ASSERT_EQUAL(ha::MediaCheck::Ok, ha::checkMedia(media("https://ha.local/x.mp3")));  // GEN2-27: verified TLS
+  TEST_ASSERT_EQUAL(ha::MediaCheck::Ok, ha::checkMedia(media("https://ha.example:8123/api/tts_proxy/a.mp3?t=1")));
+  TEST_ASSERT_EQUAL(ha::MediaCheck::InvalidUrl, ha::checkMedia(media("HTTPS://ha.local/x.mp3")));
+  TEST_ASSERT_EQUAL(ha::MediaCheck::InvalidUrl, ha::checkMedia(media("https://")));
+  TEST_ASSERT_EQUAL(ha::MediaCheck::UserInfo, ha::checkMedia(media("https://u:p@ha.local/x.mp3")));
+  TEST_ASSERT_EQUAL(ha::MediaCheck::Ok, ha::checkMedia(media("https://ha.local/x@y.mp3")));
   TEST_ASSERT_EQUAL(ha::MediaCheck::UserInfo, ha::checkMedia(media("http://u:p@ha.local/x.mp3")));
   TEST_ASSERT_EQUAL(ha::MediaCheck::Ok, ha::checkMedia(media("http://ha.local/x@y.mp3")));  // '@' in the path
   TEST_ASSERT_EQUAL(ha::MediaCheck::InvalidUrl, ha::checkMedia(media("ftp://ha.local/x.mp3")));
@@ -278,13 +285,25 @@ void test_ha_source_states() {
   TEST_ASSERT_EQUAL(ha::State::Error, v.state);
   TEST_ASSERT_EQUAL(audio::Error::ConnectFailed, v.error);
   TEST_ASSERT_EQUAL_UINT32(1, v.errors);
-  r.be.failConnect = false;
-  // invalid media: nothing changes
+  TEST_ASSERT_EQUAL(voxone::net::TlsFailure::None, v.tls);
+  // GEN2-27: https media refused by the TLS policy -> error tls with the reason, no retry
+  r.be.tls = voxone::net::TlsFailure::Untrusted;
   o = r.ha.play(media("https://ha.local/x.mp3"));
+  TEST_ASSERT_EQUAL(ha::Status::Accepted, o.status);
+  r.run(2);
+  v = r.ha.view();
+  TEST_ASSERT_EQUAL(ha::State::Error, v.state);
+  TEST_ASSERT_EQUAL(audio::Error::Tls, v.error);
+  TEST_ASSERT_EQUAL(voxone::net::TlsFailure::Untrusted, v.tls);
+  TEST_ASSERT_EQUAL_UINT32(2, v.errors);
+  r.be.failConnect = false;
+  r.be.tls = voxone::net::TlsFailure::None;
+  // invalid media: nothing changes
+  o = r.ha.play(media("https://u:p@ha.local/x.mp3"));
   TEST_ASSERT_EQUAL(ha::Status::Invalid, o.status);
-  TEST_ASSERT_EQUAL(ha::MediaCheck::TlsUnverified, o.check);
+  TEST_ASSERT_EQUAL(ha::MediaCheck::UserInfo, o.check);
   TEST_ASSERT_EQUAL(ha::State::Error, r.ha.view().state);
-  TEST_ASSERT_EQUAL_UINT32(4, r.ha.view().mediaId);
+  TEST_ASSERT_EQUAL_UINT32(5, r.ha.view().mediaId);
 }
 
 void test_ha_source_replaced_session_and_leave() {

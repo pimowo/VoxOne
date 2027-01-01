@@ -63,8 +63,12 @@
     {
       "file": "0013-external-pcm-input.patch",
       "sha256": "2d583fd2e5fc1586ef076d31f1881267f73babbbd03327ce7368e9f40375256d"
+    },
+    {
+      "file": "0014-verified-tls-client.patch",
+      "sha256": "7caa52c9b453fd82c832034b41370997fbc3c4aa203109c5bc5de28913da2957"
     }
   ],
-  "patchedTree": "fe51877b651a6ed1b0d723ffc0271128664d65d8153f2dfbc1ac537d8d0b9cd0",
+  "patchedTree": "8f384bf656ca94e62b6c69a650ae89fa0ac10ee3ecaa5c579c795d663ba73ee1",
   "patchedFiles": 42
 }

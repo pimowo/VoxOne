@@ -823,8 +823,8 @@ poprzedniego źródła (TTS, dzwonki) robi wyłącznie integracja VoxOneHA ≥ 2
 
 - `url` wymagany, pozostałe opcjonalne (`null` = brak). Metadane idą osobnymi polami i nie są
   doklejane do URL-a.
-- `url`: tylko `http://` (małe litery, jak stacje), ≤ 768 B (stacje: 256 B), bez danych
-  logowania w części autorytetu (`user@host`).
+- `url`: `http://` albo `https://` (małe litery, jak stacje; `https://` od 2.0.13, weryfikowane —
+  akapit TLS), ≤ 768 B (stacje: 256 B), bez danych logowania w części autorytetu (`user@host`).
 - Teksty: poprawny UTF-8 bez znaków sterujących, ≤ 128 B. `contentType` ≤ 64 drukowalnych ASCII.
 - Przyjęcie → `202 {"result":"accepted","source":"home_assistant","mediaId":n,"ticket":t,
   "status":"/api/v2/sources"}`. Nowe media zastępują poprzednie (`mediaId` rośnie).
@@ -836,7 +836,6 @@ Odmowy:
 | `409` | `source_not_active` (`reason` = aktywne źródło) | HA nie jest aktywne; bieżący dźwięk gra dalej, źródło się nie zmienia |
 | `409` | `source_busy` + `Retry-After: 1` | trwa przełączanie źródła |
 | `400` | `invalid_request` | brak `url` lub zły typ albo nieznane pole |
-| `400` | `tls_unverified` (`field`=`url`) | adres `https://` |
 | `400` | `url_userinfo` (`field`=`url`) | dane logowania w URL-u |
 | `400` | `invalid_url` (`field`=`url`) | inny schemat, długość, znaki |
 | `400` | `invalid_text` (`field` = pole) | zły tekst metadanych |
@@ -844,12 +843,12 @@ Odmowy:
 URL jest czyszczony z pamięci zaraz po przekazaniu do silnika. Nigdy nie trafia do logów, API
 ani WS; publicznie nie ma nawet hosta.
 
-**TLS.** Biblioteka audio (ESP32-audioI2S 4.0.1 na Arduino 3.x) łączy się z `https://` przez
-`setInsecure()`, bez weryfikacji certyfikatu. Dlatego media HA są tylko `http://` (HA
-w sieci lokalnej, URL wewnętrzny); `https://` → `tls_unverified`, a w obiekcie stanu
-`"tls":"http_only"`. Stacje radiowe `https://` nadal łączą się bez weryfikacji — ryzyko
-opisane w [TODO G2-AUDIO](TODO.md#g2-audio); wyszukiwarka stacji (M4d) weryfikuje TLS osobnym
-klientem.
+**TLS (2.0.13, VOX-GEN2-27).** Media HA `https://` przechodzą tę samą weryfikację co stacje
+`https://` ([Audio HTTPS](#audio-https-weryfikacja-tls-2013)): zaufany łańcuch (pakiet CA ESP-IDF),
+nazwa hosta z URL-a (SNI, CN/SAN), daty ważności, brak połączenia bez ważnego zegara. Odmowa
+certyfikatu → stan `error`, `error`=`tls`, `tlsError` = powód; brak czasu → `time_unavailable`.
+Obiekt stanu ma `"tls":"verified"`. `http://` działa bez zmian (transport bez TLS w LAN —
+akceptowana słabość). 2.0.12 odrzucało `https://` kodem `tls_unverified` (już nie występuje).
 
 **Odtwarzanie.** Silnik gra media HA jako plik skończony (`PlayKind::Media`): naturalny koniec
 strumienia → `finished`, bez ponawiania i bez „network stall”. Czekanie na sieć jest tylko przed
@@ -857,7 +856,8 @@ startem; błąd po starcie → `error`. Stan HA:
 - `idle`: brak mediów albo po STOP;
 - `connecting`, `playing`;
 - `finished`: koniec naturalny, źródło zostaje HA;
-- `error`: `error` = kod audio, np. `http_status` z `httpStatus`, `connect_failed`.
+- `error`: `error` = kod audio, np. `http_status` z `httpStatus`, `connect_failed`, `tls`
+  z `tlsError`, `time_unavailable`.
 
 `POST /api/v2/playback` przy HA:
 - `stop` / `pause` zatrzymują media (`202`, bez udawanej pauzy; `pause` = STOP);
@@ -872,9 +872,14 @@ SOFT_STANDBY zatrzymuje media HA (`POWER audio=stop source=home_assistant`).
 **Stan.** `GET /api/v2/sources` (publiczny) i sekcja WS `sources`:
 
 ```json
-"homeAssistant":{"state":"playing","error":null,"httpStatus":null,"mediaId":4,"title":"Dzwonek",
- "artist":null,"album":null,"finished":3,"errors":0,"tls":"http_only","urlMaxBytes":768}
+"homeAssistant":{"state":"playing","error":null,"httpStatus":null,"tlsError":null,"mediaId":4,
+ "title":"Dzwonek","artist":null,"album":null,"finished":3,"errors":0,"tls":"verified",
+ "urlMaxBytes":768}
 ```
+
+- `tlsError`: przy `state`=`error` powód odmowy TLS (`cert_untrusted`, `cert_name_mismatch`,
+  `cert_expired`, `cert_not_yet_valid`, `cert_bad_date`, `time_unavailable`, `handshake`,
+  `no_memory`), inaczej `null`.
 
 - `host` (sam host URL-a, bez ścieżki i zapytania) jest tylko w kanale WS dla sesji
   administratora; panel pokazuje „z <host>”.
@@ -884,10 +889,10 @@ SOFT_STANDBY zatrzymuje media HA (`POWER audio=stop source=home_assistant`).
   „Błąd: …” (UI_CORE §14).
 
 **Konsola.**
-- `HA service=<ready|off> tls=http_only url_max=768` przy starcie.
+- `HA service=<ready|off> tls=verified url_max=768` przy starcie.
 - `HA media result=<accepted|invalid|busy|…> [check=…] media= ticket=` oraz
   `HA media result=source_not_active source=…` — bez URL-a, hosta i metadanych.
-- Co 10 s, razem z AUDIOSTAT: `HASTAT state= error= media= finished= errors= engine_finished=
+- Co 10 s, razem z AUDIOSTAT: `HASTAT state= error= tls= media= finished= errors= engine_finished=
   source=`.
 
 ## WebSocket: kanał stanu (M4b)
@@ -1162,7 +1167,7 @@ Usługa audio startuje, gdy efektywny `audio_out` = `pcm5102a` (mechanizm `svc.a
 domyślny dla `voxone-bench`); `audio_none` = brak usługi (`AUDIO service=off`,
 `services.audio_out = absent`).
 
-Biblioteka ESP32-audioI2S 4.0.1 + P0–P13 jest materializowana przy buildzie przez
+Biblioteka ESP32-audioI2S 4.0.1 + P0–P14 jest materializowana przy buildzie przez
 `scripts/audio_lib.py` (`audio_patchset.py apply` do `.pio/audioi2s`, ponowne użycie tylko przy
 zgodnym hashu drzewa z locka; bez pobierania z sieci). P10 zamienia komunikaty biblioteki o
 nieobsługiwanym `Content-Type` (HTML i nieznane typy; INFO/WARN) na `LOGE "unsupported content
@@ -1170,17 +1175,22 @@ type"` widoczny przy `CORE_DEBUG_LEVEL=1` ([rejestr](../third_party/UPSTREAM-AUD
 wypełnia cały pierścień DMA I2S po starcie źródła i po każdym opróżnieniu kolejki (wcześniej
 biblioteka zostawiała zapas 0–3 buforów, przez co opóźnienia `AudioTask` dawały przerwy); koszt:
 do ok. 80 ms większego opóźnienia wyjścia raz przy starcie. P13 (M4f) dodaje wejście zewnętrznego
-PCM (VoxOneBT) do tego samego toru `playChunk()` — opis w sekcji „Źródła i VoxOneBT”.
+PCM (VoxOneBT) do tego samego toru `playChunk()` — opis w sekcji „Źródła i VoxOneBT”. P14
+(2.0.13) usuwa `setInsecure()`: każde połączenie `https://` biblioteki jest weryfikowane
+([Audio HTTPS](#audio-https-weryfikacja-tls-2013)).
 `firmware/audio/`:
 
 - `audio_engine` — czysta maszyna stanów z wstrzykiwanym zegarem:
   `idle → connecting → playing`, błędy do `retrying`, `waiting_network` albo `error`.
   Klasy błędów (`errorClass`):
   - `permanent`, bez ponowień: `bad_url`, `http_status` 4xx (bez 408/429; np. 400/401/403/404/410),
-    `unsupported_content` (np. `text/html`), `unsupported` (kodek/kontener);
-  - `transient`, z backoffem: `connect_failed` (DNS/TCP/TLS, odmowa), `timeout` (brak pierwszych
+    `unsupported_content` (np. `text/html`), `unsupported` (kodek/kontener), `tls` (2.0.13:
+    odrzucony certyfikat, powód w `tls`);
+  - `transient`, z backoffem: `connect_failed` (DNS/TCP, odmowa, błąd protokołu TLS `tls`=
+    `handshake`/`no_memory`), `timeout` (brak pierwszych
     ramek PCM w 15 s albo timeout nagłówka biblioteki), `http_status` 5xx/408/429,
-    `stream_ended` (zamknięcie/przedwczesny koniec), `stalled`;
+    `stream_ended` (zamknięcie/przedwczesny koniec), `stalled`, `time_unavailable` (2.0.13:
+    `https://` przed ustawieniem zegara — ponowienie po synchronizacji SNTP);
   - `network` (`no_network`): czekanie w `waiting_network` bez zużywania prób; po powrocie sieci
     i 1 s stabilności automatyczne wznowienie tej samej sesji.
   Backoff jak w GEN1: 1/2/5/10/15/30 s, dalej 30 s; maks. 10 ponowień na sesję, potem
@@ -1238,7 +1248,7 @@ Odpowiedzi: `AUDIO result=ok cmd=…` (dla `play` tylko `source=<origin>`), `AUD
 code=<bad_format|bad_url|bad_volume|busy|unsupported_in_output_mode>` (głośność w skali
 użytkownika przez `level_control`, sekcja „Ustawienia użytkownika i poziom”) albo linia stanu `AUDIO state=… error=… cause=…
 class=… http=… retries=n/max retry_in_ms=… session=… attempts=… recoveries=… net_stalls=… hls=… …
-lib_reconnects=…`.
+lib_reconnects=… tls=… station=… title=…`.
 `VXFAULT1` (tylko obraz bench, tylko konsola USB): `FAULT result=ok cmd=stations-corrupt
 applies_after_restart=1` albo `FAULT result=error code=<bad_format|busy|storage_unavailable|missing|
 read_failed|write_failed>`; po restarcie lista jest odrzucona (`RADIO stations load=rejected`),
@@ -1257,6 +1267,47 @@ bufory, także na biegu jałowym i po końcu źródła, `i2s_buf_frames` — ram
 — częstotliwość próbkowania; sygnał z przerwania I2S przez łatkę P11, niedobór w ramkach =
 `i2s_underrun_buf × i2s_buf_frames`) i `STATUS … cpu0=… cpu1=… fps=…` (obciążenie rdzeni z czasu zadań IDLE,
 liczba klatek na sekundę wzoru testowego). Brak autoodtwarzania po starcie.
+
+### Audio HTTPS: weryfikacja TLS (2.0.13)
+
+VOX-GEN2-27. Do 2.0.12 biblioteka na Arduino 3.x wywoływała w konstruktorze `Audio`
+`clientsecure.setInsecure()` (P0 zachowało wybór z 4.0.1), więc każdy strumień, playlista,
+segment HLS, zapytanie Range i TTS `https://` szedł z `MBEDTLS_SSL_VERIFY_NONE`. Od 2.0.13:
+
+- **Jedno miejsce.** Łatka P14 ([rejestr](../third_party/UPSTREAM-AUDIO.md)): jedyny klient TLS
+  biblioteki (`AudioTlsClient`) jest uzbrajany przed każdym połączeniem (`arm()`: bez trybu
+  insecure, pakiet CA, wyzerowany błąd — `stop()` Arduino kasuje cały kontekst, więc samo
+  `setCACertBundle()` działałoby tylko przy pierwszym połączeniu) i wszystkie połączenia idą
+  przez `Audio::clientConnect()`. Polityka jest w `firmware/audio/audio_tls_esp` (haki P14) i
+  `firmware/net/tls_policy` (klasy, daty; wspólne z wyszukiwarką). Radio, HLS, media HA i
+  przyszłe DLNA przez tę bibliotekę używają tego samego kodu.
+- **CA.** Pełny pakiet CA ESP-IDF 5.5.2 wbudowany w obraz (`esp_crt_bundle_attach`,
+  `CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_FULL`, lista Mozilla z IDF; ok. 69 KB we flashu,
+  certyfikat główny parsowany na czas weryfikacji). Odtwarzalny: wersja IDF przypięta przez
+  platformę pioarduino 55.03.37. Bez przypiętych certyfikatów stacji. `authmode` musi być
+  `REQUIRED`, inaczej połączenie jest odrzucane (fail closed).
+- **Nazwa hosta.** Host z URL-a trafia do `mbedtls_ssl_set_hostname` (SNI + sprawdzenie CN/SAN).
+- **Daty.** mbedTLS tego SDK nie ma `MBEDTLS_HAVE_TIME_DATE`. Callback weryfikacji (po werdykcie
+  pakietu CA) sprawdza `notBefore`/`notAfter` każdego certyfikatu przesłanego przez serwer
+  (liść i pośrednie) względem zegara. Certyfikat główny z pakietu nie jest sprawdzany co do dat.
+- **Zegar.** Bez wiarygodnego zegara (≥ 2026-12-01, SNTP albo RTC po restarcie) nie ma połączenia
+  `https://`: błąd `time_unavailable` (klasa `transient`, ponowienia z backoffem; po
+  synchronizacji SNTP kolejna próba łączy się normalnie). Media HA: `time_unavailable` kończy
+  media błędem (bez ponawiania, jak każdy błąd mediów).
+- **Błędy.** `GET /api/v2/audio` i sekcja WS `audio` mają pole `tls`: `none`, `cert_untrusted`
+  (self-signed, nieznany CA, zły podpis), `cert_name_mismatch`, `cert_expired`,
+  `cert_not_yet_valid`, `cert_bad_date`, `time_unavailable`, `handshake`, `no_memory`.
+  Odmowa certyfikatu → `error=tls` (`permanent`); `handshake`/`no_memory` → `connect_failed`
+  (`transient`). Kolejność przy kilku wadach: daty, nazwa, zaufanie. Panel i TFT pokazują powód
+  („certyfikat odrzucony”, „brak czasu (TLS)”). Nigdy URL, host ani treść certyfikatu.
+- **HTTP** bez zmian: stacje `http://` grają jak dotąd (transport bez TLS = jawna słabość; HTTPS
+  nie jest wymuszany).
+- **Konsola.** Przy każdym połączeniu TLS: `AUDIOTLS connect result=<ok|refused|failed>
+  reason=<tls> code=<mbedTLS> certs=<n> ms=<czas DNS+TCP+handshake> heap_free=<B>`; co 10 s
+  `AUDIOTLS stat attempts= ok= refused= failed= certs= handshake_ms_last= handshake_ms_max=
+  session_heap_max= heap_free_min= last= untrusted= name= expired= not_yet_valid=
+  time_unavailable= handshake= no_memory= clock=`. Start: `AUDIO service=… lib=…+P0-P14
+  tls=ca_bundle,host,dates,clock …`.
 
 Coredump: tablica partycji nie ma partycji `coredump`, więc zrzut paniki (stosy zadań, w tym
 bufory Wi-Fi) nie trafia do flasha; log paniki na konsoli pozostaje.

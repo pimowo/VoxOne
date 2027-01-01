@@ -23,6 +23,7 @@
 #include <string>
 #include <vector>
 
+#include "net/tls_policy.h"
 #include "search/results.h"
 #include "search/search_query.h"
 
@@ -122,14 +123,12 @@ std::string parseLine(uint32_t id, const SearchOutcome& o);
 // The exact request bytes (tests check them).
 std::string requestText(const Mirror& m, const std::string& path, const std::string& userAgent);
 
-// Certificate validity against the clock (UTC). Dates as in X.509 (mbedtls_x509_time fields).
-struct CertTime {
-  int year = 0, mon = 0, day = 0, hour = 0, min = 0, sec = 0;
-};
-enum class CertValidity : uint8_t { Valid, NotYetValid, Expired, BadDate, NoClock };
-const char* certValidityId(CertValidity v);
-constexpr int64_t kMinPlausibleEpoch = 1796083200;  // 2026-12-01T00:00:00Z: earlier = clock not set
-int64_t certEpoch(const CertTime& t);               // -1 for an invalid date
-CertValidity certValidity(const CertTime& from, const CertTime& to, int64_t nowEpoch);
+// Certificate validity against the clock: the shared TLS policy (net/tls_policy.h).
+using net::CertTime;
+using net::CertValidity;
+using net::certValidityId;
+using net::kMinPlausibleEpoch;
+using net::certEpoch;
+using net::certValidity;
 
 }  // namespace voxone::search

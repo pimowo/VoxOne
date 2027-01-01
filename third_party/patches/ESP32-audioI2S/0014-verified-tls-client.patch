@@ -1,0 +1,175 @@
+VOXONE-P14: verified TLS for every https:// connection (CA bundle + host name, no setInsecure)
+Base: tag 4.0.1 (5bf3392) + P0..P13. Local security fix (upstream master ec0582f replaced the client code; no tag has it).
+Cause: on Arduino-ESP32 3.x the constructor calls clientsecure.setInsecure() (P0 kept the runtime choice of
+  4.0.1), so every https:// stream, playlist, HLS segment, range request and TTS request ran with
+  MBEDTLS_SSL_VERIFY_NONE: any certificate, any host name (VOX-GEN2-26 risk, VOX-GEN2-27).
+  setCACertBundle() alone is not enough: NetworkClientSecure::stop() resets the whole sslclient_context,
+  bundle callback included, so only the first connection would be verified.
+Fix: the secure member becomes AudioTlsClient (NetworkClientSecure + arm()): verification is armed before
+  every connect (insecure off, CA bundle on, attach callback, last error cleared). All m_client->connect()
+  calls go through Audio::clientConnect(): plain clients unchanged; the secure client first asks the weak
+  hook audio_tls_connect_allowed(host) (false = no connection), then connects and reports
+  audio_tls_connect_done(host, ok, lastError). The CA store comes from the weak hook
+  audio_tls_attach(ssl_conf); its default is esp_crt_bundle_attach (ESP-IDF bundle embedded in the image),
+  so the library verifies chain + host name (mbedtls_ssl_set_hostname = SNI + CN/SAN) even without the
+  application hooks. The application adds date checks (this SDK has no MBEDTLS_HAVE_TIME_DATE), the clock
+  gate and error classification (firmware/audio/audio_tls_esp.cpp).
+Assumptions: Arduino-ESP32 3.3.7 sslclient_context layout (protected sslclient, bundle_attach_cb,
+  last_error) and the attach order of start_ssl_client(); pinned by the framework version.
+Reproduction / test: host test/py/test_audio_tls_policy.py (no setInsecure in the patched tree, every secure
+  connect through clientConnect, arm before connect); L0 VOX-GEN2-27: public HTTPS stream plays,
+  self-signed / wrong host / expired refused, no clock = time_unavailable.
+Removal: drop when the pinned upstream verifies TLS on the used Arduino version by itself and VoxOne has
+  another hook for the date check and the clock gate (or owns the network client).
+Cost: chain verification per handshake (CPU ~tens of ms, a parsed root from the bundle held temporarily);
+  no change to the data path, decoders or plain HTTP.
+
+diff --git a/src/Audio.cpp b/src/Audio.cpp
+index d61952a..8525f63 100644
+--- a/src/Audio.cpp
++++ b/src/Audio.cpp
+@@ -16,6 +16,7 @@ char audioI2SVers[] = "\
+ *****************************************************************************************************************************************************/
+ 
+ #include "Audio.h"
++#include "esp_crt_bundle.h" // VOXONE-P14
+ #include "aac_decoder/aac_decoder.h"
+ #include "flac_decoder/flac_decoder.h"
+ #include "mp3_decoder/mp3_decoder.h"
+@@ -64,6 +65,10 @@ static bool IRAM_ATTR i2s_tx_sent_callback(i2s_chan_handle_t handle, i2s_event_d
+     audio->m_dmaFreeDesc.fetch_add(1);
+     return false; // keine höhere Task geweckt
+ }
++// VOXONE-P14: weak defaults of the TLS policy (verified: ESP-IDF CA bundle, no extra gate)
++__attribute__((weak)) int  audio_tls_attach(void* ssl_conf) { return esp_crt_bundle_attach(ssl_conf); }
++__attribute__((weak)) bool audio_tls_connect_allowed(const char* /*host*/) { return true; }
++__attribute__((weak)) void audio_tls_connect_done(const char* /*host*/, bool /*ok*/, int /*lastError*/) {}
+ // VOXONE-P11: weak default, ISR context (must stay in IRAM, no blocking calls)
+ __attribute__((weak)) void IRAM_ATTR audio_i2s_send_q_ovf() {}
+ static bool IRAM_ATTR i2s_tx_q_ovf_callback(i2s_chan_handle_t handle, i2s_event_data_t* event, void* user_ctx) {
+@@ -738,11 +743,7 @@ Audio::Audio(uint8_t i2sPort) {
+     m_f_I2S_init = false;
+     mutex_audioTask = xSemaphoreCreateMutex();
+     mutex_audioTaskIsDecoding = xSemaphoreCreateMutex();
+-#if ESP_ARDUINO_VERSION_MAJOR < 4 // SPIKE-P0: compile-time branch, the Arduino 4 API does not exist on 3.x
+-    clientsecure.setInsecure();
+-#else
+-    clientsecure.useBuiltinCACertBundle();
+-#endif
++    clientsecure.arm(audio_tls_attach); // VOXONE-P14: CA bundle + host name, re-armed in clientConnect()
+     m_i2s_items.i2s_num = i2sPort; // i2s port number
+ 
+     i2s_event_callbacks_t cbs = {};
+@@ -917,6 +918,22 @@ void Audio::setConnectionTimeout(uint16_t timeout_ms, uint16_t timeout_ms_ssl) {
+ }
+ // —————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————
+ 
++// VOXONE-P14: every connect of m_client goes through here; the secure client is armed (CA bundle + host name) and
++// gated by the application's policy before each attempt, and its result is reported.
++int Audio::clientConnect(const char* host, uint16_t port, int32_t timeout_ms) {
++    if (m_client != static_cast<NetworkClient*>(&clientsecure)) {
++        return timeout_ms >= 0 ? m_client->connect(host, port, timeout_ms) : m_client->connect(host, port);
++    }
++    if (!audio_tls_connect_allowed(host)) {
++        audio_tls_connect_done(host, false, 0);
++        return 0;
++    }
++    clientsecure.arm(audio_tls_attach);
++    int res = timeout_ms >= 0 ? clientsecure.connect(host, port, timeout_ms) : clientsecure.connect(host, port);
++    audio_tls_connect_done(host, res != 0, res != 0 ? 0 : clientsecure.lastErrorCode());
++    return res;
++}
++// —————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————
+ /*
+     Text to speech API provides a speech endpoint based on our TTS (text-to-speech) model.
+     More info: https://platform.openai.com/docs/guides/text-to-speech/text-to-speech
+@@ -992,7 +1009,7 @@ bool Audio::openai_speech(const char* api_key, const char* model, const char* in
+ 
+     uint32_t t = millis();
+     info(*this, evt_info, "Connect to: \"{}\"", host.get());
+-    res = m_client->connect(host.get(), port, m_timeout_ms_ssl);
++    res = clientConnect(host.get(), port, m_timeout_ms_ssl); // VOXONE-P14
+     if (res) {
+         uint32_t dt = millis() - t;
+         m_lastHost.assign(host.get());
+@@ -1169,7 +1186,7 @@ bool Audio::connecttohost(const char* host, const char* user, const char* pwd) {
+     m_client->setTimeout(m_f_ssl ? m_timeout_ms_ssl : m_timeout_ms);
+ 
+     info(*this, evt_info, "connect to: \"{}\" on port {} path \"/{}\"", hwoe.get(), port, path.get());
+-    res = m_client->connect(hwoe.get(), port);
++    res = clientConnect(hwoe.get(), port); // VOXONE-P14
+ 
+     m_expectedCodec = CODEC_NONE;
+     m_expectedPlsFmt = FORMAT_NONE;
+@@ -1288,7 +1305,7 @@ bool Audio::httpPrint(const char* host) {
+         }
+         if (f_equal) info(*this, evt_info, "The host has disconnected, reconnecting");
+ 
+-        if (!m_client->connect(hwoe.get(), port)) {
++        if (!clientConnect(hwoe.get(), port)) { // VOXONE-P14
+             AUDIO_LOG_ERROR("connection lost {}", c_host.c_get());
+             stopSong();
+             return false;
+@@ -1405,7 +1422,7 @@ bool Audio::httpRange(uint32_t seek, uint32_t length) {
+         m_client = static_cast<NetworkClient*>(&client);
+     }
+ 
+-    if (!m_client->connect(hwoe.get(), port)) {
++    if (!clientConnect(hwoe.get(), port)) { // VOXONE-P14
+         AUDIO_LOG_ERROR("connection lost {}", c_host.c_get());
+         stopSong();
+         return false;
+diff --git a/src/Audio.h b/src/Audio.h
+index c730735..2742067 100644
+--- a/src/Audio.h
++++ b/src/Audio.h
+@@ -42,9 +42,32 @@ extern __attribute__((weak)) void audio_i2s_send_q_ovf();
+ // scale) into buff; *sampleRate = rate of the external stream (0 = none), *flush = drop queued samples. queuedWords:
+ // samples waiting for I2S. Weak default: no external stream (radio path unchanged).
+ extern __attribute__((weak)) size_t audio_external_pcm(int32_t* buff, size_t maxWords, size_t queuedWords, uint32_t* sampleRate, bool* flush);
++// VOXONE-P14: TLS policy of every https:// connection of the library (stream, playlist, HLS, range, TTS). The secure
++// client always verifies: CA bundle + host name (SNI, CN/SAN from the URL host), never setInsecure().
++//   audio_tls_attach(ssl_conf): attaches the CA store / verify callback to the mbedTLS config of one handshake.
++//     Weak default: esp_crt_bundle_attach (the ESP-IDF CA bundle embedded in the image).
++//   audio_tls_connect_allowed(host): before every TLS connect; false = refused, no connection. Weak default: true.
++//   audio_tls_connect_done(host, ok, lastError): after every TLS connect; lastError = mbedTLS/socket code (0 = none).
++extern __attribute__((weak)) int  audio_tls_attach(void* ssl_conf);
++extern __attribute__((weak)) bool audio_tls_connect_allowed(const char* host);
++extern __attribute__((weak)) void audio_tls_connect_done(const char* host, bool ok, int lastError);
+ extern char                       audioI2SVers[];
+ class Decoder; // prototype
+ 
++// VOXONE-P14: NetworkClientSecure with verification armed before every connect. stop() of Arduino-ESP32 3.x resets the
++// whole sslclient_context, including the bundle callback set by setCACertBundle(); without re-arming, later
++// connections would run without a CA store.
++class AudioTlsClient : public NetworkClientSecure {
++  public:
++    void arm(crt_bundle_attach_cb attach) {
++        _use_insecure = false;
++        _use_ca_bundle = true;
++        sslclient->bundle_attach_cb = attach;
++        sslclient->last_error = 0;
++    }
++    int lastErrorCode() const { return sslclient->last_error; }
++};
++
+ //----------------------------------------------------------------------------------------------------------------------
+ 
+ //  The reserve area contains a copy of the first bytes of the main buffer.
+@@ -359,6 +382,7 @@ class Audio {
+     void                      initInBuff();
+     bool                      httpPrint(const char* host);
+     bool                      httpRange(uint32_t range, uint32_t length = UINT32_MAX);
++    int                       clientConnect(const char* host, uint16_t port, int32_t timeout_ms = -1); // VOXONE-P14
+     void                      processLocalFile();
+     void                      processWebStream();
+     void                      processWebFile();
+@@ -542,7 +566,7 @@ class Audio {
+   private:
+     File                m_audiofile;
+     NetworkClient       client;
+-    NetworkClientSecure clientsecure;
++    AudioTlsClient      clientsecure; // VOXONE-P14: verified TLS only
+     NetworkClient*      m_client = nullptr;
+ 
+     SemaphoreHandle_t mutex_audioTask;

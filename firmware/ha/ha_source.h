@@ -6,17 +6,17 @@
 //
 // Rules (tests: test/test_ha):
 //   play(media)   only while HA is the active source (the caller checks: 409 source_not_active
-//                 otherwise, the current audio continues). The URL: http:// only (the decoder's
-//                 TLS does not verify certificates on this framework, so https is refused as
-//                 tls_unverified instead of being played insecurely), no user info, printable
-//                 ASCII, <= audio::kMediaUrlMax. Metadata (title, artist, album <= kTextMax bytes,
+//                 otherwise, the current audio continues). The URL: http:// or https:// (GEN2-27:
+//                 https is verified by the audio library's TLS policy, P14 + audio/audio_tls_esp:
+//                 CA bundle, host name, dates, clock), no user info, printable ASCII,
+//                 <= audio::kMediaUrlMax. Metadata (title, artist, album <= kTextMax bytes,
 //                 contentType <= kContentTypeMax) valid UTF-8 without control characters, never
 //                 appended to the URL. New media replaces the previous one (new mediaId).
 //   stop()        the media stops, the URL and metadata are dropped (Unchanged when nothing plays).
 //   resume()      PLAY without new media: live media -> Unchanged; otherwise NoMedia (the URL of a
 //                 finished or stopped media is not kept: signed HA URLs are one-shot).
 //   leave()       the source is left: stop + clear everything (mediaId stays monotonic).
-//   view(snap)    idle | connecting | playing | finished | error (+ error id), the metadata, the
+//   view(snap)    idle | connecting | playing | finished | error (+ error id, TLS reason), the metadata, the
 //                 host of the URL (admin views only) and the mediaId; never the URL.
 // Finite media end: audio_engine PlayKind::Media (natural EOF -> finished, no retry).
 // Thread-safe (one mutex); the audio snapshot is read through the AudioPort.
@@ -41,7 +41,6 @@ const char* stateId(State s);  // "idle", "connecting", "playing", "finished", "
 enum class MediaCheck : uint8_t {
   Ok,
   InvalidUrl,     // not http(s)://host..., too long, spaces/control characters
-  TlsUnverified,  // https: refused (no verified TLS in the decoder)
   UserInfo,       // user:password@ in the URL
   InvalidText,    // a metadata field: too long, invalid UTF-8 or control characters
 };
@@ -74,6 +73,7 @@ struct View {
   State state = State::Idle;
   audio::Error error = audio::Error::None;  // state error: the engine's failure
   int httpStatus = 0;
+  net::TlsFailure tls = net::TlsFailure::None;  // state error: TLS reason of the failure (GEN2-27)
   uint32_t mediaId = 0;   // the current / last media (0 = none since boot)
   std::string title;      // HA metadata; title falls back to the stream's own (ICY/ID3) title
   std::string artist;

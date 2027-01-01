@@ -6,7 +6,7 @@ Covers: without --ha the source is not offered and POST /api/v2/ha/media does no
 URL while the radio is active answers 409 source_not_active and the radio keeps playing (no
 switch); the explicit switch stops the radio, HA shows idle without pretending to play; PLAY
 without media -> no_media, NEXT/PREV/station -> unsupported_for_source; URL and metadata
-validation (http only: https -> tls_unverified, user info, length, UTF-8/control characters,
+validation (http:// and https:// - GEN2-27 verified TLS -, user info, length, UTF-8/control characters,
 unknown keys); accepted media -> connecting/playing with its metadata, new media replaces it;
 natural end -> finished, the source stays HA (no automatic return); STOP/PAUSE stop the media;
 errors (HTTP status, connect failure) -> error; volume/MUTE as for any source; leaving HA stops the
@@ -168,7 +168,8 @@ class HaHttpTest(unittest.TestCase):
         self.assertEqual(self.pb(s, auth, {"action": "stop"})[2]["result"], "unchanged")
         # validation: nothing changes
         bad = [
-            ({"url": "https://ha.example/x.mp3"}, 400, "tls_unverified"),
+            ({"url": "https://user:pw@ha.example/x.mp3"}, 400, "url_userinfo"),
+            ({"url": "HTTPS://ha.example/x.mp3"}, 400, "invalid_url"),
             ({"url": "http://user:pw@ha.example/x.mp3"}, 400, "url_userinfo"),
             ({"url": "ftp://ha.example/x.mp3"}, 400, "invalid_url"),
             ({"url": "http://ha.example/a b"}, 400, "invalid_url"),
@@ -208,9 +209,12 @@ class HaHttpTest(unittest.TestCase):
         self.assertIn(self.pb(s, auth, {"action": "mute", "muted": True})[0], (200, 202))
         self.assertIn(self.pb(s, auth, {"action": "mute", "muted": False})[0], (200, 202))
         # new media replaces the old one; natural end -> finished, HA stays the source
-        status, _, r = self.media(s, auth, {"url": self.url(frames=20000), "title": "Krótki"})
+        # (GEN2-27: https:// is accepted; the device verifies it, the host sim backend plays it)
+        status, _, r = self.media(s, auth, {"url": self.url(frames=20000).replace("http://", "https://", 1),
+                                            "title": "Krótki"})
         self.assertEqual((status, r["mediaId"]), (202, 3))
         h = self.wait("finished", lambda: self.ha(s), lambda h: h["state"] == "finished")
+        self.assertEqual((h["tls"], h["tlsError"]), ("verified", None))
         self.assertEqual((h["mediaId"], h["finished"], self.sources(s)["active"]), (3, 1, "home_assistant"))
         self.assertEqual(self.audio(s)["state"], "idle")
         status, _, e = self.pb(s, auth, {"action": "play"})

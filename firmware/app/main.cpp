@@ -1,6 +1,6 @@
 // VoxOne GEN2 boot image (M2b): platform facts, board check, data partition, hardware config and
 // capability catalog, ST7796S orientation test pattern, read-only HTTP API v2 + "Sprzęt" page.
-// M3a: AudioService (ESP32-audioI2S 4.0.1+P0-P13, PCM5102A) plays one HTTP stream on request;
+// M3a: AudioService (ESP32-audioI2S 4.0.1+P0-P14, PCM5102A) plays one HTTP stream on request;
 // no input, menu or write path over the network. Wi-Fi only on voxone-bench, from credentials
 // given on the USB console into RAM for one boot (net/bench_provisioning.h); bench audio
 // control on the same console (audio/bench_audio_commands.h).
@@ -54,6 +54,7 @@
 #include "audio/level_control.h"
 #include "auth/auth_service.h"
 #include "auth/crypto_esp.h"
+#include "audio/audio_tls_esp.h"
 #include "audio/bt_rx_esp.h"
 #include "app/version.h"
 #include "board/board.h"
@@ -1535,8 +1536,10 @@ void setup() {
   if (check.error == voxone::BoardError::None && audioOut == kAudioOutId) {
     voxone::audio::ServiceConfig acfg;
     acfg.initialVolume = levels.view().output;
+    voxone::audio::tls::setLog(printLine);
     audioUp = voxone::audio::begin(gBoard.audioOut, acfg, networkUp, printLine);
-    Serial.printf("AUDIO service=%s lib=ESP32-audioI2S-4.0.1+P0-P13 i2s=bclk%d,lrck%d,dout%d audio_task_core=%u "
+    Serial.printf("AUDIO service=%s lib=ESP32-audioI2S-4.0.1+P0-P14 tls=ca_bundle,host,dates,clock "
+                  "i2s=bclk%d,lrck%d,dout%d audio_task_core=%u "
                   "audio_task_stack=%d ctl_core=%u volume=%u\n",
                   audioUp ? "ready" : "failed", gBoard.audioOut.bclk, gBoard.audioOut.lrck, gBoard.audioOut.dout,
                   static_cast<unsigned>(acfg.audioTaskCore), AUDIO_TASK_STACK_SIZE,
@@ -1611,7 +1614,7 @@ void setup() {
                   static_cast<unsigned long>(voxone::audio::btrx::kRingFrames),
                   static_cast<unsigned long>(voxone::bt::esp::kTaskStack));
   }
-  Serial.printf("HA service=%s tls=http_only url_max=%lu\n", gHa != nullptr ? "ready" : "off",
+  Serial.printf("HA service=%s tls=verified url_max=%lu\n", gHa != nullptr ? "ready" : "off",
                 static_cast<unsigned long>(voxone::audio::kMediaUrlMax));
   {
     voxone::core::SourcePorts ports;
@@ -1963,11 +1966,32 @@ void loop() {
                     static_cast<unsigned long>(a.media.i2sStartupGaps), static_cast<unsigned long>(a.media.i2sSwitchBuffers),
                     static_cast<unsigned long>(a.media.i2sSwitchGaps), static_cast<unsigned long>(a.media.i2sOverflows),
                     static_cast<unsigned long>(a.media.i2sBufferFrames), static_cast<unsigned long>(a.media.sampleRate));
+      {
+        // GEN2-27: verified TLS of the audio library (P14): counts, cost, last refusal; no host.
+        const voxone::audio::tls::Figures tf = voxone::audio::tls::figures();
+        Serial.printf("AUDIOTLS stat attempts=%lu ok=%lu refused=%lu failed=%lu certs=%lu handshake_ms_last=%lu "
+                      "handshake_ms_max=%lu session_heap_max=%lu heap_free_min=%lu last=%s untrusted=%lu name=%lu "
+                      "expired=%lu not_yet_valid=%lu time_unavailable=%lu handshake=%lu no_memory=%lu clock=%s\n",
+                      static_cast<unsigned long>(tf.attempts), static_cast<unsigned long>(tf.ok),
+                      static_cast<unsigned long>(tf.refused), static_cast<unsigned long>(tf.failed),
+                      static_cast<unsigned long>(tf.certsChecked), static_cast<unsigned long>(tf.handshakeMsLast),
+                      static_cast<unsigned long>(tf.handshakeMsMax), static_cast<unsigned long>(tf.sessionHeapMax),
+                      static_cast<unsigned long>(tf.heapFreeMin), voxone::net::tlsFailureId(tf.last),
+                      static_cast<unsigned long>(tf.byFailure[static_cast<size_t>(voxone::net::TlsFailure::Untrusted)]),
+                      static_cast<unsigned long>(tf.byFailure[static_cast<size_t>(voxone::net::TlsFailure::NameMismatch)]),
+                      static_cast<unsigned long>(tf.byFailure[static_cast<size_t>(voxone::net::TlsFailure::Expired)]),
+                      static_cast<unsigned long>(tf.byFailure[static_cast<size_t>(voxone::net::TlsFailure::NotYetValid)]),
+                      static_cast<unsigned long>(tf.byFailure[static_cast<size_t>(voxone::net::TlsFailure::TimeUnavailable)]),
+                      static_cast<unsigned long>(tf.byFailure[static_cast<size_t>(voxone::net::TlsFailure::Handshake)]),
+                      static_cast<unsigned long>(tf.byFailure[static_cast<size_t>(voxone::net::TlsFailure::NoMemory)]),
+                      voxone::search::esp::clockValid() ? "valid" : "unset");
+      }
       if (gHa != nullptr) {
         const voxone::ha::View hv = gHa->view();  // no URL, no host, no metadata
-        Serial.printf("HASTAT state=%s error=%s media=%lu finished=%lu errors=%lu engine_finished=%lu source=%s\n",
+        Serial.printf("HASTAT state=%s error=%s tls=%s media=%lu finished=%lu errors=%lu engine_finished=%lu source=%s\n",
                       voxone::ha::stateId(hv.state),
                       hv.state == voxone::ha::State::Error ? voxone::audio::errorId(hv.error) : "none",
+                      voxone::net::tlsFailureId(hv.tls),
                       static_cast<unsigned long>(hv.mediaId), static_cast<unsigned long>(hv.finished),
                       static_cast<unsigned long>(hv.errors), static_cast<unsigned long>(a.finishedCount),
                       gSourceMgr != nullptr ? voxone::core::sourceId(gSourceMgr->active()) : "radio");

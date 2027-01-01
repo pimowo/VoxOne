@@ -30,52 +30,6 @@ const char* failureId(Failure f) {
   return "unknown";
 }
 
-const char* certValidityId(CertValidity v) {
-  switch (v) {
-    case CertValidity::Valid:
-      return "valid";
-    case CertValidity::NotYetValid:
-      return "not_yet_valid";
-    case CertValidity::Expired:
-      return "expired";
-    case CertValidity::BadDate:
-      return "bad_date";
-    case CertValidity::NoClock:
-      return "no_clock";
-  }
-  return "unknown";
-}
-
-int64_t certEpoch(const CertTime& t) {
-  if (t.year < 1950 || t.year > 9999 || t.mon < 1 || t.mon > 12 || t.day < 1 || t.hour < 0 || t.hour > 23 ||
-      t.min < 0 || t.min > 59 || t.sec < 0 || t.sec > 60) {
-    return -1;
-  }
-  static const int kDays[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
-  const bool leap = (t.year % 4 == 0 && t.year % 100 != 0) || t.year % 400 == 0;
-  const int maxDay = kDays[t.mon - 1] + (t.mon == 2 && leap ? 1 : 0);
-  if (t.day > maxDay) return -1;
-  // Days from 1970-01-01 (proleptic Gregorian, H. Hinnant's days_from_civil).
-  const int64_t y = t.year - (t.mon <= 2 ? 1 : 0);
-  const int64_t era = (y >= 0 ? y : y - 399) / 400;
-  const int64_t yoe = y - era * 400;
-  const int64_t mp = (t.mon + 9) % 12;
-  const int64_t doy = (153 * mp + 2) / 5 + t.day - 1;
-  const int64_t doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-  const int64_t days = era * 146097 + doe - 719468;
-  return days * 86400 + t.hour * 3600 + t.min * 60 + t.sec;
-}
-
-CertValidity certValidity(const CertTime& from, const CertTime& to, int64_t now) {
-  if (now < kMinPlausibleEpoch) return CertValidity::NoClock;
-  const int64_t a = certEpoch(from);
-  const int64_t b = certEpoch(to);
-  if (a < 0 || b < 0 || b < a) return CertValidity::BadDate;
-  if (now < a) return CertValidity::NotYetValid;
-  if (now > b) return CertValidity::Expired;
-  return CertValidity::Valid;
-}
-
 std::string requestText(const Mirror& m, const std::string& path, const std::string& userAgent) {
   std::string r = "GET " + path + " HTTP/1.1\r\nHost: " + m.name;
   if (m.port != 443) r += ":" + std::to_string(m.port);

@@ -138,6 +138,7 @@ void StateFeed::build(Section s, uint32_t now, std::string& key, std::string& da
           .field("cause", audio::errorId(snap.cause))
           .field("errorClass", audio::errorClassId(snap.errorClass))
           .field("httpStatus", static_cast<uint32_t>(m.httpStatus > 0 ? m.httpStatus : 0))
+          .field("tls", net::tlsFailureId(m.tls))
           .field("retries", static_cast<uint32_t>(snap.retries))
           .field("maxRetries", static_cast<uint32_t>(snap.maxRetries))
           .field("session", snap.session)

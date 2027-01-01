@@ -28,6 +28,17 @@ const AUDIO_ERROR = {
   stream_ended: 'Strumień się zakończył.',
   stalled: 'Strumień się zatrzymał.',
   retries_exhausted: 'Wyczerpano próby połączenia.',
+  tls: 'Odrzucono certyfikat serwera HTTPS',
+  time_unavailable: 'Brak aktualnego czasu — połączenie HTTPS czeka na synchronizację zegara.',
+};
+
+// GEN2-27: why a TLS certificate was refused (audio.tls, firmware/net/tls_policy.cpp).
+const TLS_REASON = {
+  cert_untrusted: 'niezaufany wystawca',
+  cert_name_mismatch: 'nazwa nie pasuje do adresu',
+  cert_expired: 'certyfikat wygasł',
+  cert_not_yet_valid: 'certyfikat jeszcze nieważny',
+  cert_bad_date: 'błędna data certyfikatu',
 };
 
 // One line describing what the audio service does (never "Gra" unless the device says playing).
@@ -49,6 +60,7 @@ export function audioErrorText(audio) {
   let text = AUDIO_ERROR[code] ?? '';
   if (code === 'http_status' && isInt(audio.httpStatus) && audio.httpStatus > 0) text += ` (HTTP ${audio.httpStatus}).`;
   else if (code === 'http_status') text += '.';
+  else if (code === 'tls') text += TLS_REASON[audio.tls] ? ` (${TLS_REASON[audio.tls]}).` : '.';
   if (audio.error === 'retries_exhausted') text = `${AUDIO_ERROR.retries_exhausted} ${text}`.trim();
   return text;
 }
@@ -121,7 +133,6 @@ const ERRORS = {
   unsupported_for_source: 'Aktywne źródło tego nie obsługuje (VoxOneBT nie ma listy stacji — najpierw wybierz Radio).',
   bt_not_connected: 'Żaden telefon nie jest połączony z VoxOneBT.',
   source_not_active: 'Home Assistant nie jest aktywnym źródłem — najpierw je wybierz.',
-  tls_unverified: 'Adres https nie jest obsługiwany (brak weryfikacji certyfikatu) — użyj http w sieci lokalnej.',
   ha_unavailable: 'Źródło Home Assistant nie działa w tej konfiguracji.',
   bt_unavailable: 'Moduł VoxOneBT nie odpowiada albo jest niezgodny.',
   source_unavailable: 'To źródło nie jest dostępne (moduł nie został wykryty).',

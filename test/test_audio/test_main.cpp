@@ -18,6 +18,7 @@
 #include "audio/i2s_underrun.h"
 
 using namespace voxone::audio;
+namespace net = voxone::net;
 
 void setUp() {}
 void tearDown() {}
@@ -29,6 +30,7 @@ constexpr const char* kUrl = "http://user:pw@radio.example:8000/live/stream.mp3?
 struct FakeBackend : AudioBackend {
   BackendStatus st;
   bool connectResult = true;
+  net::TlsFailure connectTls = net::TlsFailure::None;  // TLS verdict of the next connect (P14 hint)
   int connects = 0;
   int stops = 0;
   int lastVolume = -1;
@@ -44,6 +46,7 @@ struct FakeBackend : AudioBackend {
     st.unsupportedContent = false;
     st.unsupported = false;
     st.timeout = false;
+    st.tls = connectTls;
     st.running = connectResult;
     return connectResult;
   }
@@ -177,7 +180,8 @@ void test_error_classes() {
                         Case{Error::StreamEnded, 0, "transient"}, Case{Error::Stalled, 0, "transient"},
                         Case{Error::RetriesExhausted, 0, "transient"}, Case{Error::BadUrl, 0, "permanent"},
                         Case{Error::UnsupportedContent, 0, "permanent"}, Case{Error::Unsupported, 0, "permanent"},
-                        Case{Error::BadVolume, 0, "permanent"}, Case{Error::Busy, 0, "permanent"}}) {
+                        Case{Error::BadVolume, 0, "permanent"}, Case{Error::Busy, 0, "permanent"},
+                        Case{Error::Tls, 0, "permanent"}, Case{Error::TimeUnavailable, 0, "transient"}}) {
     TEST_ASSERT_EQUAL_STRING_MESSAGE(c.cls, errorClassId(classOf(c.e, c.status)), errorId(c.e));
   }
   for (int st : {400, 401, 403, 404, 405, 410, 451, 499, 600, 311}) {
@@ -186,6 +190,94 @@ void test_error_classes() {
   for (int st : {408, 429, 500, 502, 503, 504, 599}) {
     TEST_ASSERT_EQUAL_STRING("transient", errorClassId(classOf(Error::HttpStatus, st)));
   }
+}
+
+// GEN2-27: TLS verdicts of the library (P14 hint) -> engine errors.
+void test_tls_error_mapping() {
+  using net::TlsFailure;
+  TEST_ASSERT_EQUAL(static_cast<int>(Error::None), static_cast<int>(tlsError(TlsFailure::None)));
+  TEST_ASSERT_EQUAL(static_cast<int>(Error::TimeUnavailable), static_cast<int>(tlsError(TlsFailure::TimeUnavailable)));
+  for (TlsFailure f : {TlsFailure::Untrusted, TlsFailure::NameMismatch, TlsFailure::Expired, TlsFailure::NotYetValid,
+                       TlsFailure::BadDate}) {
+    TEST_ASSERT_EQUAL_MESSAGE(static_cast<int>(Error::Tls), static_cast<int>(tlsError(f)), net::tlsFailureId(f));
+  }
+  TEST_ASSERT_EQUAL(static_cast<int>(Error::ConnectFailed), static_cast<int>(tlsError(TlsFailure::Handshake)));
+  TEST_ASSERT_EQUAL(static_cast<int>(Error::ConnectFailed), static_cast<int>(tlsError(TlsFailure::NoMemory)));
+  TEST_ASSERT_EQUAL_STRING("tls", errorId(Error::Tls));
+  TEST_ASSERT_EQUAL_STRING("time_unavailable", errorId(Error::TimeUnavailable));
+}
+
+void test_tls_certificate_refusal_is_final() {
+  Rig r;
+  r.be.connectResult = false;
+  r.be.connectTls = net::TlsFailure::NameMismatch;
+  TEST_ASSERT_EQUAL(static_cast<int>(Error::None), static_cast<int>(r.engine.play("https://wrong.example/s.mp3", 0)));
+  r.engine.tick(10);
+  ASSERT_STATE("error", r);
+  ASSERT_ERROR("tls", r);
+  ASSERT_CLASS("permanent", r);
+  TEST_ASSERT_EQUAL_STRING("cert_name_mismatch", net::tlsFailureId(r.s().media.tls));
+  TEST_ASSERT_EQUAL(1, r.be.connects);  // no retry: the same server answers the same way
+  r.run(10, 60000, false, 500);
+  TEST_ASSERT_EQUAL(1, r.be.connects);
+  TEST_ASSERT_TRUE(r.has("event=failed error=tls tls=cert_name_mismatch class=permanent"));
+  assertNoSecrets(r.log());
+}
+
+void test_tls_time_unavailable_retries_until_the_clock_is_set() {
+  Rig r;
+  r.be.connectResult = false;
+  r.be.connectTls = net::TlsFailure::TimeUnavailable;
+  r.engine.play("https://radio.example/s.mp3", 0);
+  r.engine.tick(10);
+  ASSERT_STATE("retrying", r);
+  ASSERT_ERROR("time_unavailable", r);
+  ASSERT_CLASS("transient", r);
+  TEST_ASSERT_TRUE(r.has("event=failed error=time_unavailable tls=time_unavailable class=transient"));
+  // SNTP synced: the next attempt connects with full verification and plays.
+  r.be.connectResult = true;
+  r.be.connectTls = net::TlsFailure::None;
+  r.run(10, 1100, false);
+  TEST_ASSERT_EQUAL(2, r.be.connects);
+  r.be.decode(1152);
+  r.engine.tick(1200);
+  ASSERT_STATE("playing", r);
+  ASSERT_ERROR("none", r);
+  TEST_ASSERT_EQUAL_STRING("none", net::tlsFailureId(r.s().media.tls));
+}
+
+void test_tls_refusal_of_a_later_connect_stops_the_source() {
+  // A playlist / HLS segment / redirect on another host is refused while the source runs.
+  Rig r;
+  r.startPlaying(0, "https://radio.example/list.m3u8");
+  r.be.st.tls = net::TlsFailure::Untrusted;
+  r.be.st.running = false;
+  r.engine.tick(100);
+  ASSERT_STATE("error", r);
+  ASSERT_ERROR("tls", r);
+  TEST_ASSERT_TRUE(r.has("error=tls tls=cert_untrusted"));
+}
+
+void test_tls_media_time_unavailable_is_final() {
+  Rig r;
+  r.be.connectResult = false;
+  r.be.connectTls = net::TlsFailure::TimeUnavailable;
+  r.engine.play("https://ha.example/api/tts_proxy/x.mp3", 0, PlayKind::Media);
+  r.engine.tick(10);
+  ASSERT_STATE("error", r);  // finite media: no automatic retry (a late announcement would be wrong)
+  ASSERT_ERROR("time_unavailable", r);
+  TEST_ASSERT_EQUAL(1, r.be.connects);
+}
+
+void test_tls_handshake_failure_is_transient() {
+  Rig r;
+  r.be.connectResult = false;
+  r.be.connectTls = net::TlsFailure::Handshake;
+  r.engine.play("https://radio.example/s.mp3", 0);
+  r.engine.tick(10);
+  ASSERT_STATE("retrying", r);
+  ASSERT_ERROR("connect_failed", r);
+  TEST_ASSERT_TRUE(r.has("event=failed error=connect_failed tls=handshake class=transient"));
 }
 
 void test_idle_and_volume() {
@@ -975,14 +1067,14 @@ void test_status_line_has_no_url_and_clean_metadata() {
   TEST_ASSERT_EQUAL_STRING(
       "AUDIO state=playing error=none cause=none class=none http=0 retries=0/10 retry_in_ms=0 session=1 attempts=1 "
       "recoveries=0 net_stalls=0 hls=0 volume=30 codec=MP3 bitrate=128000 sr=44100 ch=2 bits=16 vu=120,110 frames=1152 "
-      "buf=0/0 lib_reconnects=0 station=\"Zażółć FM\" title=\"Art_ist - _Song_\"",
+      "buf=0/0 lib_reconnects=0 tls=none station=\"Zażółć FM\" title=\"Art_ist - _Song_\"",
       line);
   assertNoSecrets(line);
   Snapshot idle;
   b::formatStatus(idle, line, sizeof(line));
   TEST_ASSERT_EQUAL_STRING(
       "AUDIO state=idle error=none cause=none class=none http=0 retries=0/0 retry_in_ms=0 session=0 attempts=0 "
-      "recoveries=0 net_stalls=0 hls=0 volume=0 codec=- bitrate=0 sr=0 ch=0 bits=0 vu=0,0 frames=0 buf=0/0 lib_reconnects=0 station=\"\" title=\"\"",
+      "recoveries=0 net_stalls=0 hls=0 volume=0 codec=- bitrate=0 sr=0 ch=0 bits=0 vu=0,0 frames=0 buf=0/0 lib_reconnects=0 tls=none station=\"\" title=\"\"",
       line);
   r.be.st.running = false;  // retrying: class and countdown are visible
   r.engine.tick(200);
@@ -1004,7 +1096,7 @@ void test_audio_json_is_read_only_state_without_url() {
   const std::string j = voxone::api::audioJson(r.s());
   TEST_ASSERT_EQUAL_STRING(
       "{\"api\":\"voxone.v2\",\"state\":\"playing\",\"error\":\"none\",\"cause\":\"none\",\"errorClass\":\"none\","
-      "\"httpStatus\":0,\"retries\":0,\"maxRetries\":10,\"retryInMs\":0,\"session\":1,\"attempts\":1,"
+      "\"httpStatus\":0,\"tls\":\"none\",\"retries\":0,\"maxRetries\":10,\"retryInMs\":0,\"session\":1,\"attempts\":1,"
       "\"recoveries\":0,\"netStalls\":0,\"volume\":40,\"source\":true,\"hls\":false,\"codec\":\"MP3\",\"bitrate\":128000,"
       "\"sampleRate\":44100,\"channels\":2,\"bitsPerSample\":16,\"pcmFrames\":1152,\"libraryReconnects\":0,"
       "\"vu\":{\"left\":120,\"right\":110},\"station\":null,\"title\":\"T \\\"q\\\"\","
@@ -1165,6 +1257,12 @@ int main(int, char**) {
   RUN_TEST(test_parse_commands);
   RUN_TEST(test_parse_rejections);
   RUN_TEST(test_status_line_has_no_url_and_clean_metadata);
+  RUN_TEST(test_tls_error_mapping);
+  RUN_TEST(test_tls_certificate_refusal_is_final);
+  RUN_TEST(test_tls_time_unavailable_retries_until_the_clock_is_set);
+  RUN_TEST(test_tls_refusal_of_a_later_connect_stops_the_source);
+  RUN_TEST(test_tls_media_time_unavailable_is_final);
+  RUN_TEST(test_tls_handshake_failure_is_transient);
   RUN_TEST(test_audio_json_is_read_only_state_without_url);
   RUN_TEST(test_i2s_underrun_counts_only_gaps_inside_playback);
   RUN_TEST(test_i2s_underrun_switch_tail_and_pause_are_not_gaps);

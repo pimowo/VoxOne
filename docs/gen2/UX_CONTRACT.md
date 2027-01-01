@@ -200,8 +200,8 @@ obowiązuje: działa tylko POWER według UX-INP-007.
 > [GEN2_API.md](../GEN2_API.md) „Źródło Home Assistant”, README VoxOneHA.
 >
 > Status wymagań poniżej:
-> - **Nadal obowiązują w firmware:** UX-HA-001 (ale tylko `http://`, bo `https://` daje
->   `tls_unverified`), UX-HA-005, UX-HA-008, UX-HA-010, UX-HA-011 (walidacja i autoryzacja przed
+> - **Nadal obowiązują w firmware:** UX-HA-001 (`http://` i od 2.0.13 `https://` z weryfikacją
+>   certyfikatu, UXD-063; w 2.0.12 `https://` dawało `tls_unverified`), UX-HA-005, UX-HA-008, UX-HA-010, UX-HA-011 (walidacja i autoryzacja przed
 >   startem).
 > - **Zastąpione — realizuje je VoxOneHA, nie firmware:** UX-HA-002 (przejęcie; bez fade),
 >   UX-HA-003, UX-HA-004 (DLNA/SD/PAUSE — gdy te źródła powstaną), UX-HA-006, UX-HA-007,

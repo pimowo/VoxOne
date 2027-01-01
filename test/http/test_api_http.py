@@ -177,10 +177,10 @@ class ApiHttpTest(unittest.TestCase):
         self.assertEqual(audio["volume"], 19)  # M4a: 25 % of maxVolume 75 (round half up)
         self.assertIsNone(audio["codec"])
         self.assertEqual(set(audio["vu"]), {"left", "right"})
-        self.assertEqual((audio["errorClass"], audio["httpStatus"], audio["session"], audio["hls"]),
-                         ("none", 0, 0, False))
+        self.assertEqual((audio["errorClass"], audio["httpStatus"], audio["session"], audio["hls"], audio["tls"]),
+                         ("none", 0, 0, False, "none"))
         self.assertEqual(set(audio), {
-            "api", "state", "error", "cause", "errorClass", "httpStatus", "retries", "maxRetries", "retryInMs",
+            "api", "state", "error", "cause", "errorClass", "httpStatus", "tls", "retries", "maxRetries", "retryInMs",
             "session", "attempts", "recoveries", "netStalls", "volume", "source", "hls", "codec", "bitrate", "sampleRate",
             "channels", "bitsPerSample", "pcmFrames", "libraryReconnects", "vu", "station", "title",
             "radio", "requests", "activeSource", "lastStationId", "resumable", "level", "selection"})  # M4a, M4d

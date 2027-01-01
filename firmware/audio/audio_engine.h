@@ -3,9 +3,11 @@
 // driven by tick(now) from one task (time is injected: host tests run without waiting).
 //
 // States: idle -> connecting -> playing. Failures by class:
-//   permanent (bad URL, HTTP 4xx except 408/429, non-audio content, unsupported format) -> error,
+//   permanent (bad URL, HTTP 4xx except 408/429, non-audio content, unsupported format, TLS
+//     certificate refused) -> error,
 //     no retry;
-//   transient (connect/DNS failure, timeout, HTTP 5xx/408/429, stream ended, stall) -> retrying
+//   transient (connect/DNS failure, timeout, HTTP 5xx/408/429, stream ended, stall, no clock for
+//     https) -> retrying
 //     with backoff, at most maxRetries per session, then error=retries_exhausted (manual play
 //     retries);
 //   network (Wi-Fi down) -> waiting_network without consuming retries; resumes by itself when
@@ -57,6 +59,8 @@ enum class Error : uint8_t {
   RetriesExhausted,    // transient failure repeated maxRetries times (cause says which)
   BadVolume,           // volume outside 0..100 (state unchanged)
   Busy,                // request queue full (service facade), nothing changed
+  Tls,                 // GEN2-27: TLS certificate refused (snapshot.media.tls says why), no retry
+  TimeUnavailable,     // GEN2-27: https:// without a plausible clock (before SNTP): not attempted
 };
 
 enum class ErrorClass : uint8_t { None, Permanent, Transient, Network };
@@ -69,6 +73,9 @@ const char* errorClassId(ErrorClass c);
 bool httpStatusTransient(int status);
 // Class of a failure; httpStatus is used for Error::HttpStatus.
 ErrorClass classOf(Error e, int httpStatus);
+// Engine error of a failed connect / closed source with a TLS hint (None = not a TLS failure):
+// certificate refusals = Tls, no clock = TimeUnavailable, handshake / no_memory = ConnectFailed.
+Error tlsError(net::TlsFailure f);
 
 constexpr size_t kBackoffSteps = 6;
 

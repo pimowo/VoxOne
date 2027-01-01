@@ -8,6 +8,7 @@
 #include <cstring>
 
 #include "audio/audio_engine.h"
+#include "audio/audio_tls_esp.h"
 #include "audio/i2s_underrun.h"
 
 namespace voxone::audio {
@@ -163,6 +164,7 @@ bool AudioI2sBackend::connect(const char* url) {
   gShared.vuLeft = gShared.vuRight = 0;
   gShared.title[0] = gShared.station[0] = '\0';
   portEXIT_CRITICAL(&gMux);
+  tls::clearHint();  // GEN2-27: TLS verdicts of the previous source do not belong to this one
   return gAudio->connecttohost(url);
 }
 
@@ -214,6 +216,7 @@ void AudioI2sBackend::status(BackendStatus& out) {
   out.libraryReconnects = gShared.libraryReconnects;
   out.unsupported = gShared.unsupported;
   out.timeout = gShared.timeout;
+  out.tls = tls::hint();
   portEXIT_CRITICAL(&gMux);
 }
 

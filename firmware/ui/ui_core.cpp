@@ -87,6 +87,8 @@ const char* errorText(audio::Error e) {
     case audio::Error::StreamEnded: return "strumień zakończony";
     case audio::Error::Stalled: return "brak danych";
     case audio::Error::RetriesExhausted: return "nie udało się połączyć";
+    case audio::Error::Tls: return "certyfikat odrzucony";
+    case audio::Error::TimeUnavailable: return "brak czasu (TLS)";
     default: break;
   }
   return "nieznany";

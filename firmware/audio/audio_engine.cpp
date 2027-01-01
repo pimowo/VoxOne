@@ -68,6 +68,10 @@ const char* errorId(Error e) {
       return "bad_volume";
     case Error::Busy:
       return "busy";
+    case Error::Tls:
+      return "tls";
+    case Error::TimeUnavailable:
+      return "time_unavailable";
   }
   return "unknown";
 }
@@ -101,15 +105,23 @@ ErrorClass classOf(Error e, int httpStatus) {
     case Error::StreamEnded:
     case Error::Stalled:
     case Error::RetriesExhausted:
+    case Error::TimeUnavailable:
       return ErrorClass::Transient;
     case Error::BadUrl:
     case Error::UnsupportedContent:
     case Error::Unsupported:
     case Error::BadVolume:
     case Error::Busy:
+    case Error::Tls:
       return ErrorClass::Permanent;
   }
   return ErrorClass::Permanent;
+}
+
+Error tlsError(net::TlsFailure f) {
+  if (f == net::TlsFailure::None) return Error::None;
+  if (f == net::TlsFailure::TimeUnavailable) return Error::TimeUnavailable;
+  return net::tlsCertificateFailure(f) ? Error::Tls : Error::ConnectFailed;
 }
 
 bool isHlsUrl(const char* url) {
@@ -327,13 +339,16 @@ void Engine::attempt(uint32_t nowMs) {
     fail(Error::NoNetwork, nowMs);
   } else if (!backend_.connect(url_)) {
     backend_.status(snap_.media);
-    fail(Error::ConnectFailed, nowMs);
+    const Error tls = tlsError(snap_.media.tls);
+    fail(tls != Error::None ? tls : Error::ConnectFailed, nowMs);
   }
 }
 
 // Why the library closed the source: its hints first, then the network, else a plain end.
 Error Engine::classifyStop(bool up) const {
   const BackendStatus& m = snap_.media;
+  const Error tls = tlsError(m.tls);  // a later TLS connect of the source (playlist, HLS, range)
+  if (tls != Error::None) return tls;
   if (m.httpStatus >= 300) return Error::HttpStatus;
   if (m.unsupportedContent) return Error::UnsupportedContent;
   if (m.unsupported) return Error::Unsupported;
@@ -349,6 +364,8 @@ void Engine::fail(Error e, uint32_t nowMs) {
   const ErrorClass cls = classOf(e, snap_.media.httpStatus);
   if (e == Error::HttpStatus) {
     emit("event=failed error=%s status=%d class=%s", errorId(e), snap_.media.httpStatus, errorClassId(cls));
+  } else if (snap_.media.tls != net::TlsFailure::None) {
+    emit("event=failed error=%s tls=%s class=%s", errorId(e), net::tlsFailureId(snap_.media.tls), errorClassId(cls));
   } else {
     emit("event=failed error=%s class=%s", errorId(e), errorClassId(cls));
   }

@@ -6,6 +6,35 @@ kodu jest w pliku [VERSION](VERSION); każdy wpis ma tag git o tej samej nazwie.
 
 ## [Unreleased]
 
+## [2.0.13] - 2027-01-01
+
+Wersja rozwojowa (VOX-GEN2-27, G2-AUDIO-TLS): weryfikacja certyfikatów w torze audio HTTPS i dla
+mediów HA. Nadal etap rozwojowy, nie wydanie Stable.
+
+Bezpieczeństwo (łatka biblioteki P14, zgoda OWNERA):
+- ESP32-audioI2S 4.0.1 na Arduino 3.x łączyło każde `https://` (stacje, playlisty, HLS, Range,
+  TTS) przez `setInsecure()`. Teraz jedyny klient TLS biblioteki jest uzbrajany przed każdym
+  połączeniem (pakiet CA ESP-IDF, nazwa hosta SNI + CN/SAN), a wszystkie połączenia idą przez
+  `Audio::clientConnect()`; `stop()` Arduino kasował callback pakietu CA, więc samo
+  `setCACertBundle()` nie wystarczało;
+- polityka w firmware (`audio/audio_tls_esp`, `net/tls_policy` wspólne z wyszukiwarką): daty
+  ważności każdego certyfikatu serwera (mbedTLS SDK nie ma `MBEDTLS_HAVE_TIME_DATE`), brak
+  połączenia bez wiarygodnego zegara (`time_unavailable`, ponowienie po SNTP), fail closed bez
+  callbacku pakietu lub bez `authmode` REQUIRED;
+- błędy: `error=tls` (permanent) z polem `tls` = `cert_untrusted` / `cert_name_mismatch` /
+  `cert_expired` / `cert_not_yet_valid` / `cert_bad_date`; `time_unavailable` (transient);
+  `handshake` / `no_memory` jako `connect_failed`. API, WS, panel i TFT pokazują powód, nigdy URL.
+- HTTP bez zmian (stacje `http://` grają jak dotąd).
+
+Home Assistant:
+- `POST /api/v2/ha/media` przyjmuje `https://` (ta sama walidacja URL-a); kod `tls_unverified`
+  znika; stan `homeAssistant` ma `"tls":"verified"` i `tlsError`.
+- VoxOneHA 2.0.1: README i teksty błędów dla `https://`, powód TLS w atrybucie `error`.
+
+Konsola: `AUDIOTLS connect …` przy każdym połączeniu TLS i `AUDIOTLS stat …` co 10 s (czas,
+sterta, liczniki odmów); `AUDIO service=… +P0-P14 tls=ca_bundle,host,dates,clock`; `HA service=…
+tls=verified`; `HASTAT … tls=`.
+
 ## [2.0.12] - 2027-01-01
 
 Wersja rozwojowa (VOX-GEN2-26, M4g): ogólne źródło Home Assistant w MAIN oraz integracja

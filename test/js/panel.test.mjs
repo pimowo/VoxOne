@@ -232,6 +232,12 @@ test('now playing: only confirmed state, nothing invented', () => {
   assert.match(audioErrorText({ ...audio, state: 'error', error: 'retries_exhausted', cause: 'timeout' }),
     /Wyczerpano próby.*nie odpowiada/);
   assert.equal(audioErrorText(audio), '');
+  // GEN2-27: TLS refusals name the reason; no clock is its own, transient, state.
+  assert.equal(audioErrorText({ ...audio, state: 'error', error: 'tls', tls: 'cert_name_mismatch' }),
+    'Odrzucono certyfikat serwera HTTPS (nazwa nie pasuje do adresu).');
+  assert.equal(audioErrorText({ ...audio, state: 'error', error: 'tls', tls: 'none' }), 'Odrzucono certyfikat serwera HTTPS.');
+  assert.match(audioErrorText({ ...audio, state: 'retrying', error: 'time_unavailable', tls: 'time_unavailable' }),
+    /synchronizację zegara/);
   assert.equal(vuView({ audio: { ...audio, state: 'idle' }, meter: { vu: { left: 200, right: 0 } } }), null);
   assert.deepEqual(vuView({ audio, meter: { vu: { left: 255, right: 0 } } }), { left: 1, right: 0 });
 });
@@ -270,7 +276,7 @@ test('sources: VoxOneBT state from the device, never the stopped radio', () => {
 
 test('sources: Home Assistant is a plain source, its own state, no URL', () => {
   const ha = { state: 'idle', error: null, httpStatus: null, mediaId: 0, title: null, artist: null, album: null,
-    finished: 0, errors: 0, tls: 'http_only', urlMaxBytes: 768 };
+    finished: 0, errors: 0, tls: 'verified', tlsError: null, urlMaxBytes: 768 };
   const sources = { api: 'voxone.v2', active: 'home_assistant', switching: false, writable: true,
     available: [{ id: 'radio', name: 'Radio internetowe', active: false },
       { id: 'home_assistant', name: 'Home Assistant', active: true }], bluetooth: null, homeAssistant: ha };
@@ -293,6 +299,9 @@ test('sources: Home Assistant is a plain source, its own state, no URL', () => {
   const err = nowPlaying({ ...state, sources: { ...sources, homeAssistant: { ...ha, state: 'error', error: 'http_status',
     httpStatus: 404 } } });
   assert.match(err.errorText, /HTTP 404/);
+  const tlsErr = nowPlaying({ ...state, sources: { ...sources, homeAssistant: { ...ha, state: 'error', error: 'tls',
+    tlsError: 'cert_expired' } } });
+  assert.equal(tlsErr.errorText, 'Odrzucono certyfikat serwera HTTPS (certyfikat wygasł).');
   const fin = nowPlaying({ ...state, sources: { ...sources, homeAssistant: { ...ha, state: 'finished', title: 'Koniec' } } });
   assert.deepEqual([fin.stateText, fin.live, fin.title], ['Zakończono', false, 'Koniec']);
 });

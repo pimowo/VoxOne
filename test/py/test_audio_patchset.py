@@ -1,4 +1,4 @@
-"""Host test: vendored ESP32-audioI2S = upstream 4.0.1 + exactly P0-P13 (scripts/audio_patchset.py).
+"""Host test: vendored ESP32-audioI2S = upstream 4.0.1 + exactly P0-P14 (scripts/audio_patchset.py).
 
 Run: python3 -I -m unittest discover -s test/py -v
 """
@@ -32,13 +32,13 @@ class AudioPatchsetTest(unittest.TestCase):
             ap.verify(self.repo)
         self.assertIn(text, str(ctx.exception))
 
-    def test_repository_tree_is_4_0_1_plus_p0_p13(self):
+    def test_repository_tree_is_4_0_1_plus_p0_p14(self):
         ap.verify(REPO)
         lock = ap.load_lock(REPO)
         self.assertEqual(lock["tag"], "4.0.1")
         self.assertEqual(lock["commit"], "5bf339285bf681d8be2cc84a5f7529a12f2f7514")
         self.assertEqual([p["file"][:4] for p in lock["patches"]],
-                         [f"{i:04d}" for i in range(14)])
+                         [f"{i:04d}" for i in range(15)])
 
     def test_p13_keeps_the_radio_path(self):
         # VOX-GEN2-25 condition: without a strong hook the radio path is unchanged. P13 touches only
@@ -72,7 +72,7 @@ class AudioPatchsetTest(unittest.TestCase):
         self.assertRejected(patch.name)
 
     def test_extra_patch_is_rejected(self):
-        (self.repo / ap.PATCHES / "0014-extra.patch").write_text("")
+        (self.repo / ap.PATCHES / "0015-extra.patch").write_text("")
         self.assertRejected("patch directory")
 
     def test_missing_patch_is_rejected(self):

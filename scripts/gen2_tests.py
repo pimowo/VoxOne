@@ -46,7 +46,7 @@ HOST_SOURCES = [
     "firmware/board/voxone_bench.cpp", "firmware/search/search_query.cpp", "firmware/search/http_reader.cpp",
     "firmware/search/results.cpp", "firmware/search/search_client.cpp", "firmware/search/search_service.cpp",
     "firmware/net/wifi_config.cpp", "firmware/net/wifi_manager.cpp", "firmware/net/captive_dns.cpp",
-    "firmware/api/network_api.cpp",
+    "firmware/api/network_api.cpp", "firmware/net/tls_policy.cpp",
     "test/support/host_api_server.cpp",
 ]
 ABI_FLAGS = {"native": [], "native-uchar": ["-funsigned-char"]}
