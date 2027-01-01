@@ -47,7 +47,16 @@ ten kod nie istnieje. Wersjonowanie i checkpointy: [gen2/VERSIONING.md](gen2/VER
     dalekich stacji z wyszukiwarki (f2: 518 buforów w 3 przerwach na jednej stacji AAC
     64 kbit/s), nie z DMA. Do zrobienia: odsłuch OWNERA (start i przełączanie stacji, brak
     trzasku); większy bufor wejściowy dla dalekich stacji tylko po pomiarze i decyzji;
-  - odbiór UI radia na L0 (pierwszy UI w 2.0.6, patrz [G2-UX](#g2-ux)). MAX98357A mono pozostaje `planned`.
+  - odbiór UI radia na L0 (pierwszy UI w 2.0.6, patrz [G2-UX](#g2-ux)). MAX98357A mono pozostaje `planned`;
+  - **TLS strumieni (ryzyko, VOX-GEN2-26):** ESP32-audioI2S 4.0.1 na Arduino 3.x łączy `https://`
+    przez `setInsecure()` (Audio.cpp), więc stacje `https://` nie weryfikują certyfikatu. Media HA są
+    dlatego tylko `http://` (`tls_unverified`). Do decyzji architekta: weryfikacja CA w bibliotece
+    (nowa łatka, zgoda) albo jawne oznaczenie stacji `https` jako nieweryfikowanych w API/panelu;
+  - start źródła przy częstych przełączeniach (VOX-GEN2-26 soak L0, przełączanie co ~8 s radio ↔
+    media HA WAV): ok. 1 przerwa startowa na start (media i radio po równo) i sporadyczne
+    przerwy w stanie ustalonym (19 na 15 min, 55 cykli); w stanie ustalonym bez przełączeń 0
+    (radio + 4 WS + HTTP, VoxOneBT 60 s). Porównać z 2.0.11 w tym samym scenariuszu przed
+    ewentualną zmianą (bez zmian dźwięku w 2.0.12);
   Dowody wcześniejsze: M3a `VOXONE-GEN2-07-M3A-20261224T120333Z`; M3b-1
   `VOXONE-GEN2-08-M3B1-20261224T132344Z`; niedobór I2S: pakiety GEN2-18 w [G2-NET](#g2-net) oraz
   `VOXONE-GEN2-19-P12-20261228T080923Z` (f1–f3), `…-20261228T140301Z` (m4d, f4).
@@ -133,28 +142,24 @@ ten kod nie istnieje. Wersjonowanie i checkpointy: [gen2/VERSIONING.md](gen2/VER
   Zrobione w 2.0.1 (M4a, host + HIL L0): model ustawień `user.cfg`, wspólna nastawa „Maksymalna
   głośność” / „Poziom LINE”, MUTE, LINE i sesja wyboru stacji w API (`docs/GEN2_API.md`). Z M4a
   zostaje: odsłuch OWNERA na L0 (poziom, brak trzasku przy MUTE i wejściu/wyjściu z LINE);
-  `unsupported_for_source` na L0 potwierdzone z VoxOneBT w 2.0.11 — zostaje potwierdzenie z HA; zapis `last` przy standby (host PASS w 2.0.7; HIL L0 2.0.7 tylko w trybie `fixed`).
+  `unsupported_for_source` na L0 potwierdzone z VoxOneBT (2.0.11) i HA (2.0.12); zapis `last` przy standby (host PASS w 2.0.7; HIL L0 2.0.7 tylko w trybie `fixed`).
   Zrobione w 2.0.2 (M4b, host + HIL L0): kanał stanu WebSocket `GET /api/v2/ws` tylko do odczytu
-  (`docs/GEN2_API.md`). Z M4b zostaje: schemat transportu do HA na tym kanale i test
-  z prawdziwym HA; ewentualne komendy przez WS (dziś 1008).
+  (`docs/GEN2_API.md`). Z M4b zostaje: ewentualne komendy przez WS (dziś 1008; decyzja GEN2-26:
+  bez komend zmieniających stan). Transport do HA i test z HA: VoxOneHA 2.0.0 (2.0.12).
   Zrobione w 2.0.3 (M4c, host + HIL L0): aktywny strumień WS utrzymuje sesję (pong odświeża
   tylko bezczynność, 8 h bez zmian; L0: 16,5 min bez REST w Chromium i w kliencie z samymi
   pongami); panel WWW v1 (pełny przepływ w Chromium po Wi-Fi na L0) — Teraz gra, Moje stacje, Audio, Sprzęt,
   System (`docs/gen2/WWW_PANEL.md` §8). Z panelu zostaje: odbiór wyglądu i obsługi przez OWNERA
   (komputer i telefon, prawdziwe stacje i odsłuch), import/eksport i „Artysta - Tytuł” (WWW-032/033), biblioteka (WWW-040), wyświetlacz
-  (WWW-060), RTC/OTA/restart (WWW-080…083; Wi‑Fi od 2.0.10), HA w panelu, źródła inne niż radio; pomiar
-  8 h sesji tylko na zegarze hosta. VoxOneHA: ponowne łączenie, 4001/`401` → logowanie,
-  `503 setup_required` → wstrzymanie (`docs/GEN2_API.md`, WebSocket → Sesja). Dalej:
-  UI Core, wejścia, wyświetlacze, standby, mDNS, przejęcie przez HA z powrotem
-  (UX_CONTRACT §7a) — każde z HIL i odbiorem OWNERA.
+  (WWW-060), RTC/OTA/restart (WWW-080…083; Wi‑Fi od 2.0.10; HA w panelu od 2.0.12), źródła inne niż radio; pomiar
+  8 h sesji tylko na zegarze hosta. Dalej: mDNS — z HIL i odbiorem OWNERA (VoxOneHA i przejęcie
+  przez HA: 2.0.12, niżej; §7a zastąpione decyzją UXD-062).
   Zrobione w 2.0.4 (M4d, host + HIL L0): wyszukiwarka stacji Radio Browser w panelu (WWW-031,
   WWW-100…106; `docs/GEN2_API.md` „Wyszukiwarka stacji”) — HTTPS z weryfikacją ISRG X1/X2 i SNTP,
   odsłuch wyniku jako stacja tymczasowa w RAM, „Dodaj” przez CRUD. Z M4d zostaje: odsłuch
   i ocena wizualna wyszukiwarki przez OWNERA (telefon i komputer); wymiana kotwic CA bez nowego
   obrazu (dziś zmiana CA katalogu = nowy firmware); stacja tymczasowa po SOFT_STANDBY razem
   z wdrożeniem standby; utracone połączenia HTTP pod obciążeniem — patrz [G2-NET](#g2-net).
-  VoxOneHA (osobne repo) dostosować według `docs/gen2/SUPPLEMENT_AUDIT.md` §2.4; przed Stable
-  obowiązkowy test z prawdziwym HA.
   Zrobione w 2.0.6 (M5a, host + HIL L0; `docs/gen2/UI_CORE.md` §9, `DISPLAY_LAYOUTS.md` §8,
   `UI_ASSETS.md`, `UI_M0_TESTER.md`): UI Core (ekrany BOOT, PLAYER, GŁOŚNOŚĆ, STACJA, ŹRÓDŁA;
   tabela gestów jako dane, wybór przez sesję RadioPlayer, MUTE/LINE przez LevelControl, VU
@@ -234,11 +239,21 @@ ten kod nie istnieje. Wersjonowanie i checkpointy: [gen2/VERSIONING.md](gen2/VER
     prawdziwy telefon Android i iPhone: skutek PLAY/PAUSE w telefonie, metadane (BlueALSA nie ma
     odtwarzacza AVRCP — na L0 tylko „Brak metadanych”), suwak głośności telefonu w obie strony,
     reconnect telefonu; odbiór ekranów PLAYER/ŹRÓDŁA dla VoxOneBT na TFT i w panelu WWW;
-  - licznik `i2s_underrun_gaps` liczy ciszę przy zmianie źródła (radio → BT, BT → radio) jak
-    niedobór; w stanie ustalonym 0 — rozważyć klasyfikację przejść osobno (jak `i2s_start_gaps`);
-  - zapas stosu pętli UI `loop_stack_free` 1364 B na L0 przy obciążeniu (jak w 2.0.10) — obserwować;
   - tylko L0 ma złącze modułu w deskryptorze płyty; DIN0/S0/M0 oraz soak 8 h z BT nie były testowane;
     tor MAIN→VoxOneBT (A2DP TX, [D039](#d039)/[D056](#d056)) poza zakresem.
+  Zrobione w 2.0.12 (M4g, host + HIL L0; `docs/GEN2_API.md` „Źródło Home Assistant”, `UI_CORE.md` §14,
+  UX_CONTRACT §7a / UXD-062): HA jako zwykłe źródło bez automatów (`POST /api/v2/ha/media`, tylko
+  `http://`, `source_not_active`, STOP/`no_media`), VoxOneHA 2.0.0 (GEN2, orkiestracja w integracji),
+  podział `i2s_switch_*` od niedoborów, stos pętli 12 KiB. Pakiet `VOXONE-GEN2-26-M4G-20270101T163937Z`. Z M4g zostaje:
+  - fizycznie — PENDING OWNER: odsłuch komunikatów HA (TTS, dzwonek) i powrotu do radia, brak
+    trzasku przy przełączeniach; odbiór ekranu HA na TFT i w panelu; instalacja VoxOneHA 2.0.0
+    w prawdziwym HA OWNERA (HACS) z prawdziwym TTS — na stanowisku test był z jednorazowym HA core
+    2026.2.3 na DEV-VM (media_source lokalny, nie silnik TTS);
+  - TTS przez `https` (HA za TLS / Nabu Casa) niemożliwy do czasu weryfikacji TLS w bibliotece
+    ([G2-AUDIO](#g2-audio));
+  - wybudzenie ze SOFT_STANDBY przez media HA (dawne UX-HA-012) odłożone; DLNA/SD/PAUSE przy
+    powrocie — gdy te źródła powstaną (realizuje VoxOneHA);
+  - tylko L0 testowany; 8 h soak z HA nie wykonywany (decyzja: bez pełnego 8 h).
 - [ ] <a id="g2-upstream"></a> **G2-UPSTREAM** Przy każdej aktualizacji ESP32-audioI2S sprawdzić
   kryteria usunięcia P0–P13 z [rejestru](../third_party/UPSTREAM-AUDIO.md); defekty P2, P4, P5,
   P7, P8, P12 są nadal w upstream master 60148c1. Zgłoszenia upstream tylko po decyzji OWNER.

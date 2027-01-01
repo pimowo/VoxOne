@@ -391,5 +391,9 @@ Urządzenie nigdy samo nie przełącza na HA ani z powrotem. Media przychodzą t
 - **Panel WWW:** „Teraz gra” dla HA pokazuje tytuł/wykonawcę/album i „z <host>” (tylko host,
   z kanału WS administratora). PLAY jest wyłączony bez mediów, poprzednia/następna wyłączone,
   z podpowiedzią, że media wysyła Home Assistant.
+- **HIL L0 (obraz `64babe6`):** `VXUI1 state` po wyborze HA: PLAYER, źródło „Home Assistant”,
+  „Czeka na Home Assistant”, „Brak mediów”; przy mediach „Gra”, tytuł i album z HA, „WAV · 1411 kbit/s”;
+  po końcu „Zakończono”; 404 → „Błąd: serwer odmówił (HTTP 404)”; `loop_stack_free` min 6160 B przy
+  gestach ŹRÓDŁA/MENU (pakiet `VOXONE-GEN2-26-M4G-20270101T163937Z`).
 - **Zostaje — PENDING OWNER/HIL:** odbiór wyglądu ekranu HA na ST7796S i SSD1322, odsłuch
   komunikatów TTS z prawdziwego HA.

@@ -13,7 +13,42 @@ VoxOneHA 2.0.0 (osobne repo, GEN2). HA jest zwykłym źródłem bez automatów i
 - samo otrzymanie adresu mediów nie przełącza źródła (`409 source_not_active`);
 - zapis stanu, przełączenie i powrót robi integracja.
 
-Nadal etap rozwojowy, nie wydanie Stable. <!-- HIL -->
+Nadal etap rozwojowy, nie wydanie Stable.
+
+HIL L0, obraz `64babe6`, VoxOneBT 0.7.0, VoxOneHA `d728f01`, pakiet
+`VOXONE-GEN2-26-M4G-20270101T163937Z`: 29 faz, 27 w pełni PASS. Dwa sprawdzenia prywatności to
+fałszywe alarmy harnessu (tytuł w zrzucie `VXUI1 state`, `http_only` w linii startowej).
+
+Źródło HA na L0:
+- media przy aktywnym radiu i VoxOneBT → 409 `source_not_active`, bez przełączenia i bez pobrania;
+- radio/BT → HA w ~0,2 s, bez niedoboru I2S;
+- `no_media` / `unsupported_for_source`;
+- media WAV z metadanymi (API, PLAYER, VU), host tylko w WS administratora; EOF → `finished`,
+  źródło zostaje HA;
+- zastąpienie mediów, STOP/PAUSE;
+- poziomy 100/30 %, MUTE 0, LINE stały i `volume` → 409;
+- błędy 404 (PLAYER „serwer odmówił (HTTP 404)”), `connect_failed`, `https`/userinfo/długość/tekst
+  → 400; auth/CSRF/Origin;
+- wyjście z HA: radio wznawia stację tylko, gdy grało.
+
+Prawdziwy Home Assistant core 2026.2.3 na DEV-VM (jednorazowy, nie HA OWNERA) z VoxOneHA 2.0.0:
+- config flow;
+- radio gra → `play_media` z `media_source` → koniec → ta sama stacja;
+- radio STOP → zostaje STOP;
+- ręczna zmiana w trakcie → bez nadpisania;
+- `https` → błąd i przywrócenie;
+- głośność z HA.
+
+Regresja:
+- radio + 4 WS + HTTP 60 s i VoxOneBT 60 s: 0 przerw I2S w stanie ustalonym;
+- soak 15 min: 55 cykli radio ↔ media HA, heap stabilny.
+
+Stosy i zasoby:
+- `loop_stack_free` min 6160 B (2.0.11: 1364 B), HTTP 5564, AudioTask 6588, audioCtl 8096 B;
+- heap wolny min 77,5 kB, 0 paniki/WDT;
+- NVS bez zmian, coredump pusty, 0 sekretów w logach i flashu (SSID w `wifi.cfg` jak od 2.0.10).
+
+Odsłuch, ekran i HA OWNERA z prawdziwym TTS: PENDING OWNER ([docs/TODO.md](docs/TODO.md), G2-UX).
 
 ### Added
 
