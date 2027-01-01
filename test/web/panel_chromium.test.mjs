@@ -375,7 +375,7 @@ test('panel: stations, pilot, level, LINE, settings, two tabs, delete, keyboard,
     await t.waitFor("document.querySelectorAll('#stations li').length === 3", 'deleted');
 
     // --- keyboard: Tab reaches the navigation, Enter activates, focus is visible --------------
-    await t.evaluate("document.querySelector('#nav button[data-section=hardware]').focus(), true");
+    await t.evaluate("document.querySelector('#nav button[data-section=network]').focus(), true");
     await h.key('Tab', 9);
     const focus = await t.evaluate(`(() => { const e = document.activeElement; const cs = getComputedStyle(e);
       return [e.dataset.section, e.matches(':focus-visible'), cs.outlineStyle]; })()`);

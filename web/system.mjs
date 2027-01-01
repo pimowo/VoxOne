@@ -1,6 +1,7 @@
 // "System" (M4c, read only): what the device already reports — firmware, build, board, uptime,
 // memory, network (WebSocket `system` section; IP and chip from GET /api/v2/system). A field
-// without data is not shown. No OTA, restart, Wi-Fi or factory reset here (WWW-081/082 later).
+// without data is not shown. No OTA, restart or factory reset here (WWW-081/082 later); Wi-Fi is
+// the "Sieć" section (M4e).
 import { el } from './dom.mjs';
 import { bytesText, NETWORK, rssiText, uptimeText } from './texts.mjs';
 
@@ -19,7 +20,7 @@ export function createSystem({ rest }) {
     ui.dl = el('dl', { class: 'kv', id: 'system-info' });
     section.replaceChildren(el('div', { class: 'section-head' }, el('h2', { id: 'h-system', text: 'System' })),
       el('div', { class: 'card' }, ui.dl),
-      el('p', { class: 'hint', text: 'Aktualizacja, restart i konfiguracja Wi-Fi z panelu pojawią się w kolejnych wersjach.' }));
+      el('p', { class: 'hint', text: 'Aktualizacja i restart z panelu pojawią się w kolejnych wersjach. Wi-Fi: sekcja Sieć.' }));
   }
 
   function rows() {

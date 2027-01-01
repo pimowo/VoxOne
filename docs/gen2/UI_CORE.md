@@ -303,3 +303,29 @@ Koszt przewijania i list na L0 (VOX-GEN2-23) oraz ustawienia wyświetlacza i wej
   strip_call= strip_wire= spi_hz=` (sceny na osobnym płótnie, potem ponowne wysłanie bieżącej
   ramki).
 
+
+## 12. Wdrożenie M4e (2.0.10): ekran NET_SETUP
+
+Ekran systemowy **KONFIGURACJA WI‑FI** (`Screen::NetSetup`, id `net_setup`) dla AP
+konfiguracyjnego ([WIFI.md](WIFI.md)). UI Core otwiera go, gdy `UiInput.netSetup` (AP działa albo
+startuje; wypełnia `ui_services::fillNetSetup` ze stanu menedżera Wi‑Fi), z każdego ekranu poza
+GOODBYE i SOFT_STANDBY (otwarty wybór stacji jest anulowany), i wraca do PLAYER, gdy AP znika.
+Gesty: tylko POWER‑DŁUGO → SOFT_STANDBY (`powerOnly`); enkoder i KEY nic nie robią.
+
+- **COLOR480x320:** pasek 0–52 z nagłówkiem; środek 52–280: „1. Połącz telefon z siecią Wi‑Fi:”
+  i nazwa AP (B30), „Hasło (bez spacji):” i hasło (B40, kolor ostrzegawczy, grupy po 4 znaki
+  rozdzielone spacją; hasło z samych szerokich liter, do 532 px w B40, rysowane B30 — nigdy ucięte), „2. Otwórz w przeglądarce:” i `http://192.168.4.1` (B26); pasek stanu
+  z tonem: uruchamianie, brak sieci / zapisana sieć niedostępna (z przyczyną) / uszkodzona
+  konfiguracja, „Łączenie z wybraną siecią…”, „Nie połączono: <przyczyna> — spróbuj ponownie”,
+  „Połączono: IP … — kończenie konfiguracji”. Nic nie jest przewijane; każdy wiersz jest
+  dopasowany do szerokości (`test_ui` `test_net_setup_fits`: najszersza możliwa nazwa AP i hasło
+  mieszczą się w obu układach).
+- **GRAY256x64:** 4 wiersze: `WI-FI: <AP>` (R13), `HASŁO: <hasło>` (B16, przy szerokich literach
+  R13), adres (R13), stan (R10).
+- **Sekret:** hasło AP jest w modelu widoku tylko na czas rysowania tego ekranu i jest zerowane po
+  użyciu; `toText` (golden, logi) pisze `password=<redacted>`, a `VXUI1 snap` podaje tylko
+  `ap_password_visible`. Zrzut tego ekranu nie trafia do pakietów HIL.
+- **display=NONE:** te same dane na natywnej konsoli USB (`NETSETUP …`, [GEN2_API.md](../GEN2_API.md)
+  „Wi‑Fi i portal konfiguracji”).
+- **Zostaje — PENDING OWNER:** czytelność nazwy i hasła na fizycznym ST7796S z odległości
+  telefonu (kontrast koloru ostrzegawczego, grupowanie po 4) i SSD1322.

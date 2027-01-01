@@ -685,6 +685,41 @@ void test_setup_code_redacted() {
   TEST_ASSERT_NOT_NULL(std::strstr(t.c_str(), "setup=<redacted>"));
 }
 
+// NET_SETUP (M4e): the widest possible AP name ("VoxOne-" + 4 of the suffix alphabet) and AP
+// password (12 of its letters, grouped by 4) fit the panel width in the fonts of both layouts,
+// so the renderer never cuts a secret the user has to type.
+std::string widest(const ui::assets::Font& f, const char* alphabet, size_t n, const char* sep = nullptr) {
+  char best = alphabet[0];
+  for (const char* c = alphabet; *c != '\0'; ++c) {
+    if (ui::textWidth(f, std::string(1, *c)) > ui::textWidth(f, std::string(1, best))) best = *c;
+  }
+  std::string out;
+  for (size_t i = 0; i < n; ++i) {
+    if (sep != nullptr && i > 0 && i % 4 == 0) out += sep;
+    out.push_back(best);
+  }
+  return out;
+}
+
+void test_net_setup_fits() {
+  namespace a = ui::assets;
+  static const char kSuffix[] = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  static const char kLetters[] = "abcdefghjkmnpqrstuvwxyz";
+  const std::string ssidColor = "VoxOne-" + widest(a::kB30, kSuffix, 4);
+  TEST_ASSERT_TRUE(ui::textWidth(a::kB30, ssidColor) <= 480 - 32);
+  // the renderer drops to B30 / R13 for wide passwords: the worst case fits the smaller font
+  TEST_ASSERT_TRUE(ui::textWidth(a::kB30, widest(a::kB30, kLetters, 12, " ")) <= 480 - 32);
+  TEST_ASSERT_TRUE(ui::textWidth(a::kB40, "abcd efgh jkmn") <= 480 - 32);  // a typical one keeps B40
+  TEST_ASSERT_TRUE(ui::textWidth(a::kB26, "http://192.168.4.1") <= 480 - 32);
+  const std::string ssidGray = "WI-FI: VoxOne-" + widest(a::kR13, kSuffix, 4);
+  const std::string pwGray = "HASŁO: " + widest(a::kR13, kLetters, 12, " ");
+  TEST_ASSERT_TRUE(ui::textWidth(a::kR13, ssidGray) <= 256 - 4);
+  TEST_ASSERT_TRUE(ui::textWidth(a::kR13, pwGray) <= 256 - 4);
+  TEST_ASSERT_TRUE(ui::textWidth(a::kB16, "HASŁO: abcd efgh jkmn") <= 256 - 4);
+  TEST_ASSERT_TRUE(ui::textWidth(a::kR13, "http://192.168.4.1") <= 256 - 4);
+}
+
+
 // --- renderers -------------------------------------------------------------------------------
 
 struct ColorRig {
@@ -713,6 +748,30 @@ int dirtyArea(const ui::Canvas& c) {
   int a = 0;
   for (const ui::Rect& r : c.dirty()) a += r.w * r.h;
   return a;
+}
+
+// Both renderers draw the screen (sanitizers) and a second render with the same model is a no-op.
+void test_net_setup_renders() {
+  ui::ViewModel vm;
+  vm.screen = ui::Screen::NetSetup;
+  vm.header = "KONFIGURACJA WI-FI";
+  vm.apSsid = "VoxOne-WWWW";
+  vm.apPassword = "mmmm mmmm mmmm";
+  vm.portalUrl = "http://192.168.4.1";
+  vm.state = "Nie połączono: błędne hasło — spróbuj ponownie";
+  vm.tone = ui::ViewModel::Tone::Error;
+  auto color = std::make_unique<ColorRig>();
+  auto gray = std::make_unique<GrayRig>();
+  color->renderer.render(vm);
+  gray->renderer.render(vm);
+  TEST_ASSERT_TRUE(dirtyArea(color->canvas) > 0);
+  TEST_ASSERT_TRUE(dirtyArea(gray->canvas) > 0);
+  color->canvas.clearDirty();
+  gray->canvas.clearDirty();
+  color->renderer.render(vm);
+  gray->renderer.render(vm);
+  TEST_ASSERT_EQUAL(0, dirtyArea(color->canvas));
+  TEST_ASSERT_EQUAL(0, dirtyArea(gray->canvas));
 }
 
 // Deterministic scenes (golden frames). Stations and titles are invented examples.
@@ -1395,6 +1454,8 @@ int main() {
   RUN_TEST(test_stream_title_split);
   RUN_TEST(test_scroll_restart_and_marquee);
   RUN_TEST(test_text_fit_and_utf8);
+  RUN_TEST(test_net_setup_fits);
+  RUN_TEST(test_net_setup_renders);
   RUN_TEST(test_setup_code_redacted);
   RUN_TEST(test_renderers_golden_frames);
   RUN_TEST(test_renderers_redraw_only_changes);

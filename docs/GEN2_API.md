@@ -10,8 +10,13 @@ Dotyczy GEN2 na gałęzi `main` (od M2b; wersja w `VERSION`, pole `firmware` w `
 - Formatowanie następuje tylko wtedy, gdy partycja jest pusta (wymazana, 0xFF).
   Partycja z danymi, której nie da się zamontować, zostaje nietknięta (`mount_failed`).
 - Pliki GEN2 leżą w katalogu `/voxone`. NVS nie jest używane, NVS GEN1 nie jest czytane.
+  Sterownik Wi‑Fi działa bez NVS (`nvs_enable=0`, `WIFI_STORAGE_RAM`; M4e): poza `phy/cal_data`
+  (kalibracja radia IDF) NVS się nie zmienia, w `nvs.net80211` nie ma haseł.
+- Sieć domowa (M4e): `/voxone/wifi.cfg` (VXWF v1 z długością i CRC, zapis atomowy;
+  [gen2/WIFI.md](gen2/WIFI.md) §3). Hasło Wi‑Fi leży tam **jawnie** (WPA2 go wymaga, nie da się
+  go haszować) i, jak reszta danych GEN2, bez szyfrowania; usuwa je factory reset.
 - Ochrona danych (M3b-3): dane GEN2 (konto jako PBKDF2, `hardware.cfg`, stacje z URL, które
-  mogą zawierać tokeny) **nie są szyfrowane**; flash nie ma szyfrowania. Usunięcie lub zmiana
+  mogą zawierać tokeny, od M4e hasło Wi‑Fi w `wifi.cfg`) **nie są szyfrowane**; flash nie ma szyfrowania. Usunięcie lub zmiana
   stacji przez API nie gwarantuje wymazania: LittleFS zwalnia bloki bez kasowania, stara treść
   może zostać w surowym flashu do nadpisania. Fizyczne usunięcie zapewnia wyłącznie factory
   reset (kasowanie całej partycji, niżej). Kto ma fizyczny dostęp do flasha (USB/JTAG,
@@ -112,8 +117,8 @@ Kody odmowy zmiany: `unknown_id`, `wrong_category`, `planned`, `unavailable`,
 Odczyt stanu jest publiczny w sieci lokalnej (jak w M2b). Zapisy: endpointy administratora i
 `PUT`/`PATCH /api/v2/config/hardware` (M2c), lista stacji i sterowanie odtwarzaniem (M3b-2,
 sekcja „Radio”), ustawienia użytkownika (M4a, sekcja „Ustawienia użytkownika i poziom”). Lista
-stacji (z URL) jest dostępna tylko dla zalogowanego administratora. Brak OTA, restartu i zapisu
-innych kluczy przez sieć.
+stacji (z URL) jest dostępna tylko dla zalogowanego administratora. Od M4e administrator zmienia
+sieć Wi‑Fi (sekcja „Wi‑Fi i portal konfiguracji”). Brak OTA, restartu i zapisu innych kluczy przez sieć.
 
 | Metoda i ścieżka | Dostęp | Treść |
 |---|---|---|
@@ -135,6 +140,10 @@ innych kluczy przez sieć.
 | `PATCH /api/v2/stations/{id}` | sesja + CSRF | dowolny podzbiór `{"name","url","position"}` → `200` `changed`/`unchanged` |
 | `DELETE /api/v2/stations/{id}` | sesja + CSRF | `200`; `409 station_in_use`, gdy stacja gra lub czeka w kolejce |
 | `POST /api/v2/playback` | sesja + CSRF | `{"action":"play"[,"stationId":N]}`, `{"action":"play","searchId":N,"result":I}` (odsłuch wyniku bez zapisu, M4d), `stop`, `next`, `previous`, `browse`, `{"action":"select","stationId":N}`, `confirm`, `cancel`, `{"action":"volume","volume":0-100}`, `{"action":"mute","muted":true|false}` (sekcja „Radio”, M4a) |
+| `GET /api/v2/network` | sesja | sieć: `state`, `error`, `ip`, `rssi`, `ssid` (w użyciu), `saved`, `bench`, `change{…}`, `scan{…}`; nigdy hasło (sekcja „Wi‑Fi i portal konfiguracji”, M4e) |
+| `GET`/`POST /api/v2/network/scan` | sesja / sesja + CSRF | wynik skanu 2,4 GHz / start skanu (`202`) |
+| `PUT /api/v2/network/wifi` | sesja + CSRF | `{"ssid"[,"password"][,"open":true]}` → `202` `accepted` (zmiana z rollbackiem) albo `200` `unchanged` |
+| `GET /api/v2/onboarding`, `POST …/scan`, `…/connect`, `…/finish` | tylko klient AP konfiguracyjnego + token portalu | portal konfiguracji Wi‑Fi (M4e); poza AP `404` |
 | `GET /api/v2/ws` | sesja (Origin) | WebSocket `voxone.v2`: `hello`, `snapshot`, `update` (tylko odczyt, sekcja „WebSocket”, M4b) |
 | `GET /` (`index.html`), `/app.css`, `/favicon.svg`, `/*.mjs` (moduły panelu z `web/`) | publiczny | panel WWW v1 (M4c, [WWW_PANEL.md](WWW_PANEL.md) §8): sam kod i style, dane wyłącznie przez API po zalogowaniu; ta sama CSP |
 
@@ -883,12 +892,78 @@ snapshot_bytes_max= refresh_us_max= tick_us_max= cpu_us= ticks= window_ms=` (`cp
 feedu w ostatnim pełnym oknie `window_ms`, jeden rdzeń; `keepalives`: odświeżenia sesji przez
 ramki klienta, M4c).
 
+## Wi‑Fi i portal konfiguracji (M4e)
+
+Opis przepływu, stanów, czasów i miejsca przechowywania danych: [gen2/WIFI.md](gen2/WIFI.md).
+Obraz nie zawiera poświadczeń. Bez `wifi.cfg` urządzenie samo uruchamia AP `VoxOne-XXXX` (WPA2,
+losowe hasło na TFT i konsoli USB) z portalem pod `http://192.168.4.1/`.
+
+**Stan sieci** (`network.state` w `GET /api/v2/system` i w sekcji `system` WebSocket; od 2.0.10
+zamiast `off`/`connecting`/`connected`/`failed`): `unconfigured`, `connecting`, `online`,
+`retrying`, `provisioning_ap`, `failed`. Błędy (`error`): `none`, `wrong_password`, `not_found`,
+`timeout`, `no_dhcp`, `connect_failed`, `config_rejected`, `storage_failed`, `ap_failed`,
+`driver_failed`, `lost`. Powód AP (`reason`): `no_config`, `saved_failed`, `config_rejected`.
+
+**Zmiana** (`change`, portal i panel): `seq` (rośnie z każdą przyjętą próbą), `kind`
+(`none`/`portal`/`panel`), `state` (`idle`/`pending`/`connecting`/`succeeded`/`failed`), `error`,
+`saved` (zapisano `wifi.cfg`), `rolledBack` (panel wrócił do poprzedniej sieci), `ip` (adres po
+sukcesie, inaczej `null`). **Skan** (`scan`): `running`, `seq`, `ageS`, `networks[]` z `ssid`,
+`rssi`, `channel`, `security` (`open`/`wep`/`personal`/`enterprise`/`unknown`), `wpa3`,
+`supported` (WEP i Enterprise nieobsługiwane). Sieci ukryte i SSID nie będące tekstem są pomijane;
+najwyżej 24 pozycje, po RSSI.
+
+**Portal** (tylko `provisioning_ap`, tylko żądanie przychodzące na adres AP 192.168.4.1):
+
+| Metoda i ścieżka | Treść |
+|---|---|
+| `GET /`, `/portal.css`, `/portal.mjs` | frontend portalu (`web/portal/`); każda inna ścieżka GET → `302` na `http://192.168.4.1/` |
+| `GET /api/v2/onboarding` | `portal:true`, `state`, `reason`, `error`, `csrf` (token portalu tej sesji AP), `change{…}`, `scan{…}` |
+| `POST /api/v2/onboarding/scan` | `202` `started`; `429 rate_limited` (co 4 s), `409 busy` |
+| `POST /api/v2/onboarding/connect` | `{"ssid","password"}` (puste hasło = sieć otwarta) → `202` `{"result":"accepted","seq"}`; wynik w `change` |
+| `POST /api/v2/onboarding/finish` | po sukcesie: AP znika po 2 s (`202` `closing`); bez tego po 20 s |
+
+Kolejność kontroli portalu: `Host` różny od `192.168.4.1` → GET/HEAD `302`, reszta `403
+host_mismatch`; ścieżka spoza portalu `404` (cała reszta API, panel i WebSocket są z AP
+niedostępne); zła metoda `405`; POST: `Origin` inny niż `http://192.168.4.1` albo `Sec-Fetch-Site`
+spoza `same-origin`/`none` `403 origin_mismatch`, brak/zły `X-CSRF-Token` `403 csrf_invalid`;
+`connect` bez JSON `415`, ciało ponad 512 B (`scan`/`finish` 64 B) `413`. Po stronie sieci
+domowej ścieżki portalu nie istnieją (`404`, a żądanie przyjęte tuż przed zamknięciem AP `409
+not_provisioning`).
+
+**Administrator** (zasady jak każdy zapis administratora: sesja, CSRF, Origin):
+`PUT /api/v2/network/wifi` przyjmuje `ssid` (wymagane), `password` (string albo `null`; puste
+= bez zmian, dozwolone tylko dla zapisanej sieci) i `open` (`true` = jawna zgoda na sieć
+otwartą). Odpowiedź `202` `{"result":"accepted","seq","reconnect":true}` wychodzi przed
+rozłączeniem (0,8 s); urządzenie trzyma starą sieć, aż nowa da adres, a inaczej wraca do
+starej (`change.state=failed`, `rolledBack=true`, `wifi.cfg` bez zmian). Ten sam SSID i puste
+hasło → `200` `unchanged`.
+
+Błędy (portal i panel): `400 invalid_request` (pola), `400 invalid_value` z `field`
+(`ssid`/`password`) i `reason` (`ssid_length`, `ssid_chars`, `password_length`,
+`password_chars`), `400 password_required` (`field:"password"`; inna sieć bez hasła i bez
+`open`), `409 not_provisioning` (portal poza AP), `409 not_online` (panel, gdy urządzenie nie
+jest w sieci), `409 busy` (próba albo skan w toku), `429 rate_limited` + `Retry-After: 10`
+(5 prób na 60 s). Żadna odpowiedź nie zawiera hasła.
+
+Konsola USB: `NETCFG load=<ok|missing|rejected|read_failed|storage_unavailable|not_loaded> reason=<błąd
+dekodowania> saved=0|1 storage=ram_driver nvs=off` (start); przejścia `NET wifi=<stan>
+error=<błąd> ap=0|1 saved=0|1 uptime_ms=…` i `NET ip=…`; zdarzenia `NET ap=starting|up|down|failed
+reason=… channel=… session=…`, `NET attempt start kind=<boot|reconnect|portal|panel|rollback|ap_retry|bench> n=…`,
+`NET attempt result=ok|failed error=… ms=…`, `NET change kind=… state=… [error=…] [saved=…]`,
+`NET scan result=… count=…`; co 10 s `NETSTAT state= error= ap= ap_reason= ap_clients=
+ap_sessions= channel= saved= bench= attempt= change=<kind>/<state>/<error> change_seq= scans=
+scan_count= dns_queries= dns_answered= dns_task= rssi=`. Nigdy SSID ani hasła sieci domowej.
+Wyjątek celowy: `NETSETUP ap_ssid=… ap_password=… portal=http://192.168.4.1/ channel=…` (dane AP
+dla użytkownika bez wyświetlacza; przy każdej nowej sesji AP i co 60 s) — pakiety HIL redagują
+`ap_password`. Factory reset dopisuje do linii `RESET` pole `wifi=removed|failed`.
+
 ## Wi-Fi na stanowisku (tylko `voxone-bench`)
 
-Obraz nie zawiera poświadczeń. Build `voxone-bench` ma flagę `VOXONE_BENCH_PROVISIONING=1`
+Build `voxone-bench` ma flagę `VOXONE_BENCH_PROVISIONING=1`
 i tylko wtedy kompiluje `firmware/net/bench_provisioning` (bez flagi obiekt jest pusty —
-`test/py/test_bench_provisioning_gate.py`). Po `READY` (`NET wifi=off
-reason=awaiting-console-provisioning`) konsola USB przyjmuje jedną linię:
+`test/py/test_bench_provisioning_gate.py`). Od 2.0.10 obraz bench startuje jak produkcyjny
+(zapisana sieć albo AP konfiguracyjny); dodatkowo po `READY` konsola USB przyjmuje jedną linię
+(dane stanowiska tylko w RAM, zamyka AP, nie zapisuje `wifi.cfg`, `bench=true` w stanie):
 
 ```
 VXWIFI1 <SSID w hex> <hasło w hex>\n
@@ -897,9 +972,9 @@ VXWIFI1 <SSID w hex> <hasło w hex>\n
 Hex usuwa niejednoznaczność spacji i znaków specjalnych; SSID 1–32 bajty (UTF-8 dozwolone),
 hasło puste (sieć otwarta), 8–63 znaki ASCII drukowalne albo 64 cyfry hex (PSK). Urządzenie
 nie robi echa i odpowiada wyłącznie `PROV result=ok wifi=starting` albo `PROV result=error
-code=<kod>`. Poświadczenia trafiają tylko do RAM sterownika (`WIFI_STORAGE_RAM`,
+code=<kod>`. Poświadczenia trafiają tylko do RAM (menedżer Wi‑Fi i sterownik z `WIFI_STORAGE_RAM`,
 `nvs_enable=0`), bufory konsoli są zerowane po każdej linii, jedna próba na uruchomienie; po
-restarcie Wi-Fi jest wyłączone. Po połączeniu: `NET http=listening ip=… port=80 task_stack=…`.
+restarcie obowiązuje znowu `wifi.cfg` (albo AP). Po połączeniu: `NET ip=…`; serwer HTTP startuje raz, przy pierwszym `online` albo AP: `NET http=listening port=80 task_stack=…` (od 2.0.10 bez adresu w tej linii).
 
 Stroną hosta jest `scripts/bench_secret.py`: czyta `/data/voxone/secrets/bench_wifi.env`
 (właściciel, katalog 0700, plik 0600; linie `VOXONE_BENCH_WIFI_SSID=` i
@@ -980,6 +1055,8 @@ zalogowaniu (`POST /api/v2/playback`, sekcja „Radio”); strumień uruchomiony
 VXAUDIO1 play <http(s)://…>   VXAUDIO1 stop   VXAUDIO1 volume <0-100>   VXAUDIO1 status
 VXNET1 drop <ms>              (1–600000: rozłącz Wi-Fi i wstrzymaj ponowne łączenie)
 VXFAULT1 stations-corrupt     (test HIL: przekłamuje 1 bajt CRC w stations.bin; efekt po restarcie)
+VXFAULT1 wifi-badpsk          (test HIL M4e: zapisuje wifi.cfg z jednym znakiem hasła zmienionym;
+                               poprawny format i CRC; efekt po restarcie: 3 próby, awaryjny AP)
 ```
 
 Odpowiedzi: `AUDIO result=ok cmd=…` (dla `play` tylko `source=<origin>`), `AUDIO result=error
@@ -990,10 +1067,12 @@ lib_reconnects=…`.
 `VXFAULT1` (tylko obraz bench, tylko konsola USB): `FAULT result=ok cmd=stations-corrupt
 applies_after_restart=1` albo `FAULT result=error code=<bad_format|busy|storage_unavailable|missing|
 read_failed|write_failed>`; po restarcie lista jest odrzucona (`RADIO stations load=rejected`),
-a pierwszy zapis przez API przenosi plik do `stations.rejected`.
+a pierwszy zapis przez API przenosi plik do `stations.rejected`. `wifi-badpsk`: `FAULT result=ok
+cmd=wifi-badpsk applies_after_restart=1` albo `FAULT result=error code=<busy|storage_unavailable|
+missing|open_network|write_failed>`; bieżące połączenie się nie zmienia.
 `VXNET1`: `NET result=ok cmd=drop ms=…` albo `NET result=error
 code=<bad_format|bad_duration|not_connected>`; przejścia stanu Wi-Fi: `NET wifi=<stan>
-uptime_ms=…`. Zdarzenia: `AUDIO event=…`; okresowo `AUDIOSTAT …` (stan, klasa, sesja, próby,
+error=… ap=… saved=… uptime_ms=…` (sekcja „Wi‑Fi i portal konfiguracji”). Zdarzenia: `AUDIO event=…`; okresowo `AUDIOSTAT …` (stan, klasa, sesja, próby,
 VU, zapas stosów, `ctl_tick_gap_max_ms` — najdłuższa przerwa między publikacjami migawki
 audio w ostatnim okresie, czyli czas blokującego wywołania biblioteki w `audioCtl`; liczniki
 wyjścia I2S od startu: `i2s_underrun_buf` — bufory DMA wysłane bez nowych danych w trakcie

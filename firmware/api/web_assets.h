@@ -9,5 +9,7 @@ namespace voxone::api {
 
 // "/" maps to index.html; other files by name ("/app.mjs").
 bool findWebAsset(const std::string& path, Asset& out);
+// M4e: the configuration portal (web/portal/), served only to clients on the configuration AP.
+bool findPortalAsset(const std::string& path, Asset& out);
 
 }  // namespace voxone::api

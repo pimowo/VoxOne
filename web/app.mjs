@@ -5,6 +5,7 @@ import { panelMode, PANEL_TEXT, passwordProblem, validateSession } from './auth.
 import { el, icon, setText, show } from './dom.mjs';
 import { createHardware } from './hardware.mjs';
 import { createLive } from './live.mjs';
+import { createNetwork } from './network.mjs';
 import { createPilot } from './pilot.mjs';
 import { createRest } from './rest.mjs';
 import { createSearch } from './search.mjs';
@@ -22,10 +23,11 @@ const NAV = [
   ['audio', 'Audio', 'sliders'],
   ['display', 'Wyświetlacz', 'display'],
   ['hardware', 'Sprzęt', 'chip'],
+  ['network', 'Sieć', 'wifi'],
   ['system', 'System', 'info'],
 ];
 // Future sections: listed, not clickable (no mock-ups).
-const SOON = ['Biblioteka', 'Sieć', 'Home Assistant', 'Aktualizacja'];
+const SOON = ['Biblioteka', 'Home Assistant', 'Aktualizacja'];
 
 let panel = null;  // { live, pilot, stations, search, settings, display, hardware, system, current, tab }
 let toastTimer = null;
@@ -179,6 +181,7 @@ function go(id) {
   }
   document.body.dataset.section = id;
   if (id === 'system') panel.system.load();
+  if (id === 'network') panel.network.load();
   if (id === 'stations') selectTab(panel.tab, false);
 }
 
@@ -231,7 +234,7 @@ function enterPanel(session) {
   const p = {
     pilot: createPilot(ctx), stations: createStations(ctx), search: createSearch(ctx), settings: createSettings(ctx),
     display: createDisplay(ctx),
-    hardware: createHardware(ctx), system: createSystem(ctx), current: 'pilot', seen: false, tab: 'mine',
+    hardware: createHardware(ctx), network: createNetwork(ctx), system: createSystem(ctx), current: 'pilot', seen: false, tab: 'mine',
   };
   panel = p;
   p.pilot.build($('sec-pilot'));
@@ -240,6 +243,7 @@ function enterPanel(session) {
   p.settings.build($('sec-audio'));
   p.display.build($('sec-display'));
   p.hardware.build($('sec-hardware'));
+  p.network.build($('sec-network'));
   p.system.build($('sec-system'));
   buildNav('pilot');
   show($('login'), false);
@@ -274,6 +278,7 @@ async function leave(note, cls) {
     p.search.clear();
     p.settings.clear();
     p.display.clear();
+    p.network.clear();
     for (const [sid] of NAV) $(`sec-${sid}`).replaceChildren();
     $('hdr-level').replaceChildren();
   }

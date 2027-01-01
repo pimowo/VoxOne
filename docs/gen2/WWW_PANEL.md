@@ -246,9 +246,21 @@ pierwszy docelowy panel, jeszcze nie Stable.
   „Zapisz” (konfiguracja sprzętu nie ma rewizji w API — sprawdzenie po stronie panelu na
   podstawie stanu z WebSocket).
 - [F] System (część WWW-080): firmware, build, płyta, adres IP, czas pracy, pamięć, stan sieci.
-- [F] Nieaktywne pozycje „wkrótce” w nawigacji: Biblioteka, Sieć, Home Assistant,
+- [F] Sieć (część WWW-080, 2.0.10, M4e; [WIFI.md](WIFI.md)): stan, SSID w użyciu, adres IP,
+  sygnał, „Zapisana w urządzeniu”, wynik ostatniej zmiany; „Szukaj sieci” (lista 2,4 GHz jako
+  tekst, Enterprise/WEP wyłączone) i formularz zmiany: SSID, hasło ukryte z „Pokaż hasło” (puste =
+  bez zmian dla zapisanej sieci), „Sieć otwarta” z ostrzeżeniem i potwierdzeniem. Hasło nigdy nie
+  jest wyświetlane ani zwracane przez API; pole czyszczone po wysłaniu. Po „Zmień sieć” panel
+  śledzi zmianę do 90 s: sukces („Połączono z nową siecią i zapisano ją”), rollback z błędem przy
+  polu („Błędne hasło. Przywrócono poprzednią sieć.”) albo utrata urządzenia pod starym adresem
+  (podpowiedź: nowy adres na wyświetlaczu).
+- [F] Portal konfiguracji Wi‑Fi (`web/portal/`, osobny frontend, tylko na AP konfiguracyjnym):
+  lista sieci, sieć ukryta, hasło z „Pokaż hasło”, ostrzeżenie o sieci otwartej, stany
+  szukania/braku sieci/łączenia/złego hasła/braku DHCP/przekroczenia czasu/sukcesu z adresem w
+  sieci domowej i „Zakończ konfigurację”.
+- [F] Nieaktywne pozycje „wkrótce” w nawigacji: Biblioteka, Home Assistant,
   Aktualizacja — bez kontrolek.
 - Brakuje do Stable: import/eksport i zamiana
   „Artysta - Tytuł” (WWW-032, WWW-033), biblioteka SD/DLNA (WWW-040), z WWW-060 kontrast/inwersja/motyw
-  (gdy panel i API je obsłużą), Wi-Fi, RTC, OTA i restart z panelu (WWW-080…083), HA (§6), źródła inne niż radio w pilocie,
+  (gdy panel i API je obsłużą), RTC, OTA i restart z panelu (WWW-080…083; Wi‑Fi od 2.0.10), HA (§6), źródła inne niż radio w pilocie,
   odbiór wyglądu i obsługi przez OWNERA. HTTP bez TLS w LAN.

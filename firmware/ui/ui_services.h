@@ -12,6 +12,7 @@
 #include "audio/audio_engine.h"
 #include "audio/level_control.h"
 #include "core/power_state.h"
+#include "net/wifi_manager.h"
 #include "radio/radio_player.h"
 #include "radio/station_store.h"
 #include "ui/ui_core.h"
@@ -33,6 +34,11 @@ struct NetInfo {
 
 // M5a: the radio is the only implemented source, so ŹRÓDŁA lists only it (no dummy entries).
 UiInput buildInput(const Services& s, const audio::Snapshot& snap, const NetInfo& net);
+
+// M4e: NET_SETUP fields of UiInput from the Wi-Fi manager (the AP password for the panel only).
+void fillNetSetup(UiInput& in, const net::NetStatus& s, const net::ApCredentials& ap, const std::string& portalUrl);
+// Polish status line of NET_SETUP; error / ok receive the tone.
+std::string netSetupText(const net::NetStatus& s, bool& error, bool& ok);
 
 class ServicePort final : public UiPort {
  public:

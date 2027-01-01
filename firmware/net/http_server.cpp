@@ -96,13 +96,17 @@ HttpServer::~HttpServer() {
 }
 
 bool HttpServer::begin(uint16_t port, bool loopbackOnly) {
+  return beginAddress(loopbackOnly ? INADDR_LOOPBACK : INADDR_ANY, port);
+}
+
+bool HttpServer::beginAddress(uint32_t address, uint16_t port) {
   listenFd_ = ::socket(AF_INET, SOCK_STREAM, 0);
   if (listenFd_ < 0) return false;
   const int one = 1;
   ::setsockopt(listenFd_, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
   sockaddr_in addr{};
   addr.sin_family = AF_INET;
-  addr.sin_addr.s_addr = htonl(loopbackOnly ? INADDR_LOOPBACK : INADDR_ANY);
+  addr.sin_addr.s_addr = htonl(address);
   addr.sin_port = htons(port);
   socklen_t alen = sizeof(addr);
   if (::bind(listenFd_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0 || ::listen(listenFd_, 4) != 0 ||
@@ -160,6 +164,9 @@ bool HttpServer::acceptOne(uint32_t now) {
   Conn c;
   c.fd = fd;
   c.peer = ntohl(peer.sin_addr.s_addr);
+  sockaddr_in local{};
+  socklen_t llen = sizeof(local);
+  if (::getsockname(fd, reinterpret_cast<sockaddr*>(&local), &llen) == 0) c.local = ntohl(local.sin_addr.s_addr);
   c.sinceMs = now;  // the poll's time: deadlines compare against it
   c.acceptMs = now;
   c.seq = ++seq_;
@@ -290,6 +297,7 @@ void HttpServer::onHead(Conn& c, uint32_t now) {
     return;
   }
   c.req.peer = c.peer;
+  c.req.local = c.local;
   HttpResponse err;
   size_t maxBody = 0;
   if (!handler_.accept(c.req, err, maxBody)) {

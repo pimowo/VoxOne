@@ -61,7 +61,7 @@ class L0HttpTest(unittest.TestCase):
         system = self.get_json("/api/v2/system")[0]
         self.assertEqual(system["board"], "voxone-bench")
         self.assertEqual(system["chip"], "esp32s3")
-        self.assertEqual(system["network"]["state"], "connected")
+        self.assertEqual(system["network"]["state"], "online")
         self.assertEqual(BASE.split("//", 1)[1].split(":")[0], system["network"]["ip"])
         self.assertIsInstance(system["uptimeS"], int)
         self.assertEqual(system["storage"]["state"], "mounted")

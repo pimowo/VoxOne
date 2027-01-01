@@ -1,5 +1,7 @@
 #include "ui/ui_services.h"
 
+#include <cstdio>
+
 #include "radio/stream_title.h"
 
 namespace voxone::ui {
@@ -138,6 +140,73 @@ void ServicePort::standby(bool on) {
 
 void ServicePort::selectSource(core::Source s) {
   last_ = std::string("source ") + core::sourceId(s) + " unsupported";  // one source in M5a
+}
+
+namespace {
+
+const char* failureText(net::NetError e) {
+  switch (e) {
+    case net::NetError::WrongPassword: return "błędne hasło";
+    case net::NetError::NotFound: return "nie znaleziono sieci";
+    case net::NetError::Timeout: return "brak odpowiedzi sieci";
+    case net::NetError::NoDhcp: return "sieć nie przydzieliła adresu IP";
+    case net::NetError::StorageFailed: return "nie udało się zapisać konfiguracji";
+    default: return "nie udało się połączyć";
+  }
+}
+
+std::string ipText(uint32_t ip) {
+  char buf[16];
+  std::snprintf(buf, sizeof(buf), "%u.%u.%u.%u", static_cast<unsigned>(ip >> 24), static_cast<unsigned>((ip >> 16) & 0xFF),
+                static_cast<unsigned>((ip >> 8) & 0xFF), static_cast<unsigned>(ip & 0xFF));
+  return buf;
+}
+
+}  // namespace
+
+std::string netSetupText(const net::NetStatus& s, bool& error, bool& ok) {
+  error = false;
+  ok = false;
+  const net::ChangeView& c = s.change;
+  if (c.kind == net::ChangeKind::Portal) {
+    switch (c.state) {
+      case net::ChangeState::Pending:
+      case net::ChangeState::Connecting:
+        return "Łączenie z wybraną siecią…";
+      case net::ChangeState::Failed:
+        error = true;
+        return std::string("Nie połączono: ") + failureText(c.error) + " — spróbuj ponownie";
+      case net::ChangeState::Succeeded:
+        if (!c.saved) {
+          error = true;
+          return "Połączono, ale " + std::string(failureText(net::NetError::StorageFailed));
+        }
+        ok = true;
+        return s.ip != 0 ? "Połączono: IP " + ipText(s.ip) + " — kończenie konfiguracji" : "Połączono — kończenie konfiguracji";
+      default:
+        break;
+    }
+  }
+  if (s.apStarting || !s.apUp) return "Uruchamianie sieci konfiguracyjnej…";
+  switch (s.apReason) {
+    case net::ApReason::SavedFailed:
+      error = true;
+      return std::string("Zapisana sieć niedostępna: ") + failureText(s.error);
+    case net::ApReason::ConfigRejected:
+      error = true;
+      return "Zapisana konfiguracja Wi-Fi jest uszkodzona";
+    default:
+      return "Brak zapisanej sieci Wi-Fi";
+  }
+}
+
+void fillNetSetup(UiInput& in, const net::NetStatus& s, const net::ApCredentials& ap, const std::string& portalUrl) {
+  in.netSetup = s.apUp || s.apStarting;
+  if (!in.netSetup) return;
+  in.apSsid = s.apUp ? ap.ssid : std::string();
+  in.apPassword = s.apUp ? ap.password : std::string();
+  in.portalUrl = portalUrl;
+  in.netSetupStatus = netSetupText(s, in.netSetupError, in.netSetupOk);
 }
 
 }  // namespace voxone::ui

@@ -20,6 +20,11 @@
 // worker task created on demand (search/search_esp), SNTP for the certificate dates (started when
 // the network is up), playing a result as a temporary station (radio/radio_player).
 //
+// M4e (VOX-GEN2-24): production Wi-Fi in every build (net/wifi_manager + net/wifi_esp): the saved
+// network from /voxone/wifi.cfg, the configuration AP with a random WPA2 password (shown on the
+// TFT NET_SETUP screen and the native USB console only), the portal (api/network_api) and the
+// panel's network change with rollback. The driver never uses NVS (RAM storage).
+//
 // PIO_UNIT_TESTING: on-target test images (test/device/*) provide their own setup()/loop().
 #ifndef PIO_UNIT_TESTING
 
@@ -39,6 +44,7 @@
 #include <vector>
 
 #include "api/api_v2.h"
+#include "api/network_api.h"
 #include "api/ws_feed.h"
 #include "api/web_assets.h"
 #include "app/mechanisms.h"
@@ -59,7 +65,9 @@
 #include "net/bench_provisioning.h"
 #include "net/http_server.h"
 #include "net/ws_server.h"
-#include "net/wifi_sta.h"
+#include "net/wifi_config.h"
+#include "net/wifi_esp.h"
+#include "net/wifi_manager.h"
 #include "platform/system_report.h"
 #include "radio/radio_player.h"
 #include "radio/station_store.h"
@@ -130,11 +138,18 @@ voxone::net::WsServer* gWs = nullptr;           // owned by the http task (stats
 voxone::api::StateFeed* gFeed = nullptr;
 bool gPanelUp = false;
 bool gHttpUp = false;
+// M4e: Wi-Fi (the manager and the store are used under gApiMutex only).
+voxone::net::WifiConfigStore* gWifiStore = nullptr;
+voxone::net::WifiManager* gWifi = nullptr;
+voxone::api::NetworkApi* gNetApi = nullptr;
+constexpr const char* kPortalUrl = "http://192.168.4.1";
+constexpr uint32_t kApReprintMs = 60000;  // NETSETUP on the console while the AP is up
 uint32_t gFrame = 0;
 uint32_t gNextFrameMs = 0;
 uint32_t gNextStatusMs = 0;
 
-bool networkUp() { return voxone::net::wifiState() == voxone::net::WifiState::Connected; }
+// Lock-free (audio and search tasks): the station has an IPv4 address.
+bool networkUp() { return voxone::net::esp::linkUp(); }
 
 // Radio player -> AudioService (thread-safe facade; the stream is owned by audioCtl).
 class ServicePort final : public voxone::radio::AudioPort {
@@ -371,6 +386,7 @@ voxone::ui::ServicePort* gUiPort = nullptr;
 voxone::ui::UiCore* gUi = nullptr;
 bool gUiBooted = false;
 bool gSetupVisible = false;  // a setup code is on the panel now (VXUI1 snap refused)
+bool gApSecretVisible = false;  // M4e: the AP password is on the panel (NET_SETUP; snap refused)
 UiStats gUiStats;
 
 // SOFT_STANDBY (M5b): one power state for the local POWER, the UI and the API. Entering ramps
@@ -392,15 +408,16 @@ voxone::audio::Snapshot uiSnapshot() {
 
 // Copy of the services' state; the caller holds the API lock.
 voxone::ui::UiInput uiInputLocked(uint32_t now) {
-  const bool up = networkUp();
-  voxone::ui::UiInput in =
-      voxone::ui::buildInput(gUiServices, uiSnapshot(), voxone::ui::NetInfo{up, up ? voxone::net::wifiIp() : ""});
+  const bool up = gWifi != nullptr && gWifi->online();
+  voxone::ui::UiInput in = voxone::ui::buildInput(
+      gUiServices, uiSnapshot(), voxone::ui::NetInfo{up, up ? voxone::net::esp::ipText(gWifi->ip()) : ""});
   if (gAuth != nullptr) in.setupCode = gAuth->setupCodeDisplay(now);
   in.firmware = std::string(voxone::kFirmwareVersion) + " (" + voxone::kBuildId + ")";
   if (up) {
-    in.ssid = voxone::net::wifiSsid();  // local screen only (toText redacts it)
-    in.rssi = voxone::net::wifiRssi();
+    in.ssid = gWifi->activeSsid();  // local screen only (toText redacts it)
+    in.rssi = voxone::net::esp::rssi();
   }
+  if (gWifi != nullptr) voxone::ui::fillNetSetup(in, gWifi->status(), gWifi->apCredentials(), kPortalUrl);
   in.heapFree = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
   in.psramFree = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
   in.uptimeS = now / 1000;
@@ -476,7 +493,9 @@ void uiFlush() {
 
 void uiRender(const voxone::ui::ViewModel& vm) {
   gRenderer->render(vm);
+  // A secret on the panel (setup code, AP password): VXUI1 snap is refused.
   gSetupVisible = !vm.setupCode.empty();
+  gApSecretVisible = !vm.apPassword.empty();
 }
 
 // Boot splash (UX-PWR-005): drawn as soon as the panel runs, stays while setup() continues
@@ -520,6 +539,7 @@ void uiFrame(uint32_t now) {
     gUi->tick(in, now);
     vm = gUi->view(in, now);
     voxone::auth::secureWipe(in.setupCode);
+    voxone::auth::secureWipe(in.apPassword);
   }
   const uint32_t t1 = micros();
   gUiStats.coreUs += t1 - t0;
@@ -532,6 +552,7 @@ void uiFrame(uint32_t now) {
   uiRender(vm);
   gUiStats.drawUs += micros() - t1;
   voxone::auth::secureWipe(vm.setupCode);
+  voxone::auth::secureWipe(vm.apPassword);
   const uint32_t us = micros() - t0;
   if (us > gUiStats.renderUsMax) {
     gUiStats.renderUsMax = us;
@@ -588,6 +609,7 @@ void inputPoll(uint32_t now) {
       const uint32_t ignored = gUi->ignored();
       gUi->handle(a, in, now);
       voxone::auth::secureWipe(in.setupCode);
+    voxone::auth::secureWipe(in.apPassword);
       if (gUi->screen() == voxone::ui::Screen::Goodbye && before != voxone::ui::Screen::Goodbye) {
         eng->armWakeGuard();  // the press that entered standby must not wake it (UX-PWR-003)
       }
@@ -738,7 +760,7 @@ void printUiStat(uint32_t now) {
 }
 
 // Physical factory reset (native USB console): drops all sessions and the in-memory state of
-// the account, hardware config and station list, then erases the whole GEN2 LittleFS data
+// the account, hardware config, station list and saved Wi-Fi network, then erases the whole GEN2 LittleFS data
 // partition (every sector, freed blocks included) and restarts; the boot creates a new LittleFS
 // on the erased partition. Never NVS, otadata or the app slots. The API lock is held until the restart, so no request sees the half-reset state.
 // Present in every build; there is no network path to it.
@@ -756,14 +778,17 @@ bool factoryResetCommand(const char* line, size_t len) {
   const bool stations = gStations != nullptr && gStations->factoryReset();
   const bool user = gUserSettings != nullptr && gUserSettings->factoryReset();
   const bool account = gAuth != nullptr && gAuth->factoryReset(millis(), false);
+  const bool wifi = gWifiStore != nullptr && gWifiStore->factoryReset();
+  if (gWifi != nullptr) gWifi->factoryReset();
   const voxone::storage::WipeResult w = voxone::storage::wipeDataPartition();
   const char* data = !w.found ? "no_partition" : !w.erased ? "erase_failed" : !w.blank ? "not_blank" : "erased";
   char out[200];
   std::snprintf(out, sizeof(out),
-                "RESET result=%s account=%s config=%s stations=%s settings=%s data=%s erase_ms=%lu verify_ms=%lu "
-                "restarting=1",
+                "RESET result=%s account=%s config=%s stations=%s settings=%s wifi=%s data=%s erase_ms=%lu "
+                "verify_ms=%lu restarting=1",
                 w.ok() ? "ok" : "error", account ? "removed" : "failed", config ? "removed" : "failed",
-                stations ? "removed" : "failed", user ? "removed" : "failed", data, static_cast<unsigned long>(w.eraseMs),
+                stations ? "removed" : "failed", user ? "removed" : "failed", wifi ? "removed" : "failed", data,
+                static_cast<unsigned long>(w.eraseMs),
                 static_cast<unsigned long>(w.verifyMs));
   printLine(out);
   Serial.flush();
@@ -859,6 +884,11 @@ bool benchAudioCommand(const char* line, size_t len) {
 
 #if VOXONE_BENCH_PROVISIONING
 // Lab-only Wi-Fi fault injection (VXNET1 drop <ms>).
+bool benchDrop(uint32_t ms) {
+  ApiLock lock(pdMS_TO_TICKS(3000));
+  return lock.held() && gWifi != nullptr && gWifi->benchDrop(ms, millis());
+}
+
 bool benchNetCommand(const char* line, size_t len) {
   namespace nb = voxone::net::bench;
   uint32_t ms = 0;
@@ -866,7 +896,7 @@ bool benchNetCommand(const char* line, size_t len) {
   if (p == nb::NetParse::NotNet) return false;
   if (p != nb::NetParse::Ok) {
     Serial.printf("NET result=error code=%s\n", nb::netParseId(p));
-  } else if (!voxone::net::dropWifi(ms)) {
+  } else if (!benchDrop(ms)) {
     Serial.println("NET result=error code=not_connected");
   } else {
     Serial.printf("NET result=ok cmd=drop ms=%lu\n", static_cast<unsigned long>(ms));
@@ -878,10 +908,43 @@ bool benchNetCommand(const char* line, size_t len) {
 // of stations.bin in place, so the next boot finds a damaged list (RADIO stations load=rejected
 // reason=crc_mismatch). The HIL keeps the list in its own memory and restores it through the API.
 // Only the physical USB console of the bench image reaches it; it touches nothing else.
+// VXFAULT1 wifi-badpsk (M4e HIL): rewrites wifi.cfg (valid format and CRC) with one character of
+// the saved password changed, so the next boot meets a wrong saved password (bounded retry, then
+// the emergency AP). The running connection and the RAM copy are untouched. Nothing is printed
+// but the result code.
+const char* benchWifiBadPsk() {
+  ApiLock lock(pdMS_TO_TICKS(3000));
+  if (!lock.held()) return "busy";
+  if (gWifiStore == nullptr || !gMount.ok()) return "storage_unavailable";
+  if (!gWifiStore->has()) return "missing";
+  voxone::net::WifiCredentials c = gWifiStore->get();
+  if (c.password.empty()) return "open_network";
+  char& ch = c.password.back();
+  if (c.password.size() == voxone::net::kPskHexLength) {
+    ch = ch == '0' ? '1' : '0';
+  } else {
+    ch = ch == 'x' ? 'y' : 'x';
+  }
+  std::string bytes = voxone::net::encodeWifiConfig(c);
+  const bool ok = !bytes.empty() && gFs.write(gWifiStore->path(), bytes);
+  voxone::auth::secureWipe(bytes);
+  return ok ? nullptr : "write_failed";
+}
+
 bool benchFaultCommand(const char* line, size_t len) {
   static constexpr char kCmd[] = "VXFAULT1 stations-corrupt";
+  static constexpr char kWifiCmd[] = "VXFAULT1 wifi-badpsk";
   while (len > 0 && (line[len - 1] == '\r' || line[len - 1] == ' ')) --len;
   if (len < 9 || std::memcmp(line, "VXFAULT1 ", 9) != 0) return false;
+  if (len == sizeof(kWifiCmd) - 1 && std::memcmp(line, kWifiCmd, len) == 0) {
+    const char* e = benchWifiBadPsk();
+    if (e == nullptr) {
+      Serial.println("FAULT result=ok cmd=wifi-badpsk applies_after_restart=1");
+    } else {
+      Serial.printf("FAULT result=error code=%s\n", e);
+    }
+    return true;
+  }
   const char* code = nullptr;
   if (len != sizeof(kCmd) - 1 || std::memcmp(line, kCmd, len) != 0) {
     code = "bad_format";
@@ -1196,6 +1259,10 @@ bool benchUiCommand(const char* line, size_t len) {
       printLine("UI result=error code=setup_code_visible");
       return true;
     }
+    if (gApSecretVisible) {
+      printLine("UI result=error code=ap_password_visible");
+      return true;
+    }
     // RGB565 little-endian rows, base64 in lines of 3072 bytes (scripts/ui_frames.py).
     static const char kB64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     const size_t total = static_cast<size_t>(gCanvas->width()) * gCanvas->height() * 2;
@@ -1233,6 +1300,7 @@ bool benchUiCommand(const char* line, size_t len) {
   if (arg == "state") {
     const std::string text = gUi->view(in, now).toText();  // setup code redacted
     voxone::auth::secureWipe(in.setupCode);
+    voxone::auth::secureWipe(in.apPassword);
     size_t start = 0;
     while (start < text.size()) {
       const size_t end = text.find('\n', start);
@@ -1246,12 +1314,14 @@ bool benchUiCommand(const char* line, size_t len) {
   voxone::ui::Action a;
   if (!voxone::ui::parseAction(arg.c_str(), a)) {
     voxone::auth::secureWipe(in.setupCode);
+    voxone::auth::secureWipe(in.apPassword);
     printLine("UI result=error code=bad_action");
     return true;
   }
   const uint32_t ignored = gUi->ignored();
   gUi->handle(a, in, now);
   voxone::auth::secureWipe(in.setupCode);
+    voxone::auth::secureWipe(in.apPassword);
   char out[160];
   std::snprintf(out, sizeof(out), "UI result=ok action=%s screen=%s handled=%d service=%s", voxone::ui::actionId(a),
                 voxone::ui::screenId(gUi->screen()), gUi->ignored() == ignored ? 1 : 0,
@@ -1274,11 +1344,16 @@ bool benchOtherCommand(const char* line, size_t len) {
   return benchNetCommand(line, len);
 }
 
-// Lab-only: credentials go from the console line straight into the Wi-Fi driver (RAM only).
+// Lab-only: credentials go from the console line to the Wi-Fi manager (RAM only, never saved).
+bool benchWifi(const voxone::net::bench::Credentials& c) {
+  voxone::net::WifiCredentials w(std::string(reinterpret_cast<const char*>(c.ssid), c.ssidLen),
+                                 std::string(reinterpret_cast<const char*>(c.password), c.passwordLen));
+  ApiLock lock(pdMS_TO_TICKS(3000));
+  return lock.held() && gWifi != nullptr && gWifi->benchConnect(w, millis());
+}
+
 voxone::net::bench::Console gConsole(
-    [](const voxone::net::bench::Credentials& c) {
-      return voxone::net::startWifi(c.ssid, c.ssidLen, c.password, c.passwordLen);
-    },
+    benchWifi,
     [](const char* reply) { Serial.println(reply); }, benchOtherCommand);
 #endif
 
@@ -1295,9 +1370,14 @@ voxone::api::SystemInfo systemInfo() {
   i.storageState = voxone::storage::mountStatusId(gMount.status);
   i.storageTotal = gMount.totalBytes;
   i.storageUsed = gMount.ok() ? static_cast<uint32_t>(LittleFS.usedBytes()) : 0;
-  i.networkState = voxone::net::wifiStateId(voxone::net::wifiState());
-  i.ip = voxone::net::wifiIp();
-  i.rssi = voxone::net::wifiRssi();
+  // Called under the API lock (router, state feed).
+  if (gWifi != nullptr) {
+    i.networkState = voxone::net::netStateId(gWifi->status().state);
+    i.ip = gWifi->online() ? voxone::net::esp::ipText(gWifi->ip()) : "";
+    i.rssi = gWifi->online() ? voxone::net::esp::rssi() : 0;
+  } else {
+    i.networkState = "off";
+  }
   return i;
 }
 
@@ -1490,6 +1570,21 @@ void setup() {
                 static_cast<unsigned long>(voxone::search::esp::kStackBytes),
                 static_cast<unsigned long>(voxone::search::esp::kClockWaitMs),
                 static_cast<unsigned long>(voxone::search::esp::kTlsHeapMin));
+  // Wi-Fi (M4e): the saved network (read only at boot) and the manager; begin() below.
+  static voxone::net::WifiConfigStore wifiStore(gMount.ok() ? &gFs : nullptr, kConfigDir);
+  gWifiStore = &wifiStore;
+  wifiStore.load();
+  static voxone::net::WifiManager wifi(voxone::net::esp::port(), wifiStore, voxone::net::WifiTiming{},
+                                       [](const std::string& line) { printLine(line.c_str()); });
+  gWifi = &wifi;
+  static voxone::api::NetworkApi netApi(wifi, voxone::auth::esp::randomFill, voxone::net::WifiManager::kApAddress,
+                                        "192.168.4.1");
+  netApi.rssi = [] { return voxone::net::esp::rssi(); };
+  netApi.event = [](const std::string& line) { printLine(line.c_str()); };
+  gNetApi = &netApi;
+  Serial.printf("NETCFG load=%s reason=%s saved=%d storage=ram_driver nvs=off\n",
+                voxone::net::wifiLoadId(wifiStore.loadStatus()), voxone::config::decodeErrorId(wifiStore.decodeError()),
+                wifiStore.has() ? 1 : 0);
   static voxone::api::Sources api{gCtx,
                                   settings,
                                   gBoard.name,
@@ -1507,13 +1602,14 @@ void setup() {
                                   [] { return voxone::core::Source::Radio; },
                                   gAuth != nullptr ? &ws : nullptr,  // the stream needs a session
                                   &search,
-                                  &gPower};
+                                  &gPower,
+                                  &netApi,
+                                  voxone::api::findPortalAsset};
   gApi = &api;
-#if VOXONE_BENCH_PROVISIONING
-  Serial.println("NET wifi=off reason=awaiting-console-provisioning");
-#else
-  Serial.println("NET wifi=off reason=no-provisioning");
-#endif
+  {
+    ApiLock lock;
+    wifi.begin(millis());
+  }
 
   // loopTask is watched by the task watchdog (5 s, panic) on top of the CPU0 idle task.
   enableLoopWDT();
@@ -1526,6 +1622,75 @@ void setup() {
   gNextFrameMs = millis();
   gNextStatusMs = millis() + kStatusPeriodMs;
   gNextHousekeepingMs = millis();
+}
+
+// M4e: driver events and timers of the Wi-Fi manager (under the API lock; skipped for this pass
+// while a request holds it), state transitions on the console, the AP credentials on the native
+// USB console (NETSETUP: the only place besides the panel; HIL packages redact the line).
+bool gWifiApUp = false;
+bool gSetupIssued = false;
+uint32_t gApPrintSession = 0;
+uint32_t gApPrintMs = 0;
+
+bool wifiHousekeeping(uint32_t now) {
+  static bool lastOnline = false;
+  if (gWifi == nullptr) return false;
+  ApiLock lock(pdMS_TO_TICKS(5));
+  if (!lock.held()) return lastOnline;
+  now = millis();
+  voxone::net::esp::drainEvents(*gWifi, now);
+  gWifi->tick(now);
+  const voxone::net::NetStatus st = gWifi->status();
+  static voxone::net::NetState lastState = voxone::net::NetState::Unconfigured;
+  static bool first = true;
+  if (first || st.state != lastState) {  // transitions with a time stamp (reconnect timing in HIL logs)
+    Serial.printf("NET wifi=%s error=%s ap=%d saved=%d uptime_ms=%lu\n", voxone::net::netStateId(st.state),
+                  voxone::net::netErrorId(st.error), st.apUp ? 1 : 0, st.saved ? 1 : 0, static_cast<unsigned long>(now));
+    if (st.state == voxone::net::NetState::Online) {
+      Serial.printf("NET ip=%s\n", voxone::net::esp::ipText(st.ip).c_str());
+    }
+    lastState = st.state;
+    first = false;
+  }
+  gWifiApUp = st.apUp;
+  if (st.apUp && (gWifi->apSessions() != gApPrintSession || now - gApPrintMs >= kApReprintMs)) {
+    gApPrintSession = gWifi->apSessions();
+    gApPrintMs = now;
+    const voxone::net::ApCredentials& ap = gWifi->apCredentials();
+    char line[128];
+    std::snprintf(line, sizeof(line), "NETSETUP ap_ssid=%s ap_password=%s portal=%s/ channel=%u", ap.ssid.c_str(),
+                  ap.password.c_str(), kPortalUrl, static_cast<unsigned>(st.apChannel));
+    printLine(line);
+    voxone::auth::secureWipe(line, sizeof(line));
+  }
+  lastOnline = gWifi->online();
+  return lastOnline;
+}
+
+// NETSTAT (M4e): every 10 s with STATUS. No SSID, no password, no address of a client.
+void printNetStat(uint32_t now) {
+  if (gWifi == nullptr) return;
+  voxone::net::NetStatus st;
+  voxone::net::ScanView sc;
+  {
+    ApiLock lock(pdMS_TO_TICKS(20));
+    if (!lock.held()) return;
+    st = gWifi->status();
+    sc = gWifi->scan(now);
+  }
+  const voxone::net::esp::DnsStats d = voxone::net::esp::dnsStats();
+  Serial.printf("NETSTAT state=%s error=%s ap=%d ap_reason=%s ap_clients=%u ap_sessions=%lu channel=%u saved=%d "
+                "bench=%d attempt=%u change=%s/%s/%s change_seq=%lu scans=%lu scan_count=%u dns_queries=%lu "
+                "dns_answered=%lu dns_task=%d rssi=%d\n",
+                voxone::net::netStateId(st.state), voxone::net::netErrorId(st.error), st.apUp ? 1 : 0,
+                voxone::net::apReasonId(st.apReason), static_cast<unsigned>(st.apClients),
+                static_cast<unsigned long>(gWifi->apSessions()), static_cast<unsigned>(st.apChannel), st.saved ? 1 : 0,
+                st.bench ? 1 : 0, static_cast<unsigned>(st.attempt), voxone::net::changeKindId(st.change.kind),
+                voxone::net::changeStateId(st.change.state), voxone::net::netErrorId(st.change.error),
+                static_cast<unsigned long>(st.change.seq), static_cast<unsigned long>(sc.seq),
+                static_cast<unsigned>(sc.entries != nullptr ? sc.entries->size() : 0),
+                static_cast<unsigned long>(d.queries), static_cast<unsigned long>(d.answered), d.running ? 1 : 0,
+                voxone::net::esp::rssi());
 }
 
 // Debounced last-volume write and the selection timeout, under the API lock (the stores are
@@ -1566,13 +1731,8 @@ void loop() {
     feedResetLine(static_cast<uint8_t>(Serial.read()));
 #endif
   }
-  static voxone::net::WifiState lastWifi = voxone::net::WifiState::Off;
-  const voxone::net::WifiState wifi = voxone::net::wifiState();
-  if (wifi != lastWifi) {  // transitions with a time stamp (reconnect timing in HIL logs)
-    Serial.printf("NET wifi=%s uptime_ms=%lu\n", voxone::net::wifiStateId(wifi), static_cast<unsigned long>(now));
-    lastWifi = wifi;
-  }
-  if (wifi == voxone::net::WifiState::Connected) voxone::search::esp::startClock();  // once
+  const bool online = wifiHousekeeping(now);
+  if (online) voxone::search::esp::startClock();  // once
   if (!gClockReported && voxone::search::esp::clockValid()) {
     gClockReported = true;
     Serial.printf("TIME valid=1 source=%s uptime_ms=%lu\n", voxone::search::esp::sntpSyncs() > 0 ? "sntp" : "rtc",
@@ -1582,12 +1742,17 @@ void loop() {
     gSntpReported = true;
     Serial.printf("TIME sntp=synced uptime_ms=%lu\n", static_cast<unsigned long>(now));
   }
-  if (!gHttpUp && wifi == voxone::net::WifiState::Connected) {
-    voxone::net::twguard::ensureInstalled();  // before the first client can connect
-    issueSetupCode(now);  // RF is up: esp_fill_random is backed by true entropy now
+  // HTTP serves the LAN once online and the portal while the AP is up (one listener, port 80).
+  if (!gHttpUp && (online || gWifiApUp)) {
+    if (online) voxone::net::twguard::ensureInstalled();  // before the first client can connect
     gHttpUp = xTaskCreatePinnedToCore(httpTask, "http", kHttpStack, nullptr, 1, &gHttpTask, 1) == pdPASS;
-    Serial.printf("NET http=%s ip=%s port=80 task_stack=%lu\n", gHttpUp ? "listening" : "failed",
-                  voxone::net::wifiIp().c_str(), static_cast<unsigned long>(kHttpStack));
+    Serial.printf("NET http=%s port=80 task_stack=%lu\n", gHttpUp ? "listening" : "failed",
+                  static_cast<unsigned long>(kHttpStack));
+  }
+  // The account setup follows the network (M2c): the code once the device is online.
+  if (online && !gSetupIssued) {
+    gSetupIssued = true;
+    issueSetupCode(now);  // RF is up: esp_fill_random is backed by true entropy now
   }
   housekeeping(now);
 #if VOXONE_BENCH_PROVISIONING
@@ -1595,12 +1760,13 @@ void loop() {
 #endif
   if (static_cast<int32_t>(now - gNextStatusMs) >= 0) {
     voxone::reportStatus(gFrame);
-    if (wifi == voxone::net::WifiState::Connected) voxone::net::twguard::ensureInstalled();  // netif re-created
+    if (online) voxone::net::twguard::ensureInstalled();  // netif re-created
+    printNetStat(now);
     printHttpStat();
     if (gPanelUp) printUiStat(now);
     printInputStat();
 #if VOXONE_BENCH_PROVISIONING
-    if (wifi == voxone::net::WifiState::Connected) voxone::net::trace::ensureInstalled();
+    if (online) voxone::net::trace::ensureInstalled();
     voxone::net::trace::printSummary();
 #endif
     if (voxone::audio::started()) {

@@ -41,7 +41,7 @@ enum class Action : uint8_t {
 const char* actionId(Action a);
 bool parseAction(const char* text, Action& out);  // "rotl", "rotr", "click", "double", "long", "pclick", "pdouble", "plong"
 
-enum class Screen : uint8_t { Boot, Player, Volume, Stations, Sources, Menu, Error, Update, Goodbye, Standby };
+enum class Screen : uint8_t { Boot, Player, Volume, Stations, Sources, Menu, Error, Update, Goodbye, Standby, NetSetup };
 const char* screenId(Screen s);
 
 // Copy of the services' state (taken under the owner's locks).
@@ -81,6 +81,14 @@ struct UiInput {
   // network
   bool network = false;
   std::string ip;               // "" = unknown
+  // M4e: configuration AP (NET_SETUP, a system screen over every other but STANDBY)
+  bool netSetup = false;        // the AP is up: NET_SETUP is shown
+  std::string apSsid;           // "VoxOne-XXXX"
+  std::string apPassword;       // display only (like the setup code): never in toText()/logs
+  std::string portalUrl;        // "http://192.168.4.1"
+  std::string netSetupStatus;   // Polish status line (reason / attempt / result)
+  bool netSetupError = false;   // the status line reports a failure
+  bool netSetupOk = false;      // ... a success (connected, the AP closes soon)
   // system
   std::string setupCode;        // display only (UX-SEC-001): never in toText()/logs
   bool demo = false;            // synthetic feed (M0 display tester): marked on screen
@@ -167,6 +175,10 @@ struct ViewModel {
   uint32_t scrollPauseMs = 1500;
   bool panelOff = false;      // STANDBY: cleared, backlight and panel off
   bool centerPrivate = false; // the center shows the network name: toText() redacts it
+  // NET_SETUP (M4e): the state line is `state` / `tone`; the password is display only
+  std::string apSsid;
+  std::string apPassword;     // grouped "abcd efgh jkmn" for reading; never in toText()
+  std::string portalUrl;
 
   std::string toText() const;  // golden / VXUI1 dump (setup code redacted)
 };
@@ -188,8 +200,10 @@ class UiCore {
   // layer waits for the double window only then.
   bool keyDoubleHasAction() const { return screen_ == Screen::Player || screen_ == Screen::Menu; }
   bool powerDoubleHasAction() const { return screen_ == Screen::Player; }
-  // Only POWER is active (GOODBYE / STANDBY): the input layer masks the rest.
-  bool powerOnly() const { return screen_ == Screen::Goodbye || screen_ == Screen::Standby; }
+  // Only POWER is active (GOODBYE / STANDBY / NET_SETUP): the input layer masks the rest.
+  bool powerOnly() const {
+    return screen_ == Screen::Goodbye || screen_ == Screen::Standby || screen_ == Screen::NetSetup;
+  }
   bool editing() const { return screen_ == Screen::Menu && editing_; }
   uint32_t ignored() const { return ignored_; }  // gestures without an action (UX-GEN-001)
   // Prepared screens (not reachable by gestures in M5a): shown by the owner (goodbye, error).

@@ -27,6 +27,11 @@
 //   [--search-connect-ms N] [--search-attempt-ms N] [--search-total-ms N] [--search-body-max N]
 //   [--search-interval-ms N] [--search-ttl-ms N]
 // "SEARCH ..." lines go to stderr (ids, timings and counters, never the query or URLs).
+// M4e: [--wifi 1] simulated Wi-Fi + configuration portal on 127.0.0.2 (see SimWifi), timings
+//   [--wifi-delay-ms N] [--wifi-attempt-ms N] [--wifi-dhcp-ms N] [--wifi-boot-attempts N]
+//   [--wifi-boot-retry-ms N] [--wifi-ap-retry-ms N] [--wifi-handover-ms N] [--wifi-finish-ms N]
+//   [--wifi-scan-min-ms N] [--wifi-scan-ap-wait-ms N] [--wifi-change-delay-ms N] [--wifi-attempts N]
+#include <algorithm>
 #include <chrono>
 #include <csignal>
 #include <cstdio>
@@ -42,6 +47,7 @@
 #include <vector>
 
 #include "api/api_v2.h"
+#include "api/network_api.h"
 #include "audio/audio_control.h"
 #include "audio/audio_engine.h"
 #include "audio/level_control.h"
@@ -58,6 +64,8 @@
 #include "api/ws_feed.h"
 #include "net/http_server.h"
 #include "net/ws_server.h"
+#include "net/wifi_config.h"
+#include "net/wifi_manager.h"
 #include "support/pbkdf2_ref.h"
 #include "support/host_search.h"
 #include "support/posix_fs.h"
@@ -139,6 +147,120 @@ struct SimBackend final : voxone::audio::AudioBackend {
       st.vuRight = 0;
     }
     out = st;
+  }
+};
+
+// M4e (--wifi): simulated Wi-Fi driver. Fixed test networks (fixture passwords, not secrets):
+//   "VoxLab"       WPA2, password "lab-fixture-1"   -> IP 10.0.0.23
+//   "VoxLab-2"     WPA2, password "lab-fixture-2"   -> IP 10.0.1.42
+//   "Kawiarnia"    open                             -> IP 10.0.2.7
+//   "Firma"        WPA2-Enterprise (unsupported)
+//   "NoDhcp"       WPA2, password "lab-fixture-3"   -> associates, never an address
+//   "<img src=x onerror=alert(1)>"  WPA2, SSID with markup (XSS probe)
+// The configuration AP is emulated by a second listener on 127.0.0.2 (same port): requests on it
+// carry local = 127.0.0.2 = the portal address. Events are delivered from the owner loop.
+struct SimNet {
+  const char* ssid;
+  const char* password;  // nullptr = open
+  voxone::net::Security security;
+  int rssi;
+  uint8_t channel;
+  uint32_t ip;  // 0 = no DHCP
+};
+const SimNet kSimNets[] = {
+    {"VoxLab", "lab-fixture-1", voxone::net::Security::Personal, -48, 6, 0x0A000017},
+    {"VoxLab-2", "lab-fixture-2", voxone::net::Security::Personal, -61, 11, 0x0A00012A},
+    {"Kawiarnia", nullptr, voxone::net::Security::Open, -70, 1, 0x0A000207},
+    {"Firma", nullptr, voxone::net::Security::Enterprise, -66, 6, 0},
+    {"NoDhcp", "lab-fixture-3", voxone::net::Security::Personal, -75, 3, 0},
+    {"<img src=x onerror=alert(1)>", "lab-fixture-4", voxone::net::Security::Personal, -80, 9, 0x0A000309},
+};
+
+struct SimWifi final : voxone::net::WifiPort {
+  enum class Ev { Associated, GotIp, Disconnected, ScanDone };
+  struct Pending {
+    uint32_t at;
+    Ev ev;
+    voxone::net::Disconnect reason;
+    uint32_t ip;
+  };
+  std::vector<Pending> queue;
+  uint32_t (*clock)() = nullptr;
+  bool associated = false;
+  bool apUp = false;
+  uint32_t delayMs = 300;
+  bool start() override { return true; }
+  bool connect(const voxone::net::WifiCredentials& c) override {
+    queue.erase(std::remove_if(queue.begin(), queue.end(), [](const Pending& p) { return p.ev != Ev::ScanDone; }),
+                queue.end());
+    const uint32_t t = clock() + delayMs;
+    for (const SimNet& n : kSimNets) {
+      if (c.ssid != n.ssid) continue;
+      if (n.security == voxone::net::Security::Enterprise ||
+          (n.password == nullptr ? !c.password.empty() : c.password != n.password)) {
+        queue.push_back({t, Ev::Disconnected, voxone::net::Disconnect::WrongPassword, 0});
+        return true;
+      }
+      queue.push_back({t, Ev::Associated, voxone::net::Disconnect::Other, 0});
+      if (n.ip != 0) queue.push_back({t + 100, Ev::GotIp, voxone::net::Disconnect::Other, n.ip});
+      return true;
+    }
+    queue.push_back({t, Ev::Disconnected, voxone::net::Disconnect::NotFound, 0});
+    return true;
+  }
+  void disconnect() override {
+    queue.erase(std::remove_if(queue.begin(), queue.end(), [](const Pending& p) { return p.ev != Ev::ScanDone; }),
+                queue.end());
+    if (associated) queue.push_back({clock(), Ev::Disconnected, voxone::net::Disconnect::Local, 0});
+  }
+  bool startAp(const voxone::net::ApCredentials& ap, uint8_t channel) override {
+    apUp = true;
+    std::fprintf(stderr, "SIM wifi ap=up ssid_len=%u channel=%u\n", static_cast<unsigned>(ap.ssid.size()),
+                 static_cast<unsigned>(channel));
+    return true;
+  }
+  void stopAp() override {
+    apUp = false;
+    std::fprintf(stderr, "SIM wifi ap=down\n");
+  }
+  size_t apClients() override { return 0; }
+  bool startScan() override {
+    queue.push_back({clock() + delayMs, Ev::ScanDone, voxone::net::Disconnect::Other, 0});
+    return true;
+  }
+  void random(uint8_t* out, size_t n) override { randomFill(out, n); }
+
+  void drain(voxone::net::WifiManager& m, uint32_t now) {
+    std::vector<Pending> due;
+    for (auto it = queue.begin(); it != queue.end();) {
+      if (static_cast<int32_t>(now - it->at) >= 0) {
+        due.push_back(*it);
+        it = queue.erase(it);
+      } else {
+        ++it;
+      }
+    }
+    for (const Pending& p : due) {
+      switch (p.ev) {
+        case Ev::Associated:
+          associated = true;
+          m.onAssociated(now);
+          break;
+        case Ev::GotIp:
+          m.onGotIp(p.ip, now);
+          break;
+        case Ev::Disconnected:
+          associated = false;
+          m.onDisconnected(p.reason, now);
+          break;
+        case Ev::ScanDone: {
+          std::vector<voxone::net::ScanEntry> list;
+          for (const SimNet& n : kSimNets) list.push_back({n.ssid, n.rssi, n.channel, n.security, false});
+          m.onScanDone(std::move(list), now);
+          break;
+        }
+      }
+    }
   }
 };
 
@@ -286,18 +408,41 @@ int main(int argc, char** argv) {
                                     levels.wake(now);
                                     std::fprintf(stderr, "POWER state=on\n");
                                   }});
+  // M4e: --wifi 1 = simulated Wi-Fi with wifi.cfg in <data_dir>/voxone (no file: portal mode).
+  const bool wifiSim = argValue(argc, argv, "--wifi", 0u) != 0;
+  SimWifi simWifi;
+  simWifi.clock = nowMs;
+  simWifi.delayMs = argValue(argc, argv, "--wifi-delay-ms", simWifi.delayMs);
+  voxone::net::WifiConfigStore wifiStore(&fs, "/voxone");
+  voxone::net::WifiTiming wifiTiming;
+  wifiTiming.attemptMs = argValue(argc, argv, "--wifi-attempt-ms", wifiTiming.attemptMs);
+  wifiTiming.dhcpMs = argValue(argc, argv, "--wifi-dhcp-ms", wifiTiming.dhcpMs);
+  wifiTiming.bootAttempts = static_cast<uint8_t>(argValue(argc, argv, "--wifi-boot-attempts", wifiTiming.bootAttempts));
+  wifiTiming.bootRetryMs = argValue(argc, argv, "--wifi-boot-retry-ms", wifiTiming.bootRetryMs);
+  wifiTiming.apRetryMs = argValue(argc, argv, "--wifi-ap-retry-ms", wifiTiming.apRetryMs);
+  wifiTiming.handoverMs = argValue(argc, argv, "--wifi-handover-ms", wifiTiming.handoverMs);
+  wifiTiming.finishMs = argValue(argc, argv, "--wifi-finish-ms", wifiTiming.finishMs);
+  wifiTiming.scanMinMs = argValue(argc, argv, "--wifi-scan-min-ms", wifiTiming.scanMinMs);
+  wifiTiming.scanApWaitMs = argValue(argc, argv, "--wifi-scan-ap-wait-ms", wifiTiming.scanApWaitMs);
+  wifiTiming.changeDelayMs = argValue(argc, argv, "--wifi-change-delay-ms", wifiTiming.changeDelayMs);
+  wifiTiming.attemptsPerWindow =
+      static_cast<uint8_t>(argValue(argc, argv, "--wifi-attempts", wifiTiming.attemptsPerWindow));
+  voxone::net::WifiManager wifi(simWifi, wifiStore, wifiTiming,
+                                [](const std::string& l) { std::fprintf(stderr, "%s\n", l.c_str()); });
+  constexpr uint32_t kSimApAddress = 0x7F000002;  // 127.0.0.2
+  voxone::api::NetworkApi netApi(wifi, randomFill, kSimApAddress, "127.0.0.2");
   const voxone::api::ServiceStates services{"absent", "ready", "absent", "absent"};
   const voxone::api::Sources src{ctx,
                                  settings,
                                  board.name,
                                  services,
-                                 [] {
+                                 [&wifi, wifiSim] {
                                    voxone::api::SystemInfo i;
                                    i.firmware = VOXONE_VERSION;
                                    i.build = "host";
                                    i.chip = "host";
                                    i.storageState = "host_dir";
-                                   i.networkState = "host";
+                                   i.networkState = wifiSim ? voxone::net::netStateId(wifi.status().state) : "host";
                                    i.ip = "127.0.0.1";
                                    return i;
                                  },
@@ -312,7 +457,9 @@ int main(int argc, char** argv) {
                                  [source] { return source; },
                                  &ws,
                                  &search,
-                                 &power};
+                                 &power,
+                                 wifiSim ? &netApi : nullptr,
+                                 voxone::api::findPortalAsset};
   voxone::api::FeedConfig feedCfg;
   feedCfg.meterMs = argValue(argc, argv, "--ws-meter-ms", feedCfg.meterMs);
   feedCfg.systemMs = argValue(argc, argv, "--ws-system-ms", feedCfg.systemMs);
@@ -347,6 +494,15 @@ int main(int argc, char** argv) {
     std::perror("listen");
     return 1;
   }
+  voxone::net::HttpServer apServer(router, nowMs, limits);  // the configuration AP (--wifi)
+  if (wifiSim) {
+    if (!apServer.beginAddress(kSimApAddress, server.port())) {
+      std::perror("listen ap");
+      return 1;
+    }
+    netApi.setPortalHost("127.0.0.2:" + std::to_string(server.port()));
+    wifi.begin(nowMs());
+  }
   std::printf("LISTENING %u load=%s account=%s settings=%s\n", server.port(),
               voxone::config::loadStatusId(settings.loadStatus()), voxone::auth::accountStateId(auth.account()),
               voxone::config::userLoadId(userSettings.loadStatus()));
@@ -356,8 +512,13 @@ int main(int argc, char** argv) {
   // The HTTP thread is the owner of the stores (as the device's API lock): level and selection
   // housekeeping runs here between polls.
   while (!gStop) {
-    server.poll(20);
+    server.poll(wifiSim ? 10 : 20);
+    if (wifiSim) apServer.poll(10);
     const uint32_t now = nowMs();
+    if (wifiSim) {
+      simWifi.drain(wifi, now);
+      wifi.tick(now);
+    }
     levels.tick(now);
     voxone::core::CloseReason why = voxone::core::CloseReason::None;
     if (player.tick(source, now, levels.returnTimeoutMs(), &why)) {

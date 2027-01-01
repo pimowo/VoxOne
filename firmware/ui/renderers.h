@@ -62,6 +62,7 @@ class ColorRenderer {
   void threeZone(const ViewModel& vm);
   void boot(const ViewModel& vm);
   void overlay(const ViewModel& vm);
+  void netSetup(const ViewModel& vm);  // M4e: NET_SETUP (AP name, password, portal address)
   // VU bar: only the columns whose colour changed (level span, old and new peak) are redrawn and
   // marked dirty; the pixels equal a full redraw of the bar.
   bool vuBar(int bar, const Rect& r, uint8_t level, uint8_t peak);
@@ -107,6 +108,7 @@ class GrayRenderer {
   void threeZone(const ViewModel& vm);
   void boot(const ViewModel& vm);
   void overlay(const ViewModel& vm);
+  void netSetup(const ViewModel& vm);
 
   Gray4Canvas& c_;
   bool valid_ = false;

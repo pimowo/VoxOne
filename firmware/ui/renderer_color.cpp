@@ -209,10 +209,40 @@ void ColorRenderer::render(const ViewModel& vm) {
     case Screen::Standby:  // all black: no stale image when the panel comes back (UX-PWR-001)
       if (region(kCenter, 1, Rect{0, 0, kW, kH})) c_.fill(Rect{0, 0, kW, kH}, Rgb{0, 0, 0});
       break;
+    case Screen::NetSetup: netSetup(vm); break;
     default: threeZone(vm); break;
   }
   c_.resetClip();
   valid_ = true;
+}
+
+// NET_SETUP (M4e): a system screen, nothing scrolls. The password is drawn large in groups of
+// four; every line is fitted to the width (an AP name or password never leaves the panel).
+void ColorRenderer::netSetup(const ViewModel& vm) {
+  if (region(kHeader, Key().add(vm.header).value(), Rect{0, 0, kW, 52})) {
+    c_.fill(Rect{0, 0, kW, 52}, kBar);
+    centered(c_, kB26, 36, vm.header, kAccent);
+  }
+  const Rect mid{0, 52, kW, 228};
+  if (region(kCenter, Key().add(vm.apSsid).add(vm.apPassword).add(vm.portalUrl).value(), mid)) {
+    c_.fill(mid, kBg);
+    const int w = kW - 2 * kPad;
+    c_.text(kR18, kPad, 80, "1. Połącz telefon z siecią Wi-Fi:", kDim);
+    c_.text(kB30, kPad, 116, fitText(kB30, vm.apSsid.empty() ? std::string("uruchamianie…") : vm.apSsid, w), kText);
+    c_.text(kR18, kPad, 146, "Hasło (bez spacji):", kDim);
+    // B40 when it fits; a password of wide letters (up to 532 px in B40) drops to B30 (<= 392 px).
+    const std::string pw = vm.apPassword.empty() ? std::string("—") : vm.apPassword;
+    const Font& pf = textWidth(kB40, pw) <= w ? kB40 : kB30;
+    c_.text(pf, kPad, 190, fitText(pf, pw, w), kWarn);
+    c_.text(kR18, kPad, 226, "2. Otwórz w przeglądarce:", kDim);
+    c_.text(kB26, kPad, 262, fitText(kB26, vm.portalUrl, w), kText);
+  }
+  if (region(kStatus, Key().add(vm.state).add(static_cast<uint64_t>(vm.tone)).value(), kStatusR)) {
+    c_.fill(kStatusR, kBar);
+    const Rgb tc = toneColor(vm.tone);
+    c_.fill(Rect{kPad, kStatusR.y + 15, 10, 10}, tc);
+    c_.text(kR18, kPad + 18, kStatusR.y + 26, fitText(kR18, vm.state, kW - 2 * kPad - 18), tc);
+  }
 }
 
 void ColorRenderer::boot(const ViewModel& vm) {

@@ -37,6 +37,8 @@
 
 namespace voxone::api {
 
+class NetworkApi;  // api/network_api.h (M4e)
+
 // Runtime facts for /api/v2/system. Must never contain credentials.
 struct SystemInfo {
   std::string firmware;
@@ -97,6 +99,10 @@ struct Sources {
   // M5b: SOFT_STANDBY (nullptr = no standby in this image). playback "standby" enters it; an
   // accepted explicit play (play, play by station or result, confirm) wakes it (UX-PWR-004).
   core::PowerState* power = nullptr;
+  // M4e: Wi-Fi (nullptr = no /api/v2/network and no portal). A request that arrived on the
+  // configuration AP sees only the portal (portalAsset files + /api/v2/onboarding*).
+  NetworkApi* network = nullptr;
+  std::function<bool(const std::string& path, Asset& out)> portalAsset = nullptr;
 };
 
 using Response = net::HttpResponse;

@@ -83,10 +83,28 @@ void GrayRenderer::render(const ViewModel& vm) {
     case Screen::Standby:
       if (region(kCenter, 1, Rect{0, 0, kW, kH})) c_.fill(Rect{0, 0, kW, kH}, kBlack);
       break;
+    case Screen::NetSetup: netSetup(vm); break;
     default: threeZone(vm); break;
   }
   c_.resetClip();
   valid_ = true;
+}
+
+// NET_SETUP (M4e) on 256x64: AP name, password, address, state; nothing scrolls.
+void GrayRenderer::netSetup(const ViewModel& vm) {
+  if (!region(kCenter, Key().add(vm.apSsid).add(vm.apPassword).add(vm.portalUrl).add(vm.state).value(),
+              Rect{0, 0, kW, kH})) {
+    return;
+  }
+  c_.fill(Rect{0, 0, kW, kH}, kBlack);
+  const int w = kW - 2 * kM;
+  c_.text(kR13, kM, 12, fitText(kR13, "WI-FI: " + vm.apSsid, w), kText);
+  // B16 when it fits; wide letters (label + password up to 289 px in B16) drop to R13 (<= 230 px).
+  const std::string pw = "HASŁO: " + vm.apPassword;
+  const Font& pf = textWidth(kB16, pw) <= w ? kB16 : kR13;
+  c_.text(pf, kM, 29, fitText(pf, pw, w), kText);
+  c_.text(kR13, kM, 45, fitText(kR13, vm.portalUrl, w), kDim);
+  c_.text(kR10, kM, 61, fitText(kR10, vm.state, w), vm.tone == ViewModel::Tone::Error ? kText : kDim);
 }
 
 void GrayRenderer::boot(const ViewModel& vm) {

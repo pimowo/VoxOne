@@ -4,6 +4,7 @@
 
 #include "api/json_reader.h"
 #include "api/json_writer.h"
+#include "api/network_api.h"
 #include "net/ws_frame.h"
 #include "net/ws_server.h"
 
@@ -71,6 +72,12 @@ Response fail(int status, const char* code, const char* message, const char* rea
 }
 
 }  // namespace
+
+Response jsonResponse(int status, std::string body) { return json(status, std::move(body)); }
+
+Response failResponse(int status, const char* code, const char* message, const char* reason, const char* field) {
+  return fail(status, code, message, reason, field);
+}
 
 // Output level (M4a). volume = user scale 0..100, output = level requested by the mapping
 // (the snapshot's top-level "volume" is the level the audio service applied; the WebSocket
@@ -528,6 +535,9 @@ constexpr Route kRoutes[] = {
     {"/api/v2/playback", "POST", Access::Admin, Body::Json, kPlaybackBodyMax},
     {"/api/v2/settings", "GET, PATCH", Access::Admin, Body::Json, kSettingsBodyMax, false, true},
     {"/api/v2/ws", "GET", Access::Admin, Body::None, 0},  // M4b: WebSocket handshake (GET + Upgrade)
+    {"/api/v2/network", "GET", Access::Admin, Body::None, 0},              // M4e
+    {"/api/v2/network/scan", "GET, POST", Access::Admin, Body::Ignored, 64},  // M4e
+    {"/api/v2/network/wifi", "PUT", Access::Admin, Body::Json, kNetworkBodyMax},  // M4e
 };
 constexpr Route kAssetRoute = {"", "GET", Access::Public, Body::None, 0};
 
@@ -557,6 +567,7 @@ uint32_t parseStationId(const std::string& s) {
 constexpr const char* kStationPrefix = "/api/v2/stations/";
 constexpr const char* kWsRoute = "/api/v2/ws";
 constexpr const char* kSearchRoute = "/api/v2/stations/search";
+constexpr const char* kNetworkPrefix = "/api/v2/network";
 
 bool radioRoute(const std::string& path) {
   return path == "/api/v2/stations" || path == "/api/v2/playback" || path.rfind(kStationPrefix, 0) == 0;
@@ -572,6 +583,7 @@ const Route* findRoute(const Sources& src, const std::string& path) {
       if (path == "/api/v2/settings" && src.levels == nullptr) return nullptr;
       if (path == kWsRoute && src.ws == nullptr) return nullptr;
       if (path == kSearchRoute && src.search == nullptr) return nullptr;
+      if (path.rfind(kNetworkPrefix, 0) == 0 && src.network == nullptr) return nullptr;
       return &r;
     }
   }
@@ -1343,6 +1355,8 @@ Response searchGet(const Sources& src, const net::HttpRequest& q) {
 
 bool Router::accept(const net::HttpRequest& q, Response& err, size_t& maxBody) {
   maxBody = 0;
+  // M4e: a client of the configuration AP sees the portal only (never the panel or the API).
+  if (src_.network != nullptr && src_.network->portalRequest(q)) return src_.network->portalAccept(q, err, maxBody);
   const Route* r = findRoute(src_, q.path);
   if (r == nullptr) {
     err = fail(404, "not_found", q.path.rfind("/api/", 0) == 0 ? "Nieznany zasób API" : "Nieznany zasób");
@@ -1417,6 +1431,13 @@ Response Router::error(int status) {
 
 Response Router::handle(net::HttpRequest& q) {
   const std::string& path = q.path;
+  if (src_.network != nullptr && src_.network->portalRequest(q)) {
+    return src_.network->portalHandle(q, now(src_), src_.portalAsset);
+  }
+  if (path.rfind("/api/v2/onboarding", 0) == 0) {  // accepted on the AP, which closed meanwhile
+    auth::secureWipe(q.body);
+    return fail(409, "not_provisioning", "Portal konfiguracji jest teraz nieaktywny");
+  }
   if (path == "/api/v2/catalog") return json(200, catalogJson(src_));
   if (path == "/api/v2/config") return json(200, configJson(src_));
   if (path == "/api/v2/system") return json(200, systemJson(src_));
@@ -1464,6 +1485,12 @@ Response Router::handle(net::HttpRequest& q) {
     return r;
   }
   if (path == "/api/v2/stations" && q.method == "GET") return json(200, stationsJson(src_));
+  if (path == "/api/v2/network" && src_.network != nullptr) {
+    return json(200, src_.network->networkJson(now(src_), src_.network->rssi ? src_.network->rssi() : 0));
+  }
+  if (path == "/api/v2/network/scan" && q.method == "GET" && src_.network != nullptr) {
+    return json(200, src_.network->scanJson(now(src_)));
+  }
   if (path == kSearchRoute) return searchGet(src_, q);
   if (path == "/api/v2/auth/session") {
     auth::SessionView v;
@@ -1507,7 +1534,22 @@ Response Router::handle(net::HttpRequest& q) {
     r.headers.emplace_back("Set-Cookie", clearedCookie());
     return r;
   }
+  if (path == "/api/v2/network/scan" && src_.network != nullptr) {  // POST, body ignored
+    auth::AuthResult a;
+    a.status = au.authorize(cookie(q, kSessionCookie), header(q, "x-csrf-token"), true, t);
+    if (a.status != auth::AuthStatus::Ok) return authFailure(a);
+    return src_.network->scanStart(t);
+  }
   if (!parsed && !(q.method == "DELETE" && radioRoute(path))) return invalidJson();
+
+  if (path == "/api/v2/network/wifi" && src_.network != nullptr) {
+    auth::AuthResult a;  // the session may have expired while the body was read
+    a.status = au.authorize(cookie(q, kSessionCookie), header(q, "x-csrf-token"), true, t);
+    if (a.status != auth::AuthStatus::Ok) return authFailure(a);
+    Response r = src_.network->change(o, t);
+    o.wipe();
+    return r;
+  }
 
   if (path == "/api/v2/auth/setup" || path == "/api/v2/auth/login") {
     const bool setup = path == "/api/v2/auth/setup";

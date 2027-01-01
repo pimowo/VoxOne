@@ -118,6 +118,8 @@ class HttpServer {
 
   // port 0 = any free port (host tests); loopbackOnly binds 127.0.0.1.
   bool begin(uint16_t port, bool loopbackOnly);
+  // Bound to one local IPv4 address (host order); host tests run an "AP" and a "LAN" server.
+  bool beginAddress(uint32_t address, uint16_t port);
   uint16_t port() const { return port_; }
   // M4b: WebSocket table served in the same poll (same select, same task). Upgraded connections
   // leave the HTTP table: they hold no HTTP slot and do not count against maxSockets.
@@ -142,6 +144,7 @@ class HttpServer {
   struct Conn {
     int fd = -1;
     uint32_t peer = 0;
+    uint32_t local = 0;  // local address the connection arrived on (AP or LAN interface)
     uint32_t sinceMs = 0;  // start of the current phase (its deadline)
     uint32_t seq = 0;      // accept order (queue fairness)
     uint32_t acceptMs = 0;  // accept time (window statistics)

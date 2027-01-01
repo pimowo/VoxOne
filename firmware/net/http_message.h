@@ -20,6 +20,7 @@ struct HttpRequest {
   size_t contentLength = 0;
   std::string body;   // filled only after the route accepted the head (preflight)
   uint32_t peer = 0;  // IPv4 address of the client, host byte order (rate limiting)
+  uint32_t local = 0;  // local IPv4 address it arrived on (M4e: configuration AP vs LAN)
 
   // First header with this (lower-case) name, or nullptr.
   const std::string* header(const char* name) const {

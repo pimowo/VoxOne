@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>VoxOne — konfiguracja Wi‑Fi</title>
+<link rel="stylesheet" href="/portal.css">
+<script type="module" src="/portal.mjs"></script>
+</head>
+<body>
+<main id="app">
+<header>
+<h1>VoxOne</h1>
+<p class="sub">Konfiguracja Wi‑Fi</p>
+</header>
+<p id="status" class="status" role="status" aria-live="polite">Wczytywanie…</p>
+
+<section id="list-view" hidden>
+<h2>1. Wybierz swoją sieć Wi‑Fi</h2>
+<p class="hint">Obsługiwane są sieci 2,4 GHz z hasłem (WPA2/WPA3 Personal) oraz sieci otwarte.</p>
+<ul id="networks" class="networks"></ul>
+<p id="empty" class="hint" hidden>Nie znaleziono sieci. Sprawdź router i wyszukaj ponownie.</p>
+<div class="row">
+<button type="button" id="rescan" class="secondary">Szukaj ponownie</button>
+<button type="button" id="hidden-net" class="secondary">Sieć ukryta…</button>
+</div>
+</section>
+
+<section id="form-view" hidden>
+<h2>2. Połącz z siecią</h2>
+<form id="connect" novalidate autocomplete="off">
+<label for="ssid">Nazwa sieci (SSID)</label>
+<input id="ssid" name="ssid" type="text" maxlength="64" autocapitalize="off" autocorrect="off" spellcheck="false" required>
+<p id="ssid-error" class="field-error" hidden></p>
+<div id="password-block">
+<label for="password">Hasło sieci</label>
+<input id="password" name="password" type="password" maxlength="64" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+<label class="check"><input id="show" type="checkbox"> Pokaż hasło</label>
+</div>
+<div id="open-block" class="warning" hidden>
+<p>To jest <strong>sieć otwarta</strong> (bez hasła). Ruch między VoxOne a routerem nie będzie szyfrowany.</p>
+<label class="check"><input id="open-ok" type="checkbox"> Rozumiem, połącz bez hasła</label>
+</div>
+<p id="password-error" class="field-error" hidden></p>
+<div class="row">
+<button type="submit" id="submit">Połącz</button>
+<button type="button" id="back" class="secondary">Wróć do listy</button>
+</div>
+</form>
+</section>
+
+<section id="progress-view" hidden>
+<h2>Łączenie…</h2>
+<p class="hint">To może potrwać do 30 sekund. Telefon może na chwilę stracić połączenie z siecią VoxOne — wróci sam.</p>
+<div class="spinner" aria-hidden="true"></div>
+</section>
+
+<section id="done-view" hidden>
+<h2>Połączono</h2>
+<p>VoxOne ma teraz w Twojej sieci adres:</p>
+<p class="address" id="address"></p>
+<p>Sieć konfiguracyjna VoxOne za chwilę zniknie. Połącz telefon z powrotem ze swoją siecią Wi‑Fi i otwórz ten adres w przeglądarce. Tam utworzysz konto administratora kodem <strong>SETUP</strong> z wyświetlacza urządzenia.</p>
+<div class="row"><button type="button" id="finish">Zakończ konfigurację</button></div>
+</section>
+</main>
+</body>
+</html>

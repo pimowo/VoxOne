@@ -48,6 +48,7 @@ const char* screenId(Screen s) {
     case Screen::Update: return "update";
     case Screen::Goodbye: return "goodbye";
     case Screen::Standby: return "standby";
+    case Screen::NetSetup: return "net_setup";
   }
   return "?";
 }
@@ -155,7 +156,7 @@ enum class UiCore::Effect : uint8_t {
 
 namespace {
 
-enum Variant { kPlayerVolume, kPlayerNav, kPlayerLine, kVolume, kList, kSources, kMenu, kStandby, kVariants };
+enum Variant { kPlayerVolume, kPlayerNav, kPlayerLine, kVolume, kList, kSources, kMenu, kStandby, kNetSetup, kVariants };
 
 }  // namespace
 
@@ -171,6 +172,7 @@ UiCore::Effect UiCore::effectFor(Action a, const UiInput& in) const {
       /* ŹRÓDŁA */ {X::SourceMove, X::SourceMove, X::SourceConfirm, X::None, X::SourceCancel, X::SourceCancel, X::None, X::Standby},
       /* MENU */ {X::MenuGesture, X::MenuGesture, X::MenuGesture, X::MenuGesture, X::MenuGesture, X::MenuExit, X::None, X::Standby},
       /* STANDBY */ {X::None, X::None, X::None, X::None, X::None, X::Wake, X::None, X::None},
+      /* NET_SETUP */ {X::None, X::None, X::None, X::None, X::None, X::None, X::None, X::Standby},
   };
   int v;
   switch (screen_) {
@@ -182,6 +184,7 @@ UiCore::Effect UiCore::effectFor(Action a, const UiInput& in) const {
     case Screen::Sources: v = kSources; break;
     case Screen::Menu: v = kMenu; break;
     case Screen::Standby: v = kStandby; break;
+    case Screen::NetSetup: v = kNetSetup; break;
     default: return Effect::None;  // BOOT, GOODBYE and the prepared system screens take no gestures
   }
   return kTable[v][static_cast<int>(a)];
@@ -644,6 +647,15 @@ void UiCore::tick(const UiInput& in, uint32_t nowMs) {
     } else if (screen_ == Screen::Goodbye && static_cast<int32_t>(nowMs - goodbyeUntilMs_) >= 0) {
       open(Screen::Standby, nowMs);
     }
+    // M4e: the configuration AP takes the panel (its name, password and address must be
+    // readable) until it closes; a pending selection or a menu draft is dropped.
+    if (in.netSetup && screen_ != Screen::NetSetup && screen_ != Screen::Goodbye && screen_ != Screen::Standby) {
+      if (screen_ == Screen::Stations) port_.selectionCancel();
+      editing_ = false;
+      open(Screen::NetSetup, nowMs);
+    } else if (!in.netSetup && screen_ == Screen::NetSetup) {
+      toPlayer(nowMs);
+    }
   }
   switch (screen_) {
     case Screen::Player:
@@ -778,6 +790,19 @@ ViewModel UiCore::view(const UiInput& in, uint32_t nowMs) const {
       break;
     case Screen::Standby:
       break;
+    case Screen::NetSetup: {
+      v.header = "KONFIGURACJA WI-FI";
+      v.apSsid = in.apSsid;
+      // Groups of four for reading off the panel; the password itself has no spaces.
+      for (size_t i = 0; i < in.apPassword.size(); ++i) {
+        if (i > 0 && i % 4 == 0) v.apPassword += ' ';
+        v.apPassword += in.apPassword[i];
+      }
+      v.portalUrl = in.portalUrl;
+      v.state = in.netSetupStatus;
+      v.tone = in.netSetupError ? ViewModel::Tone::Error : in.netSetupOk ? ViewModel::Tone::Ok : ViewModel::Tone::Busy;
+      break;
+    }
     case Screen::Boot:
       v.footerLeft = in.firmware;
       break;
@@ -812,6 +837,12 @@ std::string ViewModel::toText() const {
     put("vu", buf);
   } else if (screen == Screen::Standby) {
     put("panel", "off");
+  } else if (screen == Screen::NetSetup) {
+    put("header", header);
+    put("ap", apSsid);
+    put("password", apPassword.empty() ? std::string() : std::string("<redacted>"));
+    put("portal", portalUrl);
+    put("state", state);
   } else {
     if (!header.empty()) put("header", header);
     put("center", centerPrivate ? std::string("<private>") : center);

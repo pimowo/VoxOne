@@ -86,7 +86,8 @@ export function rssiText(dbm) {
 }
 
 export const NETWORK = {
-  connected: 'połączono', connecting: 'łączenie', off: 'wyłączona', host: 'host testowy', failed: 'błąd',
+  online: 'połączono', connecting: 'łączenie', retrying: 'ponawianie połączenia', unconfigured: 'nieskonfigurowana',
+  provisioning_ap: 'tryb konfiguracji (AP)', off: 'wyłączona', host: 'host testowy', failed: 'błąd',
 };
 
 // Connection to the device (the WebSocket), shown in the header.
