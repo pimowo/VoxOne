@@ -42,6 +42,9 @@ constexpr BoardDescriptor kVoxoneBench = {
               .activeLow = true,
               .powerActiveLow = true,
               .powerPullup = true},
+    // VoxOneBT on L0 (GEN1 gen1-r11c-hw07 profiles/l0.h, HARDWARE_TARGETS; R3 measured PCM on
+    // these pins): UART RX15 / TX16, module I2S BCLK1 / WS2 / DOUT->DIN17.
+    .btModule = {.uartRx = 15, .uartTx = 16, .i2sBclk = 1, .i2sWs = 2, .i2sDin = 17},
     .fitted = kFitted,
     .fittedCount = sizeof(kFitted) / sizeof(kFitted[0]),
 };

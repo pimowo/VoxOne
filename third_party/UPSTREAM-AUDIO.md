@@ -7,9 +7,9 @@
 | Licencja | GPL-3.0, plik `ESP32-audioI2S/LICENSE`; nagłówki źródeł bez zmian |
 | Zawartość `ESP32-audioI2S/` | `git archive 4.0.1` bez `examples/`, `additional_info/`, `.github/` (niebudowane); 42 plików, bez żadnej edycji |
 | Hash drzewa upstream | `60a9aa7597eb2fd9a76289bddfe4d31d31f400637a7eb150a45944292034f000` |
-| Seria | `patches/ESP32-audioI2S/0000…0012`, stosowane w kolejności nazw, `git apply` bez fuzz |
-| Hash drzewa po P0–P12 | `9c65a2c4ba530cbfac439d36db57c0e9d266cd452b173f7808723fd1114b57e7` (42 plików); po P0–P11 (VOX-GEN2-18) było `9b89f973…ba87`, po P0–P10 (M3b-1) było `ac6543e1…993e`, po P0–P9 (M3a) `2080a4a2…06bf2` |
-| Zgodność z GEN2-02 | P0–P9 = to samo drzewo co obraz `final2` z VOX-GEN2-02 (S1a 35/35); tam hash w formacie `find \| sort \| sha256sum` = `704c88c6…3ef8`. P10 zmienia tylko poziom i tekst trzech logów, P11 dodaje tylko callback diagnostyczny, P12 zmienia dwie linie `playChunk()` (zapas DMA) |
+| Seria | `patches/ESP32-audioI2S/0000…0013`, stosowane w kolejności nazw, `git apply` bez fuzz |
+| Hash drzewa po P0–P13 | `90a4b765cc178f83b0ac91bc416d69fa1d842e92b4f83a41f0985b975e4d3b93` (42 plików); po P0–P12 (VOX-GEN2-19) było `9c65a2c4…57e7`, po P0–P11 (VOX-GEN2-18) było `9b89f973…ba87`, po P0–P10 (M3b-1) było `ac6543e1…993e`, po P0–P9 (M3a) `2080a4a2…06bf2` |
+| Zgodność z GEN2-02 | P0–P9 = to samo drzewo co obraz `final2` z VOX-GEN2-02 (S1a 35/35); tam hash w formacie `find \| sort \| sha256sum` = `704c88c6…3ef8`. P10 zmienia tylko poziom i tekst trzech logów, P11 dodaje tylko callback diagnostyczny, P12 zmienia dwie linie `playChunk()` (zapas DMA), P13 dodaje wejście zewnętrznego PCM w gałęzi bez dekodera |
 | Weryfikacja | `python3 -I scripts/audio_patchset.py verify`; test `test/py/test_audio_patchset.py` |
 
 Metoda hasha drzewa: sha256 z linii `<sha256 pliku>  <ścieżka względna>\n`, ścieżki
@@ -29,7 +29,12 @@ locka. P0–P9 są zamrożone; P10 dodano w VOX-GEN2-08 (M3b-1) za zgodą archit
 klasyfikacji nieobsługiwanego typu treści. P11 dodano w VOX-GEN2-18 (zadanie architekta: twardy
 licznik niedoboru I2S), wyłącznie jako sygnał diagnostyczny bez zmiany toru danych. P12 dodano
 w VOX-GEN2-19 za zgodą OWNERA po eksperymencie VOX-GEN2-18 (e1): jedyna zmiana toru danych od
-P10, ograniczona do licznika wolnych buforów DMA w `playChunk()`.
+P10, ograniczona do licznika wolnych buforów DMA w `playChunk()`. P13 dodano w VOX-GEN2-25 (M4f)
+za zgodą architekta jako kontrolowaną lokalną łatkę po P12: wyłącznie strumień VoxOneBT z I2S1 RX,
+jeden właściciel I2S TX (AudioTask biblioteki) i jedna warstwa głośności/VU; bez silnego haka
+(obraz bez VoxOneBT) gałąź radia działa jak przed P13. Warunek wydania: pełna regresja radia/P12 i
+pomiary BT (częstotliwość, niedobory, brak trzasków i podwójnego tłumienia); bez zgłoszenia upstream
+bez zgody OWNERA.
 
 | # | Plik | sha256 | Cel | Test | Kryterium usunięcia | Stan upstream |
 |---|---|---|---|---|---|---|
@@ -46,10 +51,11 @@ P10, ograniczona do licznika wolnych buforów DMA w `playChunk()`.
 | P10 | `0010-unsupported-content-type-as-error.patch` | `df07f40063022e6c794421a03922adaec46ed925dd8f746fb1375d3b7ffb111a` | nieobsługiwany `Content-Type` (np. `text/html`, `text/plain`, nieznany) kończy źródło tylko z logiem INFO/WARN, niewidocznym przy `CORE_DEBUG_LEVEL=1` → aplikacja ponawia jak zerwany strumień; teraz `AUDIO_LOG_ERROR` „unsupported content type: <typ>”, bez URL; przepływ, ponowienie z innym User-Agent i dekodery bez zmian | L0 VOX-GEN2-08: serwer 200 `text/html` → `error=unsupported_content` bez ponowień (przed P10: `stream_ended` ×3 → `retries_exhausted`, VOX-GEN2-07) | upstream zgłasza nie-audio na poziomie ERROR lub zdarzeniem albo VoxOne ma inny publiczny sygnał | **lokalna zmiana; master 60148c1 ma te same INFO/WARN** |
 | P11 | `0011-i2s-tx-queue-overflow-hook.patch` | `d7c1faf623ca8281310a3c1a1b2bc29d8f7a561fc42f1894515c31aa3c4dcb9a` | twardy sygnał niedoboru I2S: rejestruje `on_send_q_ovf` (ISR, gdy kolejka wysłanych buforów DMA jest pełna — kolejny bufor wychodzi bez nowych danych, przy `auto_clear` jako cisza) i woła słaby hak `audio_i2s_send_q_ovf()`; tor danych, taktowanie i licznik wolnych deskryptorów bez zmian | L0 VOX-GEN2-18: licznik rośnie na biegu jałowym i przy zatrzymanym źródle, 0 przy ciągłym odtwarzaniu; `AUDIOSTAT i2s_underrun=` | upstream udostępnia licznik/zdarzenie niedoboru albo VoxOne przejmuje kanał I2S | **lokalna zmiana diagnostyczna; master 60148c1 rejestruje tylko `on_sent`** |
 | P12 | `0012-full-dma-lead.patch` | `4095cffce9b7a704fb67fea66004aaabd1abb86efe9d4c82b982b9d4a03c1e07` | zapas DMA po starcie źródła: `playChunk()` po pierwszym fragmencie i po opróżnieniu kolejki (`m_dmaFreeDesc > DMA_DESC_NUM`) ustawiał licznik wolnych buforów na 0, choć cały pierścień jest wolny → dalej 1 bufor na `on_sent`, zapas = ostatni niedobór (0–3 bufory po 5,3 ms), każde opóźnienie `AudioTask` > 1 bufor = przerwa; teraz `DMA_DESC_NUM - 1` (= długość kolejki wolnych buforów sterownika `esp_driver_i2s`); bez zmian API, dekoderów i rozmiarów buforów; koszt do ~80 ms opóźnienia raz przy starcie | L0 HIL: niedobór I2S w stanie ustalonym 0/0 pod obciążeniem mieszanym i mniej przerw startowych (`i2s_underrun_*`, `i2s_start_*`; VOX-GEN2-18 e1, VOX-GEN2-19) | upstream wypełnia pierścień po starcie/niedoborze albo udostępnia zapas | **defekt nadal w master 60148c1** (ten sam kod) |
+| P13 | `0013-external-pcm-input.patch` | `7633dd62e338376d5efc1fc8d986316e0708b526dcf08d1835f65e836cb5574b` | wejście zewnętrznego PCM (VoxOneBT przez I2S1 RX) do tego samego toru co dekodowane audio: w `performAudioTask()` bez dekodera słaby hak `audio_external_pcm()` (domyślnie: brak strumienia) dostarcza próbki do `SamplesBuff` → `playChunk()` (VU, EQ, głośność, I2S TX); `flush` czyści kolejkę i DMA przy zmianie/zatrzymaniu trasy, start strumienia ustawia `m_f_firstChunkCall` (zapas DMA P12, rampa MUTE), zmiana częstotliwości przez `setSampleRate()`; pętla 2 ms tylko podczas strumienia (inaczej 50 ms jak dotąd); `calculateVUlevel()` mierzy także próbki strumienia zewnętrznego (wcześniej tylko przy dekoderze — VU spadałoby do zera) | host: `test_audio_patchset.py` (usunięte linie upstream: tylko opóźnienie pętli i warunek „tylko dekoder” w VU, oba rozszerzone o `m_f_extPcm`, który ustawia wyłącznie strumień zewnętrzny; słaby hak zwraca brak strumienia); L0 HIL VOX-GEN2-25: regresja radia/P12 i pomiary BT 44,1/48 kHz | upstream udostępnia publiczne wejście PCM albo VoxOne przejmuje kanał I2S TX | **lokalna funkcja; upstream 60148c1 nie ma wejścia zewnętrznego PCM** |
 
 Defekty nadal obecne w upstream (master 60148c1): **P2, P4, P5, P7, P8, P12**. P3, P6, P9 to
 backporty z master (a449db5, 8aea423, 354fa4b); P0 rozwiązuje master inaczej (ec0582f);
-P1 jest lokalną funkcją konfiguracyjną; P10 lokalną klasyfikacją błędu; P11 lokalnym hakiem diagnostycznym, P12 lokalną poprawką zapasu DMA (defekt obecny w
+P1 jest lokalną funkcją konfiguracyjną; P10 lokalną klasyfikacją błędu; P11 lokalnym hakiem diagnostycznym, P13 lokalnym wejściem PCM VoxOneBT, P12 lokalną poprawką zapasu DMA (defekt obecny w
 master 60148c1 — ten sam kod `m_dmaFreeDesc = 0`; bez zgłoszenia upstream
 bez decyzji OWNER). Pełne reprodukcje i dowody: pakiet
 `VOXONE-GEN2-02-S1-RETRY-20261223T095516Z` (`b_patches/`, macierz S1a).

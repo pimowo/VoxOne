@@ -273,11 +273,11 @@ void ColorRenderer::player(const ViewModel& vm) {
     if (!vm.line) speaker(c_, kW - kPad - lw - 22, 10, lc);
     wifi(c_, kW - kPad - lw - 64, 12, vm.network);
   }
-  if (region(kStation, Key().add(vm.station).value(), kStationR)) {
+  if (region(kStation, Key().add(vm.station).add(vm.placeholder).value(), kStationR)) {
     drew = true;
     c_.fill(kStationR, kBg);
     if (vm.station.empty()) {
-      c_.text(kB30, kPad, kStationR.y + 32, "Brak stacji", kDim);
+      c_.text(kB30, kPad, kStationR.y + 32, vm.placeholder, kDim);
     } else {
       c_.text(kB30, kPad, kStationR.y + 32, fitText(kB30, vm.station, kW - 2 * kPad), kText);
     }

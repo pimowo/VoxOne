@@ -25,10 +25,12 @@
 #include "audio/audio_engine.h"
 #include "audio/level_control.h"
 #include "auth/auth_service.h"
+#include "bt/bt_control.h"
 #include "config/capabilities.h"
 #include "config/settings_store.h"
 #include "core/power_state.h"
 #include "core/selection_session.h"
+#include "core/source_manager.h"
 #include "net/http_message.h"
 #include "net/http_server.h"
 #include "radio/radio_player.h"
@@ -103,6 +105,10 @@ struct Sources {
   // configuration AP sees only the portal (portalAsset files + /api/v2/onboarding*).
   NetworkApi* network = nullptr;
   std::function<bool(const std::string& path, Asset& out)> portalAsset = nullptr;
+  // M4f: the source manager (nullptr = radio only: no PUT /api/v2/sources) and VoxOneBT
+  // (nullptr = no module link in this image: BT is never listed).
+  core::SourceManager* sourceManager = nullptr;
+  bt::Control* bt = nullptr;
 };
 
 using Response = net::HttpResponse;
@@ -112,6 +118,7 @@ constexpr size_t kConfigBodyMax = 4096;  // config/hardware
 constexpr size_t kStationBodyMax = 2048;  // stations: name (64 B) + URL (256 B), escapes included
 constexpr size_t kPlaybackBodyMax = 1024;
 constexpr size_t kSettingsBodyMax = 1024;
+constexpr size_t kSourcesBodyMax = 256;
 constexpr const char* kSessionCookie = "vx_session";
 
 class Router final : public net::HttpHandler {
@@ -149,6 +156,11 @@ struct AudioExtras {
 std::string audioJson(const audio::Snapshot& s, const char* stationName = nullptr, const AudioExtras* extra = nullptr);
 // GET /api/v2/settings (no secrets).
 std::string settingsJson(const Sources& src);
+// GET /api/v2/sources (M4f): active source, the available ones in UX-SRC-005 order and VoxOneBT
+// (state, metadata, route; counters only with `counters`, the WebSocket section leaves them out).
+// No MAC, no module or phone name.
+std::string sourcesJson(const Sources& src, bool counters = true);
+core::BtFacts btFacts(const Sources& src);
 // Shared by GET /api/v2/audio and the WebSocket state (one writer per object, M4b).
 class JsonWriter;
 void writeLevel(JsonWriter& w, const audio::LevelView& l, bool transition, const uint8_t* applied);

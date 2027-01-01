@@ -47,6 +47,16 @@ struct LocalInputPins {
   bool powerPullup;       // internal pull-up on POWER
 };
 
+// VoxOneBT module connector (M4f): PROTO2 UART (921600 8N1) and the module's I2S master output
+// into the S3 (I2S1 RX slave). All kNoPin: no connector, BT is never offered as a source.
+struct BtModulePins {
+  int8_t uartRx;  // S3 RX <- module TX
+  int8_t uartTx;  // S3 TX -> module RX
+  int8_t i2sBclk;
+  int8_t i2sWs;
+  int8_t i2sDin;
+};
+
 struct BoardDescriptor {
   const char* name;
   uint32_t psramBytes;  // PSRAM size the chip must report
@@ -54,6 +64,7 @@ struct BoardDescriptor {
   PanelSpec panel;
   I2sOut audioOut;  // no audio service yet (M3); part of the conflict check already
   LocalInputPins input;
+  BtModulePins btModule;
   // Catalog ids of devices physically fitted on this board (input to the capability catalog).
   const char* const* fitted;
   size_t fittedCount;

@@ -118,7 +118,8 @@ Odczyt stanu jest publiczny w sieci lokalnej (jak w M2b). Zapisy: endpointy admi
 `PUT`/`PATCH /api/v2/config/hardware` (M2c), lista stacji i sterowanie odtwarzaniem (M3b-2,
 sekcja „Radio”), ustawienia użytkownika (M4a, sekcja „Ustawienia użytkownika i poziom”). Lista
 stacji (z URL) jest dostępna tylko dla zalogowanego administratora. Od M4e administrator zmienia
-sieć Wi‑Fi (sekcja „Wi‑Fi i portal konfiguracji”). Brak OTA, restartu i zapisu innych kluczy przez sieć.
+sieć Wi‑Fi (sekcja „Wi‑Fi i portal konfiguracji”), od M4f wybiera źródło (sekcja „Źródła i
+VoxOneBT”). Brak OTA, restartu i zapisu innych kluczy przez sieć.
 
 | Metoda i ścieżka | Dostęp | Treść |
 |---|---|---|
@@ -139,7 +140,9 @@ sieć Wi‑Fi (sekcja „Wi‑Fi i portal konfiguracji”). Brak OTA, restartu i
 | `GET /api/v2/stations/search` | sesja | `?q=…[&country=CC]` start, `?id=N` odczyt; do 20 wyników z katalogu Radio Browser przez HTTPS z weryfikacją CA (sekcja „Wyszukiwarka stacji”, M4d) |
 | `PATCH /api/v2/stations/{id}` | sesja + CSRF | dowolny podzbiór `{"name","url","position"}` → `200` `changed`/`unchanged` |
 | `DELETE /api/v2/stations/{id}` | sesja + CSRF | `200`; `409 station_in_use`, gdy stacja gra lub czeka w kolejce |
-| `POST /api/v2/playback` | sesja + CSRF | `{"action":"play"[,"stationId":N]}`, `{"action":"play","searchId":N,"result":I}` (odsłuch wyniku bez zapisu, M4d), `stop`, `next`, `previous`, `browse`, `{"action":"select","stationId":N}`, `confirm`, `cancel`, `{"action":"volume","volume":0-100}`, `{"action":"mute","muted":true|false}` (sekcja „Radio”, M4a) |
+| `POST /api/v2/playback` | sesja + CSRF | `{"action":"play"[,"stationId":N]}`, `{"action":"play","searchId":N,"result":I}` (odsłuch wyniku bez zapisu, M4d), `stop`, `next`, `previous`, `browse`, `{"action":"select","stationId":N}`, `confirm`, `cancel`, `{"action":"volume","volume":0-100}`, `{"action":"mute","muted":true|false}` (sekcja „Radio”, M4a), `pause` (M4f: radio = `stop`, VoxOneBT = AVRCP PAUSE) |
+| `GET /api/v2/sources` | publiczny | aktywne i dostępne źródła, `switching`, `writable`, `bluetooth` (stan modułu VoxOneBT, metadane, trasa PCM, liczniki; `null` = obraz bez łącza) — sekcja „Źródła i VoxOneBT” (M4f) |
+| `PUT /api/v2/sources` | sesja + CSRF | `{"source":"radio"|"bluetooth"}` → `200` `changed`/`unchanged`, `active` |
 | `GET /api/v2/network` | sesja | sieć: `state`, `error`, `ip`, `rssi`, `ssid` (w użyciu), `saved`, `bench`, `change{…}`, `scan{…}`; nigdy hasło (sekcja „Wi‑Fi i portal konfiguracji”, M4e) |
 | `GET`/`POST /api/v2/network/scan` | sesja / sesja + CSRF | wynik skanu 2,4 GHz / start skanu (`202`) |
 | `PUT /api/v2/network/wifi` | sesja + CSRF | `{"ssid"[,"password"][,"open":true]}` → `202` `accepted` (zmiana z rollbackiem) albo `200` `unchanged` |
@@ -173,7 +176,11 @@ kolejka audio, wybór):
 
 | Kod | Status | Kiedy | `reason` |
 |---|---|---|---|
-| `unsupported_for_source` | 409 | `next`, `previous`, `browse`, `select`, `confirm`, `cancel` przy źródle bez listy (VoxOneBT, HA, brak źródła; UX-LST-006) | id źródła: `bluetooth`, `home_assistant`, `none` |
+| `unsupported_for_source` | 409 | `next`, `previous`, `browse`, `select`, `confirm`, `cancel` przy źródle bez listy (VoxOneBT, HA, brak źródła; UX-LST-006); od M4f także `play` ze `stationId` / wynikiem wyszukiwania, gdy aktywny jest VoxOneBT (najpierw jawny wybór radia) | id źródła: `bluetooth`, `home_assistant`, `none` |
+| `bt_not_connected` | 409 | `play`/`pause`/`stop` przy VoxOneBT bez połączonego telefonu (M4f) | — |
+| `bt_unavailable` | 409 / 503 | moduł nie odpowiada, jest niezgodny albo obraz nie ma łącza VoxOneBT (503) | — |
+| `source_unavailable` | 409 | `PUT /api/v2/sources`: źródło niewykryte (VoxOneBT) albo jeszcze niewdrożone (HA) | id źródła |
+| `source_busy` | 409 + `Retry-After: 1` | `PUT /api/v2/sources` w trakcie powrotu do radia (czekanie na opróżnienie toru BT) | — |
 | `unsupported_in_output_mode` | 409 | `volume` i `mute` w trybie LINE (UX-LVL-009) | `line` |
 | `no_media` | 409 | `play` bez `stationId`, gdy od startu nie odtworzono żadnej stacji albo została usunięta (UXD-039, UXD-059) | — |
 | `no_selection` | 409 | `confirm` bez otwartego wyboru (zamknięty, anulowany, po czasie powrotu) | — |
@@ -717,6 +724,85 @@ i `level_target=`. `VXAUDIO1 volume <0-100>` działa w skali użytkownika; w LIN
   i `INPUT edges <ms>:<linia><poziom> …`; gesty `rotl|rotr N`, `fastl|fastr N`, `click`, `double`, `long`, `pclick`, `pdouble`, `plong`,
   `hold MS`, `a|b|k|p MS`) — poziomy linii wstrzykiwane do tego samego silnika wejść.
 
+## Źródła i VoxOneBT (M4f)
+
+Jeden mechanizm wyboru źródła (`core/source_manager`) obsługuje urządzenie (UI Core, ekran
+ŹRÓDŁA), panel WWW i API. Kolejność Radio internetowe → VoxOneBT (dalej HA, DLNA, SD), bez
+zawijania. VoxOneBT jest na liście tylko wtedy, gdy płyta ma złącze modułu i moduł został
+rozpoznany jako zgodny (albo jest aktywnym źródłem) — bez pozycji zastępczej (UX-SRC-005).
+Połączenie telefonu nigdy nie przełącza źródła (UX-SRC-006); tylko jawny wybór. Rozłączenie
+telefonu lub utrata modułu zostawia VoxOneBT wybrane (trasa PCM się zamyka).
+
+**Moduł.** VoxOneBT (ESP32, A2DP Sink, repo `pimowo/VoxOneBT` ≥ 0.7.0) łączy się z MAIN przez
+UART protokołu 2 (921600 8N1, L0: RX15/TX16) i wysyła PCM jako master I2S (L0: BCLK1, WS2,
+DIN17 → I2S1 RX slave). `bt/bt_link` (czysty C++, testy hosta) składa linie z twardym limitem
+256 B, odrzuca linie z bajtami sterującymi, zbyt długie i niedokończone po 200 ms, liczy każde
+odrzucenie i niczego nie blokuje. Obecność nie zależy od poziomów linii: moduł jest obecny dopiero
+po pełnej migawce `STATUS_BEGIN … PROTO 2 … STATUS_END`. Sondowanie `GET_STATUS` co 500 ms przez
+4 s, potem co 5 s; rozpoznany moduł dostaje `PING`, 6 s ciszy = `lost`. Zgodny = `PROTO 2`
+z `CAPS PCM_UNITY_1 VOL_SESSION_1`; MAIN wysyła wtedy `PCM_UNITY 1` i uznaje moduł za gotowy
+dopiero, gdy migawka potwierdzi `PCM_UNITY 1`. Moduł 0.6.x (bez `PCM_UNITY_1`) jest `incompatible`
+i nie jest oferowany. Nazwa modułu, nazwa domyślna (zawierają sufiks MAC) i nazwa telefonu
+(`DEVICE`) nie są zapisywane ani publikowane.
+
+**Jedna warstwa głośności.** Z `PCM_UNITY 1` moduł wysyła PCM bez skalowania Absolute Volume
+telefonu; jedynym tłumieniem jest `level_control` + Gain biblioteki (ta sama krzywa co radio).
+Suwak telefonu (`VOL_PEER` bieżącej sesji) zmienia głośność MAIN tylko przy aktywnym VoxOneBT
+i wyjściu lokalnym; zmiany MAIN idą do telefonu (`SET_VOLUME_SESSION`, najwyżej co 150 ms, bez
+echa). W LINE telefon dostaje 127 i nie zmienia poziomu; MUTE i „Maksymalna głośność” działają
+jak dla radia.
+
+**Tor PCM (P13).** `audio/bt_rx_esp` odbiera I2S1 RX (DMA 6×480 ramek, pierścień 8192 ramek
+w PSRAM) wyłącznie w `AudioTask` biblioteki przez słaby hak `audio_external_pcm()` łatki P13:
+próbki idą do `SamplesBuff` → `playChunk()` (VU, EQ, Gain, I2S0 TX) — jeden właściciel DAC,
+jedno VU. `audio/pcm_feed` trzyma poziom kolejki wokół 40 ms za pierścieniem DMA (pominięcie
+albo powtórzenie jednej ramki najwyżej co 480 ramek: różnica kwarców), po przerwie ≥ 60 ms
+(PAUSE w telefonie) startuje od nowa z pełnym zapasem i nie liczy tego jako niedoboru I2S.
+Trasa otwiera się tylko przy aktywnym VoxOneBT, gotowym module, połączonym telefonie i
+częstotliwości 16–48 kHz; każda zmiana (44,1 ↔ 48 kHz, nowe połączenie) zamyka starą trasę
+z opróżnieniem kolejki i DMA. Radio → VoxOneBT: radio zatrzymuje się od razu (zapamiętany zamiar
+grania). VoxOneBT → radio: trasa zamyka się, a radio wznawia ostatnią stację (nowe połączenie
+LIVE) dopiero po potwierdzeniu opróżnienia przez `AudioTask` (najwyżej 300 ms) i tylko, jeśli
+grało przed przełączeniem. Obraz bez złącza lub bez modułu zachowuje się jak przed P13.
+
+**Sterowanie.** Przy aktywnym VoxOneBT `POST /api/v2/playback` `play` / `pause` (`stop` = PAUSE)
+idą do telefonu przez AVRCP (`200` `{"result":"accepted","source":"bluetooth"}`; stan wraca
+z telefonu); `next`/`previous`/`browse`/`select`/`confirm`/`cancel` oraz `play` ze stacją →
+`409 unsupported_for_source`. SOFT_STANDBY przy VoxOneBT wysyła PAUSE.
+
+`GET /api/v2/sources` (publiczny, jak `/api/v2/audio`):
+
+```json
+{"api":"voxone.v2","active":"bluetooth","switching":false,"writable":true,
+ "available":[{"id":"radio","name":"Radio internetowe","active":false},
+              {"id":"bluetooth","name":"VoxOneBT","active":true}],
+ "bluetooth":{"state":"playing","present":true,"compatible":true,"pcmUnity":true,"firmware":"0.7.0",
+   "protocol":2,"connected":true,"playing":true,"sampleRate":44100,"codec":null,"bitrate":null,
+   "artist":"…","title":"…","album":null,"metaSeq":7,"volumeSession":true,
+   "route":{"on":true,"applied":true,"sampleRate":44100},
+   "link":{"lines":…,"badLines":0,"overlong":0,"partialDrops":0,"unknown":0,"errors":0,"statusTimeouts":0,
+           "snapshots":…,"identifies":1,"reboots":0,"lost":0,"sent":…,"outDrops":0,"peerVolumes":…,"staleVolumes":0},
+   "stream":{"frames":…,"starts":1,"gaps":0,"drops":…,"repeats":…,"overflowFrames":0,"rxOverflows":0,"readErrors":0}}}
+```
+
+`state`: `absent`, `probing`, `boot`, `incompatible`, `ready` (bez telefonu), `connected`,
+`playing`, `paused`, `lost`. `codec` i `bitrate` są zawsze `null` (moduł ich nie podaje; bitrate
+nie jest wyliczany z częstotliwości). Metadane tylko przy połączonym telefonie; nowe połączenie,
+rozłączenie i restart modułu je czyszczą (`metaSeq` rośnie). `bluetooth` = `null`, gdy obraz nie
+ma łącza VoxOneBT.
+
+`PUT /api/v2/sources` `{"source":"radio"|"bluetooth"}` (sesja + CSRF) → `200`
+`{"result":"changed"|"unchanged","active":…}`; `400 invalid_request`, `409 source_unavailable`,
+`409 source_busy` + `Retry-After`, `503 sources_unavailable`. Zdarzenie konsoli
+`SOURCE select=<id> result=<changed|unchanged|unavailable|busy>`.
+
+Konsola: `BT service=<ready|failed|off> rx=… uart=rx15,tx16 baud=921600 i2s_rx=bclk1,ws2,din17 …`
+przy starcie, `BT route=<on|off> rate=… gen=…` przy każdej zmianie trasy i co 10 s
+`BTSTAT state= compatible= pcm_unity= proto= fw= source= connected= playing= rate= vol_session=
+route= applied= route_rate= frames= starts= gaps= drops= repeats= ovf_frames= rx_ovf= read_err=
+lines= bad= overlong= partial= unknown= err= status_timeouts= identifies= reboots= lost= sent=
+out_drops= peer_vol= stale_vol= link_stack_free=` — bez MAC, nazw i metadanych.
+
 ## WebSocket: kanał stanu (M4b)
 
 `firmware/net/ws_frame` (kodek RFC 6455), `firmware/net/ws_server` (tablica połączeń),
@@ -854,6 +940,7 @@ wznawia się od numeru). `rev` pozwala odrzucić stare dane, `seq` wykryć zgubi
 | `config` | dokument `GET /api/v2/config` (z `restartRequired`) | każdy zapis `hardware.cfg` |
 | `stations` | `count`, `max`, `load`, `changes` (liczba zapisów listy od startu), `list` (`"/api/v2/stations"`) | dodanie, zmiana, usunięcie, przestawienie stacji; nazwy i URL tylko przez `GET /api/v2/stations` (sesja) |
 | `system` | `firmware`, `build`, `board`, `uptimeS`, `heap{free,min}`, `network{state,rssi}` (dBm, `null` = brak) | co 10 s (czas pracy, sterta, RSSI); zmiana stanu sieci najpóźniej w tym cyklu |
+| `sources` (M4f) | dokument `GET /api/v2/sources` bez liczników `bluetooth.link` i `bluetooth.stream` | zmiana źródła, listy, stanu modułu lub telefonu, metadanych (`metaSeq`), trasy PCM |
 
 Sekcja niedostępna w obrazie (np. brak usługi audio) ma wartość `null`. W strumieniu nigdy nie
 ma: URL stacji, adresu IP, MAC, id sesji, tokenu CSRF, hasła, cookie ani logów.
@@ -988,14 +1075,15 @@ Usługa audio startuje, gdy efektywny `audio_out` = `pcm5102a` (mechanizm `svc.a
 domyślny dla `voxone-bench`); `audio_none` = brak usługi (`AUDIO service=off`,
 `services.audio_out = absent`).
 
-Biblioteka ESP32-audioI2S 4.0.1 + P0–P12 jest materializowana przy buildzie przez
+Biblioteka ESP32-audioI2S 4.0.1 + P0–P13 jest materializowana przy buildzie przez
 `scripts/audio_lib.py` (`audio_patchset.py apply` do `.pio/audioi2s`, ponowne użycie tylko przy
 zgodnym hashu drzewa z locka; bez pobierania z sieci). P10 zamienia komunikaty biblioteki o
 nieobsługiwanym `Content-Type` (HTML i nieznane typy; INFO/WARN) na `LOGE "unsupported content
 type"` widoczny przy `CORE_DEBUG_LEVEL=1` ([rejestr](../third_party/UPSTREAM-AUDIO.md)). P12
 wypełnia cały pierścień DMA I2S po starcie źródła i po każdym opróżnieniu kolejki (wcześniej
 biblioteka zostawiała zapas 0–3 buforów, przez co opóźnienia `AudioTask` dawały przerwy); koszt:
-do ok. 80 ms większego opóźnienia wyjścia raz przy starcie.
+do ok. 80 ms większego opóźnienia wyjścia raz przy starcie. P13 (M4f) dodaje wejście zewnętrznego
+PCM (VoxOneBT) do tego samego toru `playChunk()` — opis w sekcji „Źródła i VoxOneBT”.
 `firmware/audio/`:
 
 - `audio_engine` — czysta maszyna stanów z wstrzykiwanym zegarem:

@@ -32,6 +32,7 @@ export function show(node, visible) {
 const PATHS = {
   play: 'M8 5v14l11-7z',
   stop: 'M7 7h10v10H7z',
+  pause: 'M7 6h3v12H7zM14 6h3v12h-3z',
   prev: 'M7 6h2v12H7zm3.5 6 8.5 6V6z',
   next: 'M15 6h2v12h-2zm-1.5 6L5 18V6z',
   check: 'M9 16.2 4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z',

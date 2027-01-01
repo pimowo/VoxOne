@@ -15,3 +15,6 @@
     {"boot", 0xb2f6041f32cee42cull, 0x3ba42467f6412810ull},
     {"boot_demo", 0x40b263900d5a2eb7ull, 0xec9aa56659fd6545ull},
     {"goodbye", 0xc3a2bbcc12f9e135ull, 0xf9691992adafcf54ull},
+    {"player_bt_playing", 0xc6792ae00ebc89a2ull, 0x73e5938ec5120f81ull},
+    {"player_bt_waiting", 0x4244ca534461c4faull, 0x65f253f3b602d966ull},
+    {"player_bt_unavailable", 0xa149c80b686d8808ull, 0xcf5c0ce910301c38ull},

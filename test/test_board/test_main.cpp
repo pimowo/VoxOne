@@ -54,6 +54,23 @@ void test_bench_pinmap_matches_lab_wiring() {
   TEST_ASSERT_EQUAL_INT(39, b.input.key);
   TEST_ASSERT_EQUAL_INT(42, b.input.power);
   TEST_ASSERT_TRUE(b.input.activeLow);
+  TEST_ASSERT_EQUAL_INT(15, b.btModule.uartRx);
+  TEST_ASSERT_EQUAL_INT(16, b.btModule.uartTx);
+  TEST_ASSERT_EQUAL_INT(1, b.btModule.i2sBclk);
+  TEST_ASSERT_EQUAL_INT(2, b.btModule.i2sWs);
+  TEST_ASSERT_EQUAL_INT(17, b.btModule.i2sDin);
+}
+
+void test_bt_module_pins_are_checked() {
+  BoardDescriptor b = bench();
+  b.btModule.i2sDin = b.audioOut.dout;  // module PCM onto the DAC line
+  expect(BoardError::PinConflict, 4, "bt.i2s_din", b);
+  b = bench();
+  b.btModule.uartTx = 19;  // native USB
+  expect(BoardError::ReservedPin, 19, "bt.uart_tx", b);
+  b = bench();
+  b.btModule = {voxone::kNoPin, voxone::kNoPin, voxone::kNoPin, voxone::kNoPin, voxone::kNoPin};
+  expect(BoardError::None, voxone::kNoPin, nullptr, b);
 }
 
 void test_conflict_between_buses_is_rejected() {
@@ -120,6 +137,7 @@ int main() {
   RUN_TEST(test_bench_descriptor_is_valid);
   RUN_TEST(test_bench_pinmap_matches_lab_wiring);
   RUN_TEST(test_conflict_between_buses_is_rejected);
+  RUN_TEST(test_bt_module_pins_are_checked);
   RUN_TEST(test_optional_pin_conflict_is_rejected);
   RUN_TEST(test_input_pin_conflict_is_rejected);
   RUN_TEST(test_missing_required_pin_is_rejected);

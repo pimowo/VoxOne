@@ -45,6 +45,16 @@ enum class Screen : uint8_t { Boot, Player, Volume, Stations, Sources, Menu, Err
 const char* screenId(Screen s);
 
 // Copy of the services' state (taken under the owner's locks).
+// VoxOneBT as the active source (M4f), from the module link, the stream and SourceManager.
+enum class BtUiState : uint8_t {
+  Unavailable,  // module absent / lost / incompatible (the source stays selected)
+  Waiting,      // module ready, no phone connected
+  Connected,    // phone connected, no A2DP stream
+  Playing,
+  Paused,
+  Switching,    // SourceManager is moving the audio route
+};
+
 struct UiInput {
   // audio (AudioService snapshot)
   audio::State audioState = audio::State::Idle;
@@ -78,6 +88,9 @@ struct UiInput {
   // sources
   core::Source source = core::Source::Radio;
   std::vector<core::Source> sources{core::Source::Radio};  // available, UX-SRC-005 order
+  // VoxOneBT (only read while source == Bluetooth; artist/title above carry its AVRCP metadata)
+  BtUiState btState = BtUiState::Unavailable;
+  std::string album;            // AVRCP album, "" = none
   // network
   bool network = false;
   std::string ip;               // "" = unknown
@@ -144,7 +157,8 @@ struct ViewModel {
   // PLAYER
   std::string sourceName;     // "Radio internetowe"
   std::string sourceShort;    // "RADIO"
-  std::string station;        // "" = no station
+  std::string station;        // "" = no station: the renderer shows `placeholder`
+  std::string placeholder = "Brak stacji";  // radio; BT: "Brak telefonu" / "Brak metadanych"
   std::string artist;
   std::string title;
   std::string state;          // "Gra", "Łączenie…", "Zatrzymano", "Brak sieci", "Błąd: …"

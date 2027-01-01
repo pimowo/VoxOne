@@ -1,4 +1,4 @@
-"""Host test: vendored ESP32-audioI2S = upstream 4.0.1 + exactly P0-P12 (scripts/audio_patchset.py).
+"""Host test: vendored ESP32-audioI2S = upstream 4.0.1 + exactly P0-P13 (scripts/audio_patchset.py).
 
 Run: python3 -I -m unittest discover -s test/py -v
 """
@@ -6,6 +6,7 @@ Run: python3 -I -m unittest discover -s test/py -v
 import importlib.util
 import shutil
 import tempfile
+import re
 import unittest
 from pathlib import Path
 
@@ -31,13 +32,29 @@ class AudioPatchsetTest(unittest.TestCase):
             ap.verify(self.repo)
         self.assertIn(text, str(ctx.exception))
 
-    def test_repository_tree_is_4_0_1_plus_p0_p11(self):
+    def test_repository_tree_is_4_0_1_plus_p0_p13(self):
         ap.verify(REPO)
         lock = ap.load_lock(REPO)
         self.assertEqual(lock["tag"], "4.0.1")
         self.assertEqual(lock["commit"], "5bf339285bf681d8be2cc84a5f7529a12f2f7514")
         self.assertEqual([p["file"][:4] for p in lock["patches"]],
-                         [f"{i:04d}" for i in range(13)])
+                         [f"{i:04d}" for i in range(14)])
+
+    def test_p13_keeps_the_radio_path(self):
+        # VOX-GEN2-25 condition: without a strong hook the radio path is unchanged. P13 touches only
+        # Audio.cpp / Audio.h, removes exactly two upstream lines (the idle delay, kept at 50 ms
+        # while no external stream runs, and the VU "decoder only" test, extended by m_f_extPcm
+        # which only the external stream sets) and its weak default reports no stream.
+        text = (REPO / ap.PATCHES / "0013-external-pcm-input.patch").read_text()
+        files = re.findall(r"^\+\+\+ b/(\S+)", text, re.M)
+        self.assertEqual(sorted(set(files)), ["src/Audio.cpp", "src/Audio.h"])
+        removed = [l for l in text.splitlines() if l.startswith("-") and not l.startswith("---")]
+        self.assertEqual([l[1:].strip() for l in removed], ["if (m_decoder) {", "vTaskDelay(50);"])
+        self.assertIn("vTaskDelay(m_f_extPcm ? 2 : 50);", text)
+        self.assertIn("if (m_decoder || (m_f_extPcm && len)) {", text)
+        self.assertEqual(len(re.findall(r"m_f_extPcm = true", text)), 1)
+        self.assertRegex(text, r"weak\)\) size_t audio_external_pcm\([^)]*\) \{\n\+    \*sampleRate = 0;\n"
+                               r"\+    \*flush = false;\n\+    return 0;")
 
     def test_apply_writes_the_locked_tree(self):
         out = Path(self._tmp.name) / "out"
@@ -55,7 +72,7 @@ class AudioPatchsetTest(unittest.TestCase):
         self.assertRejected(patch.name)
 
     def test_extra_patch_is_rejected(self):
-        (self.repo / ap.PATCHES / "0013-extra.patch").write_text("")
+        (self.repo / ap.PATCHES / "0014-extra.patch").write_text("")
         self.assertRejected("patch directory")
 
     def test_missing_patch_is_rejected(self):

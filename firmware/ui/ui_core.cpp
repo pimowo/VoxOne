@@ -94,7 +94,35 @@ const char* errorText(audio::Error e) {
 
 }  // namespace
 
+namespace {
+
+const char* btStateText(BtUiState s) {
+  switch (s) {
+    case BtUiState::Unavailable: return "Moduł BT niedostępny";
+    case BtUiState::Waiting: return "Czekam na telefon";
+    case BtUiState::Connected: return "Połączono";
+    case BtUiState::Playing: return "Gra";
+    case BtUiState::Paused: return "Pauza";
+    case BtUiState::Switching: return "Przełączanie…";
+  }
+  return "";
+}
+
+ViewModel::Tone btTone(BtUiState s) {
+  switch (s) {
+    case BtUiState::Unavailable: return ViewModel::Tone::Error;
+    case BtUiState::Playing: return ViewModel::Tone::Ok;
+    case BtUiState::Switching: return ViewModel::Tone::Busy;
+    default: return ViewModel::Tone::Idle;
+  }
+}
+
+bool isBt(const UiInput& in) { return in.source == core::Source::Bluetooth; }
+
+}  // namespace
+
 std::string stateText(const UiInput& in) {
+  if (isBt(in)) return btStateText(in.btState);
   char buf[96];
   switch (in.audioState) {
     case audio::State::Idle: return "Zatrzymano";
@@ -121,6 +149,18 @@ std::string stateText(const UiInput& in) {
 }
 
 std::string formatText(const UiInput& in) {
+  if (isBt(in)) {
+    // A2DP: the codec is not reported by the module (null in the API); the rate is. "44,1 kHz".
+    if (in.sampleRate == 0) return in.codec;
+    const unsigned khz10 = static_cast<unsigned>((in.sampleRate + 50) / 100);
+    char rate[24];
+    if (khz10 % 10 == 0) {
+      std::snprintf(rate, sizeof(rate), "%u kHz", khz10 / 10);
+    } else {
+      std::snprintf(rate, sizeof(rate), "%u,%u kHz", khz10 / 10, khz10 % 10);
+    }
+    return in.codec.empty() ? std::string(rate) : in.codec + " · " + rate;
+  }
   if (in.codec.empty()) return "";
   if (in.bitrate == 0) return in.codec;
   char buf[48];
@@ -712,19 +752,29 @@ ViewModel UiCore::view(const UiInput& in, uint32_t nowMs) const {
   v.demo = in.demo;
   v.sourceName = sourceName(in.source);
   v.sourceShort = sourceShort(in.source);
-  v.station = in.station;
   v.artist = in.artist;
   v.title = in.title;
   v.state = stateText(in);
-  switch (in.audioState) {
-    case audio::State::Playing: v.tone = ViewModel::Tone::Ok; break;
-    case audio::State::Connecting:
-    case audio::State::Retrying:
-    case audio::State::WaitingNetwork: v.tone = ViewModel::Tone::Busy; break;
-    case audio::State::Error: v.tone = ViewModel::Tone::Error; break;
-    case audio::State::Idle: v.tone = ViewModel::Tone::Idle; break;
+  if (isBt(in)) {
+    // The station line carries the album; without one a placeholder (no stale radio station).
+    v.station = in.album;
+    const bool phone = in.btState == BtUiState::Connected || in.btState == BtUiState::Playing ||
+                       in.btState == BtUiState::Paused;
+    v.placeholder = phone ? "Brak metadanych" : "Brak telefonu";
+    v.tone = btTone(in.btState);
+    v.format = in.btState == BtUiState::Playing ? formatText(in) : "";
+  } else {
+    v.station = in.station;
+    switch (in.audioState) {
+      case audio::State::Playing: v.tone = ViewModel::Tone::Ok; break;
+      case audio::State::Connecting:
+      case audio::State::Retrying:
+      case audio::State::WaitingNetwork: v.tone = ViewModel::Tone::Busy; break;
+      case audio::State::Error: v.tone = ViewModel::Tone::Error; break;
+      case audio::State::Idle: v.tone = ViewModel::Tone::Idle; break;
+    }
+    v.format = in.audioState == audio::State::Playing ? formatText(in) : "";
   }
-  v.format = in.audioState == audio::State::Playing ? formatText(in) : "";
   v.volume = in.volume;
   v.muted = in.muted && !in.line;
   v.line = in.line;
@@ -826,6 +876,7 @@ std::string ViewModel::toText() const {
   if (screen == Screen::Player) {
     put("source", sourceName);
     put("station", station);
+    if (station.empty() && placeholder != "Brak stacji") put("placeholder", placeholder);
     put("artist", artist);
     put("title", title);
     put("state", state);

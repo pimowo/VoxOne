@@ -329,3 +329,32 @@ Gesty: tylko POWER‑DŁUGO → SOFT_STANDBY (`powerOnly`); enkoder i KEY nic ni
   „Wi‑Fi i portal konfiguracji”).
 - **Zostaje — PENDING OWNER:** czytelność nazwy i hasła na fizycznym ST7796S z odległości
   telefonu (kontrast koloru ostrzegawczego, grupowanie po 4) i SSD1322.
+
+## 13. Wdrożenie M4f (2.0.11): VoxOneBT jako źródło
+
+Drugie źródło po radiu. ŹRÓDŁA pokazuje listę z `SourceManager::available()` (Radio internetowe,
+VoxOneBT — tylko gdy moduł został rozpoznany jako zgodny albo jest aktywny); zatwierdzenie idzie
+przez `ServicePort::selectSource` → `SourceManager::select`, ten sam mechanizm co
+`PUT /api/v2/sources` ([GEN2_API.md](../GEN2_API.md) „Źródła i VoxOneBT”). Połączenie telefonu
+nie zmienia ekranu ani źródła.
+
+- **UiInput:** `btState` (`BtUiState`: Unavailable, Waiting, Connected, Playing, Paused,
+  Switching — `ui_services::btUiState` z widoku łącza i trasy PCM), `album`; `artist`/`title` to
+  metadane AVRCP tylko przy połączonym telefonie, `sampleRate` z A2DP. Pola radia (kodek,
+  bitrate, tytuł ICY) są dla VoxOneBT czyszczone; VU pochodzi z tego samego toru PCM biblioteki
+  (P13), więc skala i filtr są jak dla radia.
+- **PLAYER:** pasek stanu „Moduł BT niedostępny” (ton błędu), „Czekam na telefon”, „Połączono”,
+  „Gra” (ton OK), „Pauza”, „Przełączanie…” (ton zajętości); format tylko przy graniu: „44,1 kHz”
+  / „48 kHz” (kodek nieznany — nie jest zgadywany). Wiersz stacji pokazuje album, a bez niego
+  `ViewModel::placeholder`: „Brak metadanych” (telefon połączony) albo „Brak telefonu”; radio
+  zachowuje „Brak stacji”. Nic z radia (stacja, tytuł) nie zostaje na ekranie VoxOneBT.
+- **Gesty (UX_CONTRACT §3, źródło bez listy):** KLIK = PLAY/PAUSE do telefonu (AVRCP; stan wraca
+  z telefonu), obrót w trybie Nawigacja i DŁUGO w trybie Głośność = nakładka „Brak listy”,
+  DŁUGO w trybie Nawigacja = GŁOŚNOŚĆ, DWUKLIK = ŹRÓDŁA. Głośność, MUTE i LINE działają jak dla
+  radia (jedna warstwa tłumienia w MAIN; suwak telefonu przestawia głośność MAIN).
+- **Klatki golden:** `player_bt_playing`, `player_bt_waiting`, `player_bt_unavailable` w obu
+  prezentacjach; klatki radia bez zmian (`toText` dopisuje `placeholder=` tylko, gdy różni się
+  od „Brak stacji”).
+- **Zostaje — PENDING OWNER/HIL:** odbiór wyglądu ekranów VoxOneBT na ST7796S i SSD1322 z
+  prawdziwym telefonem; ikony źródeł w belce (poza M4f).
+

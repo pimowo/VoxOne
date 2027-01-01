@@ -6,7 +6,7 @@
 // updates until the new snapshot. Each section has `rev`, shared by all clients and only
 // growing: an update whose rev is not newer than the one held is a duplicate and is ignored.
 
-export const SECTIONS = ['audio', 'meter', 'level', 'selection', 'settings', 'config', 'stations', 'system'];
+export const SECTIONS = ['audio', 'meter', 'level', 'selection', 'settings', 'config', 'stations', 'system', 'sources'];
 
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isSeq = (v) => Number.isInteger(v) && v > 0;

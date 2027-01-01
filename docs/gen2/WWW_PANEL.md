@@ -210,6 +210,12 @@ pierwszy docelowy panel, jeszcze nie Stable.
   MUTE. Polecenie jest „w toku” do potwierdzenia przez urządzenie (`requests.applied`), bez
   stanu optymistycznego (WWW-004). W LINE kontrolki głośności i MUTE są ukryte i pokazany jest
   „LINE — stały poziom”.
+- [F] Źródło (2.0.11, M4f): przyciski dostępnych źródeł w „Teraz gra” (widoczne, gdy jest ich
+  więcej niż jedno; `PUT /api/v2/sources`, aktywne wyróżnione i nieaktywne do kliknięcia, zablokowane
+  w trakcie przełączania). Przy VoxOneBT: stan modułu/telefonu, album albo „Brak metadanych” /
+  „Brak telefonu”, „Artysta – Tytuł” z AVRCP, częstotliwość (kodek i bitrate nieznane — nie są
+  pokazywane), VU z urządzenia, PLAY/PAUZA do telefonu, PREV/NEXT wyłączone (źródło bez listy).
+  Dane z sekcji WebSocket `sources`; bez nazw urządzeń i MAC.
 - [F] Sekcja „Stacje” z zakładkami „Moje stacje” i „Wyszukaj” (`role=tablist`, strzałki,
   Home/End).
 - [F] Moje stacje (WWW-030): lista, odtwórz, dodaj, edytuj, usuń (z `409 station_in_use`),

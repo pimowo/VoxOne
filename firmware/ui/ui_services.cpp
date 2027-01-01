@@ -7,11 +7,26 @@
 namespace voxone::ui {
 
 namespace {
-constexpr core::Source kSource = core::Source::Radio;  // the only source in M5a
+
+core::BtFacts btFactsOf(const Services& s) {
+  if (s.bt == nullptr) return core::BtFacts{};
+  return bt::facts(s.bt->view(), s.bt->usable(), true);
+}
+
+}  // namespace
+
+BtUiState btUiState(const bt::LinkView& v, bool usable, const bt::StreamView& st) {
+  if (!usable) return BtUiState::Unavailable;
+  if (!v.connected) return BtUiState::Waiting;
+  if (st.route && !st.applied) return BtUiState::Switching;
+  if (v.state == bt::ModuleState::Playing) return BtUiState::Playing;
+  if (v.state == bt::ModuleState::Paused) return BtUiState::Paused;
+  return BtUiState::Connected;
 }
 
 UiInput buildInput(const Services& s, const audio::Snapshot& snap, const NetInfo& net) {
   UiInput in;
+  const core::Source kSource = s.sources != nullptr ? s.sources->active() : core::Source::Radio;
   in.audioState = snap.state;
   in.audioError = snap.error;
   in.audioCause = snap.cause;
@@ -29,7 +44,25 @@ UiInput buildInput(const Services& s, const audio::Snapshot& snap, const NetInfo
     in.title = t.title;
   }
   in.source = kSource;
-  in.sources = {kSource};
+  in.sources = s.sources != nullptr ? s.sources->available(btFactsOf(s)) : std::vector<core::Source>{kSource};
+  if (kSource == core::Source::Bluetooth) {
+    // The radio's media fields belong to the stopped radio; BT shows its own (VU: same PCM path).
+    in.codec.clear();
+    in.bitrate = 0;
+    in.artist.clear();
+    in.title.clear();
+    in.sampleRate = 0;
+    if (s.bt != nullptr) {
+      const bt::LinkView v = s.bt->view();
+      in.btState = btUiState(v, s.bt->usable(), s.bt->stream());
+      if (v.connected) {
+        in.artist = v.artist;
+        in.title = v.title;
+        in.album = v.album;
+        in.sampleRate = v.sampleRate;
+      }
+    }
+  }
   in.network = net.up;
   in.ip = net.ip;
   if (s.levels != nullptr) {
@@ -70,7 +103,18 @@ UiInput buildInput(const Services& s, const audio::Snapshot& snap, const NetInfo
 }
 
 // UX-PLY-009: playing (or on the way to it) -> stop; otherwise play the last station again.
+// VoxOneBT: AVRCP PLAY / PAUSE to the phone (its callbacks bring the state back).
 void ServicePort::playPause() {
+  if (active() == core::Source::Bluetooth) {
+    if (s_.bt == nullptr) {
+      last_ = "bt unavailable";
+      return;
+    }
+    const bool playing = s_.bt->view().state == bt::ModuleState::Playing;
+    const bt::CommandResult r = playing ? s_.bt->pause() : s_.bt->play();
+    last_ = std::string(playing ? "bt pause " : "bt play ") + bt::commandResultId(r);
+    return;
+  }
   if (s_.player == nullptr) {
     last_ = "playpause unavailable";
     return;
@@ -98,27 +142,27 @@ void ServicePort::volumeStep(int delta) {
 
 bool ServicePort::selectionOpen() {
   if (s_.player == nullptr) return false;
-  const radio::SelectOutcome r = s_.player->browse(kSource, now(), timeout());
+  const radio::SelectOutcome r = s_.player->browse(active(), now(), timeout());
   last_ = std::string("browse ") + radio::selectStatusId(r.status);
   return r.selection.open;
 }
 
 bool ServicePort::selectionMove(int dir) {
   if (s_.player == nullptr) return false;
-  const radio::SelectOutcome r = s_.player->move(kSource, dir, now(), timeout());
+  const radio::SelectOutcome r = s_.player->move(active(), dir, now(), timeout());
   last_ = std::string(dir < 0 ? "previous " : "next ") + radio::selectStatusId(r.status);
   return r.selection.open;
 }
 
 void ServicePort::selectionConfirm() {
   if (s_.player == nullptr) return;
-  const radio::PlayOutcome r = s_.player->confirm(kSource, now(), timeout());
+  const radio::PlayOutcome r = s_.player->confirm(active(), now(), timeout());
   last_ = std::string("confirm ") + radio::playStatusId(r.status);
 }
 
 void ServicePort::selectionCancel() {
   if (s_.player == nullptr) return;
-  const radio::SelectOutcome r = s_.player->cancel(kSource, now(), timeout());
+  const radio::SelectOutcome r = s_.player->cancel(active(), now(), timeout());
   last_ = std::string("cancel ") + radio::selectStatusId(r.status);
 }
 
@@ -139,7 +183,12 @@ void ServicePort::standby(bool on) {
 }
 
 void ServicePort::selectSource(core::Source s) {
-  last_ = std::string("source ") + core::sourceId(s) + " unsupported";  // one source in M5a
+  if (s_.sources == nullptr) {
+    last_ = std::string("source ") + core::sourceId(s) + " unsupported";
+    return;
+  }
+  const core::SelectResult r = s_.sources->select(s, btFactsOf(s_), now());
+  last_ = std::string("source ") + core::sourceId(s) + " " + core::selectResultId(r);
 }
 
 namespace {

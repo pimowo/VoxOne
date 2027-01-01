@@ -610,6 +610,82 @@ void test_state_and_format_texts() {
   TEST_ASSERT_EQUAL(ui::ViewModel::Tone::Busy, r.core.view(p, r.now).tone);
 }
 
+// M4f: VoxOneBT on PLAYER. State and tone from the link, format = the A2DP rate ("44,1 kHz"),
+// the station line = the album or a placeholder; never the radio's station, codec or title.
+void test_bt_player_texts() {
+  ui::UiInput in;
+  in.source = core::Source::Bluetooth;
+  in.sources = {core::Source::Radio, core::Source::Bluetooth};
+  in.station = "Radio A";  // the stopped radio's station: not shown for BT
+  in.codec = "";
+  const char* texts[] = {"Moduł BT niedostępny", "Czekam na telefon", "Połączono", "Gra", "Pauza", "Przełączanie…"};
+  for (int i = 0; i < 6; ++i) {
+    in.btState = static_cast<ui::BtUiState>(i);
+    TEST_ASSERT_EQUAL_STRING(texts[i], ui::stateText(in).c_str());
+  }
+  in.sampleRate = 44100;
+  TEST_ASSERT_EQUAL_STRING("44,1 kHz", ui::formatText(in).c_str());
+  in.sampleRate = 48000;
+  TEST_ASSERT_EQUAL_STRING("48 kHz", ui::formatText(in).c_str());
+  in.sampleRate = 0;
+  TEST_ASSERT_TRUE(ui::formatText(in).empty());
+  Rig r;
+  in.btState = ui::BtUiState::Waiting;
+  ui::ViewModel v = r.core.view(in, r.now);
+  TEST_ASSERT_TRUE(v.station.empty());
+  TEST_ASSERT_EQUAL_STRING("Brak telefonu", v.placeholder.c_str());
+  TEST_ASSERT_EQUAL_STRING("VoxOneBT", v.sourceName.c_str());
+  TEST_ASSERT_EQUAL(ui::ViewModel::Tone::Idle, v.tone);
+  TEST_ASSERT_NOT_NULL(std::strstr(v.toText().c_str(), "placeholder=Brak telefonu"));
+  in.btState = ui::BtUiState::Playing;
+  in.sampleRate = 44100;
+  v = r.core.view(in, r.now);
+  TEST_ASSERT_EQUAL_STRING("Brak metadanych", v.placeholder.c_str());
+  TEST_ASSERT_EQUAL_STRING("44,1 kHz", v.format.c_str());
+  TEST_ASSERT_EQUAL(ui::ViewModel::Tone::Ok, v.tone);
+  in.album = "Album";
+  v = r.core.view(in, r.now);
+  TEST_ASSERT_EQUAL_STRING("Album", v.station.c_str());
+  TEST_ASSERT_NULL(std::strstr(v.toText().c_str(), "placeholder="));
+  in.btState = ui::BtUiState::Paused;
+  TEST_ASSERT_TRUE(r.core.view(in, r.now).format.empty());
+  in.btState = ui::BtUiState::Unavailable;
+  TEST_ASSERT_EQUAL(ui::ViewModel::Tone::Error, r.core.view(in, r.now).tone);
+  // the radio keeps its placeholder (no toText line: radio goldens unchanged)
+  ui::UiInput radio;
+  v = r.core.view(radio, r.now);
+  TEST_ASSERT_EQUAL_STRING("Brak stacji", v.placeholder.c_str());
+  TEST_ASSERT_NULL(std::strstr(v.toText().c_str(), "placeholder="));
+}
+
+// UX contract for a source without a list: KLIK = PLAY/PAUSE, rotation / DŁUGO (Głośność) = "Brak
+// listy", Nawigacja: DŁUGO = GŁOŚNOŚĆ, DWUKLIK = ŹRÓDŁA.
+void test_bt_gestures() {
+  Rig r;
+  r.svc.source = core::Source::Bluetooth;
+  r.svc.sources = {core::Source::Radio, core::Source::Bluetooth};
+  r.act(Action::Click);
+  TEST_ASSERT_EQUAL_STRING("playpause", r.last().c_str());
+  r.act(Action::Long);
+  TEST_ASSERT_EQUAL(Screen::Player, r.core.screen());
+  TEST_ASSERT_EQUAL_STRING("Brak listy", r.core.view(r.svc.input(), r.now).overlay.c_str());
+  r.wait(2000);
+  r.svc.encoder = config::EncoderMode::Navigation;
+  r.act(Action::RotateRight);
+  TEST_ASSERT_EQUAL(Screen::Player, r.core.screen());
+  TEST_ASSERT_EQUAL_STRING("Brak listy", r.core.view(r.svc.input(), r.now).overlay.c_str());
+  r.wait(2000);
+  r.act(Action::Long);
+  TEST_ASSERT_EQUAL(Screen::Volume, r.core.screen());
+  r.act(Action::Long);
+  r.act(Action::DoubleClick);
+  TEST_ASSERT_EQUAL(Screen::Sources, r.core.screen());
+  TEST_ASSERT_EQUAL_STRING("AKTYWNE", r.core.view(r.svc.input(), r.now).footerRight.c_str());
+  r.act(Action::RotateLeft);
+  r.act(Action::Click);
+  TEST_ASSERT_EQUAL_STRING("source-RADIO", r.last().c_str());
+}
+
 void test_stream_title_split() {
   radio::StreamTitle t = radio::splitStreamTitle("Artysta - Tytuł - wersja");
   TEST_ASSERT_EQUAL_STRING("Artysta", t.artist.c_str());
@@ -841,6 +917,40 @@ std::vector<std::pair<std::string, ui::ViewModel>> scenes() {
   out.emplace_back("boot_demo", boot.view(d, 0));
   boot.showSystem(Screen::Goodbye, "", 0);
   out.emplace_back("goodbye", boot.view(r.svc.input(), 0));
+  // M4f: VoxOneBT on PLAYER (invented track; no phone name anywhere)
+  Rig b;
+  b.svc.source = core::Source::Bluetooth;
+  b.svc.sources = {core::Source::Radio, core::Source::Bluetooth};
+  ui::UiInput bt = b.svc.input();
+  bt.btState = ui::BtUiState::Playing;
+  bt.artist = "Zespół Przykładowy";
+  bt.title = "Utwór z telefonu";
+  bt.album = "Album przykładowy";
+  bt.sampleRate = 44100;
+  bt.codec.clear();
+  bt.bitrate = 0;
+  bt.vuLeft = 160;
+  bt.vuRight = 150;
+  for (int i = 0; i < 10; ++i) {
+    b.now += 33;
+    b.core.tick(bt, b.now);
+  }
+  out.emplace_back("player_bt_playing", b.core.view(bt, b.now));
+  ui::UiInput bw = bt;
+  bw.btState = ui::BtUiState::Waiting;
+  bw.artist.clear();
+  bw.title.clear();
+  bw.album.clear();
+  bw.sampleRate = 0;
+  bw.vuLeft = bw.vuRight = 0;
+  for (int i = 0; i < 100; ++i) {  // the VU falls back to rest
+    b.now += 33;
+    b.core.tick(bw, b.now);
+  }
+  out.emplace_back("player_bt_waiting", b.core.view(bw, b.now));
+  ui::UiInput bu = bw;
+  bu.btState = ui::BtUiState::Unavailable;
+  out.emplace_back("player_bt_unavailable", b.core.view(bu, b.now));
   return out;
 }
 
@@ -1451,6 +1561,8 @@ int main() {
   RUN_TEST(test_vu_filter);
   RUN_TEST(test_vu_deterministic_and_in_view);
   RUN_TEST(test_state_and_format_texts);
+  RUN_TEST(test_bt_player_texts);
+  RUN_TEST(test_bt_gestures);
   RUN_TEST(test_stream_title_split);
   RUN_TEST(test_scroll_restart_and_marquee);
   RUN_TEST(test_text_fit_and_utf8);

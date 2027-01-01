@@ -167,7 +167,7 @@ class WsHttpTest(unittest.TestCase):
         c2 = self.opened(s, auth[0], origin=None, protocols=None)
         self.assertIsNone(c2.protocol)
         self.assertEqual(c.mirror.state.keys(), {"audio", "meter", "level", "selection", "settings", "config",
-                                                 "stations", "system"})
+                                                 "stations", "system", "sources"})
         self.assertEqual(c.close(), 1000)
         self.assertEqual(c2.close(4000, "bye"), 4000)
         log = self.scan(s, [self.password, auth[0], auth[1]])

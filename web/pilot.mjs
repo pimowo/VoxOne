@@ -3,7 +3,7 @@
 // "pending" until the device applies their ticket. NEXT/PREV only move the selection (UXD-019,
 // UXD-038): the sound changes after "Zatwierdź".
 import { el, icon, iconButton, setText, show } from './dom.mjs';
-import { isPending, levelView, nowPlaying, selectionView, vuView } from './model.mjs';
+import { isPending, levelView, nowPlaying, selectionView, sourcesView, vuView } from './model.mjs';
 import { errorText } from './texts.mjs';
 
 const VOLUME_DEBOUNCE_MS = 150;
@@ -20,6 +20,7 @@ export function createPilot({ rest, toast }) {
   let dragging = false;
   let muteTicket = null;
   let muteBusy = false;
+  let sourceBusy = false;   // PUT /api/v2/sources in flight
 
   // --- commands ---------------------------------------------------------------------------
 
@@ -45,6 +46,17 @@ export function createPilot({ rest, toast }) {
         else if (body.action === 'stop') toast('Nic nie gra.');
       }
     }
+    render();
+  }
+
+  // M4f: an explicit source choice (a phone connecting never switches, UX-SRC-006).
+  async function selectSource(id) {
+    if (sourceBusy) return;
+    sourceBusy = true;
+    render();
+    const r = await rest.put('/api/v2/sources', { source: id });
+    sourceBusy = false;
+    if (!r.ok) toast(errorText(r.status, r.data, r.retryAfterS), true);
     render();
   }
 
@@ -86,6 +98,7 @@ export function createPilot({ rest, toast }) {
 
   function build(section) {
     ui.source = el('p', { class: 'np-source' });
+    ui.sources = el('div', { class: 'row-actions sources', id: 'sources', role: 'group', 'aria-label': 'Źródło' });
     ui.station = el('p', { class: 'np-station', id: 'np-station' });
     ui.title = el('p', { class: 'np-title', id: 'np-title' });
     ui.state = el('p', { class: 'np-state', id: 'np-state' });
@@ -98,8 +111,11 @@ export function createPilot({ rest, toast }) {
     ui.prev = iconButton('prev', 'Poprzednia pozycja — przesuwa wybór', {
       id: 'btn-prev', class: 'round', onclick: () => command({ action: 'previous' }, 'Przesuwam wybór') });
     ui.play = el('button', { type: 'button', id: 'btn-play', class: 'round big primary',
-      onclick: () => (nowPlaying(state).live ? command({ action: 'stop' }, 'Zatrzymuję')
-        : command({ action: 'play' }, 'Wznawiam')) });
+      onclick: () => {
+        const np = nowPlaying(state);
+        if (np.bt) return np.live ? command({ action: 'pause' }, 'Pauza w telefonie') : command({ action: 'play' }, 'PLAY w telefonie');
+        return np.live ? command({ action: 'stop' }, 'Zatrzymuję') : command({ action: 'play' }, 'Wznawiam');
+      } });
     ui.next = iconButton('next', 'Następna pozycja — przesuwa wybór', {
       id: 'btn-next', class: 'round', onclick: () => command({ action: 'next' }, 'Przesuwam wybór') });
     ui.pending = el('p', { class: 'pending', id: 'pending', role: 'status', 'aria-live': 'polite' });
@@ -135,7 +151,7 @@ export function createPilot({ rest, toast }) {
     section.replaceChildren(
       el('div', { class: 'section-head' }, el('h2', { id: 'h-pilot', text: 'Teraz gra' })),
       el('div', { class: 'grid-2' },
-        el('div', { class: 'card np' }, ui.source, ui.station, ui.title, ui.state, ui.error, ui.meta, ui.vu,
+        el('div', { class: 'card np' }, ui.sources, ui.source, ui.station, ui.title, ui.state, ui.error, ui.meta, ui.vu,
           el('div', { class: 'transport' }, ui.prev, ui.play, ui.next), ui.pending,
           el('p', { class: 'transport-note', text: 'Poprzednia/Następna tylko przesuwają wybór — dźwięk bez zmian do „Zatwierdź”.' })),
         el('div', { class: 'card' }, el('h3', { text: 'Poziom' }), ui.levelLocal, ui.levelLine)),
@@ -190,8 +206,14 @@ export function createPilot({ rest, toast }) {
     if (!ui.station) return;
     const np = nowPlaying(state);
     setText(ui.source, np.known ? np.source : null);
+    const src = sourcesView(state);
+    ui.sources.replaceChildren(...src.available.map((s) => el('button', {
+      type: 'button', class: s.active ? 'primary' : '', 'aria-pressed': String(s.active), 'data-source': s.id,
+      disabled: sourceBusy || src.switching || !src.writable || s.active,
+      onclick: () => selectSource(s.id), text: s.name })));
+    show(ui.sources, src.available.length > 1);
     if (np.known && np.station) setText(ui.station, np.station);
-    else setText(ui.station, np.known ? 'Nic nie gra' : 'Brak danych z urządzenia');
+    else setText(ui.station, np.known ? np.placeholder ?? 'Nic nie gra' : 'Brak danych z urządzenia');
     setText(ui.title, np.title ?? np.streamName ?? '');
     show(ui.title, Boolean(np.title || np.streamName));
     setText(ui.state, np.known ? np.stateText : null);
@@ -209,20 +231,22 @@ export function createPilot({ rest, toast }) {
     }
     // transport
     const live = Boolean(np.live);
-    ui.play.replaceChildren(icon(live ? 'stop' : 'play'));
-    const playLabel = live ? 'STOP' : 'PLAY — wznów ostatnią stację';
+    ui.play.replaceChildren(icon(live ? (np.bt ? 'pause' : 'stop') : 'play'));
+    const playLabel = np.bt ? (live ? 'PAUZA (telefon)' : 'PLAY (telefon)') : live ? 'STOP' : 'PLAY — wznów ostatnią stację';
     ui.play.setAttribute('aria-label', playLabel);
     ui.play.title = playLabel;
     ui.play.dataset.action = live ? 'stop' : 'play';
     const sel = selectionView(state);
     ui.play.disabled = busy || !np.known || (!live && !np.canResume);
-    ui.prev.disabled = busy || !np.known || (sel.open && sel.first);
-    ui.next.disabled = busy || !np.known || (sel.open && sel.last);
+    // VoxOneBT has no list: NEXT/PREV are unsupported_for_source (UX-PLY-008).
+    ui.prev.disabled = busy || !np.known || np.bt === true || (sel.open && sel.first);
+    ui.next.disabled = busy || !np.known || np.bt === true || (sel.open && sel.last);
     if (ticket !== null && !isPending(ticket, state)) {
       ticket = null;
       pendingLabel = '';
     }
-    ui.pending.textContent = pendingLabel || (!np.canResume && !live && np.known ? 'Wybierz stację w „Moich stacjach”.' : '');
+    ui.pending.textContent = pendingLabel || (!np.canResume && !live && np.known
+      ? (np.bt ? 'Połącz telefon z VoxOneBT (Bluetooth).' : 'Wybierz stację w „Moich stacjach”.') : '');
     // selection (pending choice, from the device)
     show(ui.sel, sel.open);
     if (sel.open) {

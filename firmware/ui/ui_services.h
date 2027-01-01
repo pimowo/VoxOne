@@ -11,7 +11,9 @@
 
 #include "audio/audio_engine.h"
 #include "audio/level_control.h"
+#include "bt/bt_control.h"
 #include "core/power_state.h"
+#include "core/source_manager.h"
 #include "net/wifi_manager.h"
 #include "radio/radio_player.h"
 #include "radio/station_store.h"
@@ -24,6 +26,8 @@ struct Services {
   const radio::StationStore* stations = nullptr;
   audio::LevelControl* levels = nullptr;
   core::PowerState* power = nullptr;         // nullptr = no SOFT_STANDBY
+  core::SourceManager* sources = nullptr;    // M4f: nullptr = the radio only
+  bt::Control* bt = nullptr;                 // M4f: nullptr = no VoxOneBT link in this image
   std::function<uint32_t()> clock;           // ms
 };
 
@@ -32,11 +36,14 @@ struct NetInfo {
   std::string ip;
 };
 
-// M5a: the radio is the only implemented source, so ŹRÓDŁA lists only it (no dummy entries).
+// ŹRÓDŁA lists what SourceManager offers (radio; VoxOneBT once identified), no dummy entries.
 UiInput buildInput(const Services& s, const audio::Snapshot& snap, const NetInfo& net);
 
 // M4e: NET_SETUP fields of UiInput from the Wi-Fi manager (the AP password for the panel only).
 void fillNetSetup(UiInput& in, const net::NetStatus& s, const net::ApCredentials& ap, const std::string& portalUrl);
+// BT state of PLAYER from the link and the PCM route.
+BtUiState btUiState(const bt::LinkView& v, bool usable, const bt::StreamView& st);
+
 // Polish status line of NET_SETUP; error / ok receive the tone.
 std::string netSetupText(const net::NetStatus& s, bool& error, bool& ok);
 
@@ -62,6 +69,7 @@ class ServicePort final : public UiPort {
  private:
   uint32_t now() const { return s_.clock ? s_.clock() : 0; }
   uint32_t timeout() const { return s_.levels != nullptr ? s_.levels->returnTimeoutMs() : 0; }
+  core::Source active() const { return s_.sources != nullptr ? s_.sources->active() : core::Source::Radio; }
   const Services& s_;
   std::function<audio::Snapshot()> snapshot_;
   std::string last_;

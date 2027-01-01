@@ -31,6 +31,12 @@
 //   [--wifi-delay-ms N] [--wifi-attempt-ms N] [--wifi-dhcp-ms N] [--wifi-boot-attempts N]
 //   [--wifi-boot-retry-ms N] [--wifi-ap-retry-ms N] [--wifi-handover-ms N] [--wifi-finish-ms N]
 //   [--wifi-scan-min-ms N] [--wifi-scan-ap-wait-ms N] [--wifi-change-delay-ms N] [--wifi-attempts N]
+// M4f: [--bt 1] the real SourceManager with a simulated VoxOneBT (SimBt: an identified 0.7.0
+//   module, unity PCM, the PCM route applied at once); [--bt-connect-ms N] a phone connects N ms
+//   after the start (0 = never), [--bt-disconnect-ms N] ... and disconnects N ms after the start
+//   (0 = never), [--bt-absent 1] no module answers (VoxOneBT not offered). The phone plays after
+//   PLAY and pauses after PAUSE; metadata and 44,1 kHz only while connected. "BT ..." on stderr.
+//   Without --bt, --source fixes the active source as before.
 #include <algorithm>
 #include <chrono>
 #include <csignal>
@@ -60,6 +66,8 @@
 #include "app/mechanisms.h"
 #include "auth/auth_service.h"
 #include "board/board.h"
+#include "bt/bt_control.h"
+#include "core/source_manager.h"
 #include "config/settings_store.h"
 #include "api/ws_feed.h"
 #include "net/http_server.h"
@@ -93,6 +101,82 @@ void randomFill(uint8_t* p, size_t n) {
   static std::random_device rd;  // host only; the device uses esp_fill_random
   for (size_t i = 0; i < n; ++i) p[i] = static_cast<uint8_t>(rd());
 }
+
+// Simulated VoxOneBT module + phone (M4f). Owned by the HTTP thread (the API lock of the device).
+class SimBt final : public voxone::bt::Control {
+ public:
+  bool absent = false;
+  uint32_t connectAt = 0;     // ms since start, 0 = never
+  uint32_t disconnectAt = 0;  // ms since start, 0 = never
+  voxone::core::Route route;
+
+  void tick(uint32_t now) {
+    const bool want = !absent && connectAt != 0 && now >= connectAt && (disconnectAt == 0 || now < disconnectAt);
+    if (want != connected_) {
+      connected_ = want;
+      playing_ = false;
+      ++connectionSeq_;
+      ++metaSeq_;
+      std::fprintf(stderr, "BT sim connected=%d\n", connected_ ? 1 : 0);
+    }
+  }
+  voxone::bt::LinkView view() const override {
+    voxone::bt::LinkView v;
+    if (absent) {
+      v.state = voxone::bt::ModuleState::Absent;
+      return v;
+    }
+    v.everSeen = v.compatible = v.pcmUnity = true;
+    v.proto = 2;
+    v.firmware = "0.7.0";
+    v.connected = connected_;
+    v.playing = connected_ && playing_;
+    v.state = !connected_ ? voxone::bt::ModuleState::Ready
+              : playing_  ? voxone::bt::ModuleState::Playing
+                          : voxone::bt::ModuleState::Paused;
+    if (connected_) {
+      v.sampleRate = 44100;
+      v.artist = "Zespół Przykładowy";
+      v.title = "Utwór z telefonu";
+      v.album = "Album przykładowy";
+    }
+    v.metaSeq = metaSeq_;
+    v.connectionSeq = connectionSeq_;
+    v.volumeSession = connected_;
+    return v;
+  }
+  voxone::bt::StreamView stream() const override {
+    voxone::bt::StreamView s;
+    s.route = route.on;
+    s.applied = true;
+    s.sampleRate = route.sampleRate;
+    return s;
+  }
+  bool usable() const override { return !absent; }
+  voxone::bt::CommandResult play() override { return transport(true); }
+  voxone::bt::CommandResult pause() override { return transport(false); }
+  voxone::bt::CommandResult setVolume(uint8_t absolute) override {
+    if (absent) return voxone::bt::CommandResult::NotReady;
+    if (!connected_) return voxone::bt::CommandResult::NotConnected;
+    std::fprintf(stderr, "BT sim volume=%u\n", static_cast<unsigned>(absolute));
+    return voxone::bt::CommandResult::Sent;
+  }
+  bool takePeerVolume(uint8_t&) override { return false; }
+  bool takeSessionStart() override { return false; }
+
+ private:
+  voxone::bt::CommandResult transport(bool play) {
+    if (absent) return voxone::bt::CommandResult::NotReady;
+    if (!connected_) return voxone::bt::CommandResult::NotConnected;
+    playing_ = play;
+    std::fprintf(stderr, "BT sim playing=%d\n", play ? 1 : 0);
+    return voxone::bt::CommandResult::Sent;
+  }
+  bool connected_ = false;
+  bool playing_ = false;
+  uint32_t connectionSeq_ = 0;
+  uint32_t metaSeq_ = 0;
+};
 
 uint32_t argValue(int argc, char** argv, const char* name, uint32_t def) {
   for (int i = 2; i + 1 < argc; ++i) {
@@ -318,6 +402,26 @@ int main(int argc, char** argv) {
                                       : sourceArg == "home_assistant" ? voxone::core::Source::HomeAssistant
                                       : sourceArg == "none"           ? voxone::core::Source::None
                                                                       : voxone::core::Source::Radio;
+  const bool btSim = argValue(argc, argv, "--bt", 0u) != 0;
+  SimBt simBt;
+  simBt.absent = argValue(argc, argv, "--bt-absent", 0u) != 0;
+  simBt.connectAt = argValue(argc, argv, "--bt-connect-ms", 0u);
+  simBt.disconnectAt = argValue(argc, argv, "--bt-disconnect-ms", 0u);
+  voxone::core::SourcePorts sourcePorts;
+  sourcePorts.radioActive = [&controller] {
+    const voxone::audio::State st = controller.snapshot().state;
+    return st == voxone::audio::State::Playing || st == voxone::audio::State::Connecting ||
+           st == voxone::audio::State::Retrying || st == voxone::audio::State::WaitingNetwork;
+  };
+  sourcePorts.radioStop = [&player] { player.stop(); };
+  sourcePorts.radioResume = [&player] { player.resume(); };
+  sourcePorts.route = [&simBt](const voxone::core::Route& r) {
+    simBt.route = r;
+    std::fprintf(stderr, "BT route=%s rate=%u gen=%u\n", r.on ? "on" : "off", r.sampleRate, r.generation);
+  };
+  sourcePorts.routeApplied = [](uint32_t) { return true; };
+  voxone::core::SourceManager sourceManager(std::move(sourcePorts));
+  auto activeSource = [&sourceManager, btSim, source] { return btSim ? sourceManager.active() : source; };
   std::atomic<bool> audioStop{false};
   std::thread audioOwner([&] {  // the host "audioCtl" task
     uint32_t lastTick = nowMs();
@@ -454,12 +558,14 @@ int main(int argc, char** argv) {
                                  &stations,
                                  &player,
                                  &levels,
-                                 [source] { return source; },
+                                 activeSource,
                                  &ws,
                                  &search,
                                  &power,
                                  wifiSim ? &netApi : nullptr,
-                                 voxone::api::findPortalAsset};
+                                 voxone::api::findPortalAsset,
+                                 btSim ? &sourceManager : nullptr,
+                                 btSim ? &simBt : nullptr};
   voxone::api::FeedConfig feedCfg;
   feedCfg.meterMs = argValue(argc, argv, "--ws-meter-ms", feedCfg.meterMs);
   feedCfg.systemMs = argValue(argc, argv, "--ws-system-ms", feedCfg.systemMs);
@@ -520,8 +626,12 @@ int main(int argc, char** argv) {
       wifi.tick(now);
     }
     levels.tick(now);
+    if (btSim) {
+      simBt.tick(now);
+      sourceManager.tick(voxone::bt::facts(simBt.view(), simBt.usable(), true), now);
+    }
     voxone::core::CloseReason why = voxone::core::CloseReason::None;
-    if (player.tick(source, now, levels.returnTimeoutMs(), &why)) {
+    if (player.tick(activeSource(), now, levels.returnTimeoutMs(), &why)) {
       std::fprintf(stderr, "RADIO selection closed reason=%s\n", voxone::core::closeReasonId(why));
     }
     search.tick(now);

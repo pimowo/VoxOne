@@ -142,11 +142,11 @@ void GrayRenderer::player(const ViewModel& vm) {
     c_.text(kR10, x, 9, fitText(kR10, st, kTextW - x - lw - 6), vm.tone == ViewModel::Tone::Error ? kText : kDim);
     c_.text(kR10, kTextW - lw, 9, level, vm.muted ? kText : kDim);
   }
-  if (region(kStationR, Key().add(vm.station).value(), kStationRect)) {
+  if (region(kStationR, Key().add(vm.station).add(vm.placeholder).value(), kStationRect)) {
     drew = true;
     c_.fill(kStationRect, kBlack);
     if (vm.station.empty()) {
-      c_.text(kB16, kM, 27, "Brak stacji", kDimmer);
+      c_.text(kB16, kM, 27, vm.placeholder, kDimmer);
     } else {
       c_.text(kB16, kM, 27, fitText(kB16, vm.station, kTextW - kM), kText);
     }

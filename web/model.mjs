@@ -6,12 +6,80 @@ import { audioErrorText, audioStateText, bitrateText, isLive, sampleRateText } f
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const text = (v) => (typeof v === 'string' && v.trim() !== '' ? v : null);
 
-const SOURCE = { radio: 'Radio', bluetooth: 'Bluetooth', home_assistant: 'Home Assistant', none: 'Brak źródła' };
+const SOURCE = { radio: 'Radio', bluetooth: 'VoxOneBT', home_assistant: 'Home Assistant', none: 'Brak źródła' };
+
+// M4f: VoxOneBT module states (GET /api/v2/sources, WS section "sources").
+const BT_STATE = {
+  absent: 'Moduł VoxOneBT nie wykryty', probing: 'Wykrywanie modułu…', boot: 'Uruchamianie modułu…',
+  incompatible: 'Moduł niezgodny (wymagany VoxOneBT 0.7.0 lub nowszy)', ready: 'Czekam na telefon',
+  connected: 'Połączono', playing: 'Gra', paused: 'Pauza', lost: 'Moduł VoxOneBT nie odpowiada',
+};
+
+// Sources from the device: the active one, the offered ones (UX-SRC-005 order) and the module.
+export function sourcesView(state) {
+  const s = isObj(state.sources) ? state.sources : null;
+  if (!s) return { known: false, active: 'radio', available: [], switching: false, writable: false, bt: null };
+  const available = Array.isArray(s.available)
+    ? s.available.filter((x) => isObj(x) && typeof x.id === 'string')
+      .map((x) => ({ id: x.id, name: typeof x.name === 'string' ? x.name : x.id, active: x.active === true }))
+    : [];
+  const b = isObj(s.bluetooth) ? s.bluetooth : null;
+  return {
+    known: true,
+    active: typeof s.active === 'string' ? s.active : 'radio',
+    available,
+    switching: s.switching === true,
+    writable: s.writable === true,
+    bt: b && {
+      state: typeof b.state === 'string' ? b.state : 'absent',
+      stateText: BT_STATE[b.state] ?? 'Stan nieznany',
+      connected: b.connected === true,
+      playing: b.playing === true && b.state === 'playing',
+      sampleRate: Number.isInteger(b.sampleRate) ? b.sampleRate : null,
+      artist: text(b.artist),
+      title: text(b.title),
+      album: text(b.album),
+      firmware: text(b.firmware),
+    },
+  };
+}
+
+// VoxOneBT as the active source: the phone's state and metadata, never the stopped radio's.
+function btNowPlaying(src) {
+  const b = src.bt;
+  const usable = b && !['absent', 'probing', 'boot', 'incompatible', 'lost'].includes(b.state);
+  const connected = Boolean(usable && b.connected);
+  const title = connected ? [b.artist, b.title].filter(Boolean).join(' – ') || null : null;
+  return {
+    known: true,
+    bt: true,
+    source: SOURCE.bluetooth,
+    station: connected ? b.album : null,
+    placeholder: connected ? 'Brak metadanych' : usable ? 'Brak telefonu' : 'Moduł niedostępny',
+    lastStation: null,
+    title,
+    streamName: null,
+    codec: null,
+    bitrate: null,
+    sampleRate: connected && b.playing ? sampleRateText(b.sampleRate) || null : null,
+    hls: false,
+    state: b ? b.state : 'absent',
+    stateText: b ? b.stateText : BT_STATE.absent,
+    errorText: null,
+    live: Boolean(connected && b.playing),
+    playing: Boolean(connected && b.playing),
+    connected,
+    canResume: connected,
+    temporary: false,
+  };
+}
 
 export function nowPlaying(state) {
   const a = isObj(state.audio) ? state.audio : null;
   const m = isObj(state.meter) ? state.meter : null;
   if (!a) return { known: false };
+  const src = sourcesView(state);
+  if (a.activeSource === 'bluetooth' || (src.known && src.active === 'bluetooth')) return btNowPlaying(src);
   const live = isLive(a);
   const station = text(a.stationName);
   return {
@@ -56,7 +124,8 @@ export function levelView(state) {
 export function vuView(state) {
   const m = isObj(state.meter) ? state.meter : null;
   const a = isObj(state.audio) ? state.audio : null;
-  if (!m || !isObj(m.vu) || !a || a.state !== 'playing') return null;
+  const bt = a && a.activeSource === 'bluetooth' && sourcesView(state).bt?.playing === true;
+  if (!m || !isObj(m.vu) || !a || (a.state !== 'playing' && !bt)) return null;
   const ch = (v) => (Number.isInteger(v) ? Math.max(0, Math.min(255, v)) / 255 : 0);
   return { left: ch(m.vu.left), right: ch(m.vu.right) };
 }

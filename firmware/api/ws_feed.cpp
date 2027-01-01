@@ -75,6 +75,8 @@ const char* StateFeed::sectionName(Section s) {
       return "stations";
     case System:
       return "system";
+    case SourceList:
+      return "sources";
     default:
       return "unknown";
   }
@@ -235,6 +237,10 @@ void StateFeed::build(Section s, uint32_t now, std::string& key, std::string& da
       return;
     case Config:
       data = configJson(src_);
+      key = data;
+      return;
+    case SourceList:
+      data = sourcesJson(src_, false);
       key = data;
       return;
     case Stations: {

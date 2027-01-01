@@ -638,7 +638,7 @@ void test_feed_hello_snapshot_and_updates() {
   TEST_ASSERT_EQUAL_STRING("1", fieldOf(c->texts[0], "protocol").c_str());
   const std::string& s = c->texts[1];
   TEST_ASSERT_EQUAL_STRING("snapshot", fieldOf(s, "type").c_str());
-  for (const char* sec : {"audio", "meter", "level", "selection", "settings", "config", "stations", "system"}) {
+  for (const char* sec : {"audio", "meter", "level", "selection", "settings", "config", "stations", "system", "sources"}) {
     TEST_ASSERT_TRUE_MESSAGE(s.find(std::string("\"") + sec + "\":") != std::string::npos, sec);
   }
   TEST_ASSERT_TRUE(s.find("\"stations\":null") != std::string::npos);  // no station store in this rig

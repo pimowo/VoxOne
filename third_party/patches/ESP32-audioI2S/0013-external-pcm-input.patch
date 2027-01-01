@@ -1,0 +1,112 @@
+VOXONE-P13 (VOX-GEN2-25, architect consent 2027-01-01): external PCM into the playChunk() path
+Base: tag 4.0.1 (5bf3392) + P0..P12.
+Cause: VoxOne M4f plays VoxOneBT (A2DP sink, I2S master TX, 16-bit stereo Philips) through MAIN's
+  PCM5102A. The library owns the only I2S TX channel (private m_i2s_tx_handle) and, while no
+  decoder exists, already plays whatever is in SamplesBuff through playChunk() (VU, EQ, volume
+  ramp/Gain, I2S write, P11/P12). There is no way to put PCM into that path from outside, so a
+  second I2S0 owner or a second volume/VU implementation would be needed.
+Change: performAudioTask(), no-decoder branch only: a weak hook audio_external_pcm() (AudioTask
+  context) may return PCM words for SamplesBuff (m_outBuff is the scratch, unused without a
+  decoder), the stream's sample rate (setSampleRate() in AudioTask, same as a decoder) and a
+  flush request (SamplesBuff reset + zeroI2Sbuff). At the start of an external stream
+  m_f_firstChunkCall is set, so playChunk() takes the P12 DMA lead and the mute flag from
+  setMute() (stopSong() left the ramp muted). While it runs the task sleeps 2 ticks instead of 50.
+  calculateVUlevel() measured only while a decoder exists (otherwise the VU falls): it now also
+  measures the external stream's samples (m_f_extPcm and samples present), so VoxOne has one VU.
+  Weak default: rate 0, no flush, 0 words -> no state change, the branch is as before (radio,
+  idle VU fade-out, 50-tick sleep; m_f_extPcm stays false). The decoder branch is not touched.
+Contract (VoxOne side, firmware/audio/bt_pcm*): the hook is only active while the radio engine is
+  stopped; a source switch first requests a flush and waits for the AudioTask acknowledgement.
+Cost: a function call per idle AudioTask iteration; during an external stream one wake-up per
+  ~3 ms on the AudioTask core.
+Test: host test/py/test_audio_patchset.py (series/lock); L0 HIL VOX-GEN2-25: radio regression
+  (P12 i2s_underrun_* counters unchanged), BT 44.1/48 kHz, underrun/overflow, no double attenuation.
+Removal: upstream offers an external PCM input, or VoxOne takes over the I2S TX channel.
+
+diff --git a/src/Audio.cpp b/src/Audio.cpp
+--- a/src/Audio.cpp
++++ b/src/Audio.cpp
+@@ -52,6 +52,12 @@ __attribute__((weak)) void audio_process_i2s(int32_t* outBuff, int16_t validSamp
+ __attribute__((weak)) void audio_process_raw_samples(int32_t* outBuff, int16_t validSamples) {
+     // Default: do nothing. User can provide their own implementation to process audio data.
+ }
++// VOXONE-P13: weak default, no external PCM stream
++__attribute__((weak)) size_t audio_external_pcm(int32_t* buff, size_t maxWords, size_t queuedWords, uint32_t* sampleRate, bool* flush) {
++    *sampleRate = 0;
++    *flush = false;
++    return 0;
++}
+ //-------------------------------------------------------------------------------------------------------------------
+ static bool IRAM_ATTR i2s_tx_sent_callback(i2s_chan_handle_t handle, i2s_event_data_t* event, void* user_ctx) {
+     Audio* audio = static_cast<Audio*>(user_ctx);
+@@ -6973,7 +6979,7 @@ void Audio::calculateVUlevel(int32_t* buff, size_t len) {
+     // Audio data available
+     //--------------------------------------------------------------------------------------------------
+ 
+-    if (m_decoder) {
++    if (m_decoder || (m_f_extPcm && len)) { // VOXONE-P13: an external PCM stream is measured like decoded audio
+         for (size_t i = 0; i < len / 2; i++) {
+ 
+             // Always stereo
+@@ -8610,13 +8616,38 @@ void Audio::performAudioTask() {
+         return;
+     } else {
+         gain_ramp();
++        // VOXONE-P13: external PCM (VoxOne: VoxOneBT over I2S1 RX) goes through the same SamplesBuff ->
++        // playChunk() path as decoded audio (VU, EQ, volume, I2S TX). With the weak default (rate 0,
++        // no flush) nothing below changes state and the branch behaves as before.
++        uint32_t extRate = 0;
++        bool     extFlush = false;
++        size_t   extWords = 0;
++        if (m_outBuff.valid()) {
++            extWords = audio_external_pcm(m_outBuff.get(), std::min(SamplesBuff.freeSpace(), m_outbuffSize), SamplesBuff.bufferFilled(), &extRate, &extFlush);
++            extWords &= ~static_cast<size_t>(1);
++        }
++        if (extFlush) { // stream stopped or switched: no stale samples
++            SamplesBuff.reset();
++            zeroI2Sbuff();
++            m_f_extPcm = false;
++        }
++        if (extRate) {
++            if (!m_f_extPcm) {
++                m_f_extPcm = true;
++                m_f_firstChunkCall = true; // playChunk(): P12 DMA lead, mute flag from setMute() (stopSong() muted the ramp)
++            }
++            if (extRate != m_i2s_items.sampleRate) setSampleRate(extRate);
++            if (extWords) SamplesBuff.write(m_outBuff.get(), extWords);
++        } else {
++            m_f_extPcm = false;
++        }
+         if (SamplesBuff.bufferFilled()) {
+             playChunk();
+         } else {
+             if (settings.VU_LEVEL) calculateVUlevel(dummy, 0);  // fade out
+             if (settings.SPECTRUM) calculateSpectrum(dummy, 0); // fade out
+         }
+-        vTaskDelay(50);
++        vTaskDelay(m_f_extPcm ? 2 : 50); // VOXONE-P13: external stream needs the DMA ring refilled in time (was 50)
+         return;
+     }
+ }
+diff --git a/src/Audio.h b/src/Audio.h
+--- a/src/Audio.h
++++ b/src/Audio.h
+@@ -38,6 +38,10 @@
+ extern __attribute__((weak)) void audio_process_raw_samples(int32_t* outBuff, int16_t validSamples);            // before volume, gain and equalizer, record audiodata
+ extern __attribute__((weak)) void audio_process_i2s(int32_t* outBuff, int16_t validSamples, bool* continueI2S); // after volume, gain and equalizer, send via BT
+ extern __attribute__((weak)) void audio_i2s_send_q_ovf();                                                       // VOXONE-P11: I2S TX queue overflow (underrun), ISR context, IRAM
++// VOXONE-P13: external PCM while no decoder exists (AudioTask): up to maxWords int32 words (L,R interleaved, 32-bit
++// scale) into buff; *sampleRate = rate of the external stream (0 = none), *flush = drop queued samples. queuedWords:
++// samples waiting for I2S. Weak default: no external stream (radio path unchanged).
++extern __attribute__((weak)) size_t audio_external_pcm(int32_t* buff, size_t maxWords, size_t queuedWords, uint32_t* sampleRate, bool* flush);
+ extern char                       audioI2SVers[];
+ class Decoder; // prototype
+ 
+@@ -642,6 +646,7 @@ class Audio {
+     bool       m_f_firstCacheSamplesCall = false; // InitSequence for cacheSamples
+     bool       m_f_first_vu_call = false;         // InitSequence for calculateVUlevel
+     bool       m_f_firstChunkCall = false;        // InitSequence for playChunk
++    bool       m_f_extPcm = false;                // VOXONE-P13: external PCM stream active (AudioTask only)
+     bool       m_f_first_fft_call = false;        // InitSequence for calculateSpectrum
+     bool       m_f_ID3v1TagFound = false;         // ID3v1 tag found
+     bool       m_f_chunked = false;               // Station provides chunked transfer

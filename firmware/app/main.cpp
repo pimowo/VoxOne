@@ -1,6 +1,6 @@
 // VoxOne GEN2 boot image (M2b): platform facts, board check, data partition, hardware config and
 // capability catalog, ST7796S orientation test pattern, read-only HTTP API v2 + "Sprzęt" page.
-// M3a: AudioService (ESP32-audioI2S 4.0.1+P0-P12, PCM5102A) plays one HTTP stream on request;
+// M3a: AudioService (ESP32-audioI2S 4.0.1+P0-P13, PCM5102A) plays one HTTP stream on request;
 // no input, menu or write path over the network. Wi-Fi only on voxone-bench, from credentials
 // given on the USB console into RAM for one boot (net/bench_provisioning.h); bench audio
 // control on the same console (audio/bench_audio_commands.h).
@@ -40,6 +40,7 @@
 #include <cstdio>
 #include <cstring>
 #include <functional>
+#include <atomic>
 #include <string>
 #include <vector>
 
@@ -53,13 +54,17 @@
 #include "audio/level_control.h"
 #include "auth/auth_service.h"
 #include "auth/crypto_esp.h"
+#include "audio/bt_rx_esp.h"
 #include "app/version.h"
 #include "board/board.h"
 #include "board/board_check.h"
+#include "bt/bt_link_esp.h"
+#include "bt/volume_sync.h"
 #include "config/settings_store.h"
 #include "config/user_settings.h"
 #include "core/power_state.h"
 #include "core/selection_session.h"
+#include "core/source_manager.h"
 #include "drivers/st7796s.h"
 #include "input/input_esp.h"
 #include "net/bench_provisioning.h"
@@ -130,6 +135,10 @@ bool gSntpReported = false;
 uint32_t gNextHousekeepingMs = 0;
 voxone::api::ServiceStates gServices{"absent", "absent", "absent", "absent"};
 voxone::api::Sources* gApi = nullptr;
+// M4f: the one source mechanism (device, WWW, API) and the VoxOneBT link (nullptr = not wired).
+voxone::core::SourceManager* gSourceMgr = nullptr;
+voxone::bt::Control* gBt = nullptr;
+voxone::bt::VolumeSync gVolumeSync;
 voxone::auth::AuthService* gAuth = nullptr;
 SemaphoreHandle_t gApiMutex = nullptr;  // request handling vs. factory reset and the UI frame
 TaskHandle_t gHttpTask = nullptr;
@@ -1330,6 +1339,38 @@ bool benchUiCommand(const char* line, size_t len) {
   return true;
 }
 
+#if VOXONE_BENCH_AUDIO_CONTROL
+// M4f level measurement (bench image only): `VXBT1 level` -> `BTLEVEL in=L,R out=L,R` = peak
+// sample magnitude (16-bit units) before and after the library's volume stage since the last
+// read; `VXBT1 stat` -> a BTSTAT line now. One attenuation stage = `in` does not follow the
+// volume (the module sends unity PCM), `out` follows the MAIN curve.
+}  // namespace
+namespace voxone::audio {
+extern std::atomic<uint32_t> gBenchPeak[4];
+}
+void printBtStat();  // after setup(), next to the other status lines
+namespace {
+bool benchBtCommand(const char* line, size_t len) {
+  const std::string l(line, len);
+  if (l == "VXBT1 level") {
+    uint32_t p[4];
+    for (int i = 0; i < 4; ++i) p[i] = voxone::audio::gBenchPeak[i].exchange(0);
+    Serial.printf("BTLEVEL in=%lu,%lu out=%lu,%lu\n", static_cast<unsigned long>(p[0]), static_cast<unsigned long>(p[1]),
+                  static_cast<unsigned long>(p[2]), static_cast<unsigned long>(p[3]));
+    return true;
+  }
+  if (l == "VXBT1 stat") {
+    if (gBt != nullptr) {
+      printBtStat();
+    } else {
+      Serial.printf("BTSTAT state=off\n");
+    }
+    return true;
+  }
+  return false;
+}
+#endif
+
 bool benchOtherCommand(const char* line, size_t len) {
   if (factoryResetCommand(line, len)) return true;
   if (benchHttpStatCommand(line, len)) return true;
@@ -1340,6 +1381,7 @@ bool benchOtherCommand(const char* line, size_t len) {
   if (benchInputCommand(line, len)) return true;
 #if VOXONE_BENCH_AUDIO_CONTROL
   if (benchAudioCommand(line, len)) return true;
+  if (benchBtCommand(line, len)) return true;
 #endif
   return benchNetCommand(line, len);
 }
@@ -1477,7 +1519,7 @@ void setup() {
     voxone::audio::ServiceConfig acfg;
     acfg.initialVolume = levels.view().output;
     audioUp = voxone::audio::begin(gBoard.audioOut, acfg, networkUp, printLine);
-    Serial.printf("AUDIO service=%s lib=ESP32-audioI2S-4.0.1+P0-P12 i2s=bclk%d,lrck%d,dout%d audio_task_core=%u "
+    Serial.printf("AUDIO service=%s lib=ESP32-audioI2S-4.0.1+P0-P13 i2s=bclk%d,lrck%d,dout%d audio_task_core=%u "
                   "audio_task_stack=%d ctl_core=%u volume=%u\n",
                   audioUp ? "ready" : "failed", gBoard.audioOut.bclk, gBoard.audioOut.lrck, gBoard.audioOut.dout,
                   static_cast<unsigned>(acfg.audioTaskCore), AUDIO_TASK_STACK_SIZE,
@@ -1525,8 +1567,61 @@ void setup() {
   gUiServices.stations = &stations;
   gUiServices.levels = &levels;
   gUiServices.power = &gPower;
+  // VoxOneBT (M4f): only with the audio service (the library owns the DAC and the one gain) and
+  // a module connector on the board; whether a module answers is the link's probe.
+  {
+    const voxone::BtModulePins& bp = gBoard.btModule;
+    const bool wired = bp.uartRx != voxone::kNoPin && bp.uartTx != voxone::kNoPin && bp.i2sBclk != voxone::kNoPin &&
+                       bp.i2sWs != voxone::kNoPin && bp.i2sDin != voxone::kNoPin;
+    bool rxUp = false;
+    bool linkUp = false;
+    if (check.error == voxone::BoardError::None && audioUp && wired) {
+      rxUp = voxone::audio::btrx::begin({bp.i2sBclk, bp.i2sWs, bp.i2sDin});
+      linkUp = rxUp && voxone::bt::esp::begin({bp.uartRx, bp.uartTx});
+    }
+    if (linkUp) gBt = &voxone::bt::esp::control();
+    Serial.printf("BT service=%s rx=%s rx_err=%d uart=rx%d,tx%d baud=%lu i2s_rx=bclk%d,ws%d,din%d dma=%lux%lu "
+                  "ring_frames=%lu link_stack=%lu\n",
+                  linkUp ? "ready" : (wired && audioUp ? "failed" : "off"), rxUp ? "ready" : "off",
+                  voxone::audio::btrx::lastError(), bp.uartRx, bp.uartTx,
+                  static_cast<unsigned long>(voxone::bt::esp::kBaud), bp.i2sBclk, bp.i2sWs, bp.i2sDin,
+                  static_cast<unsigned long>(voxone::audio::btrx::kDmaDesc),
+                  static_cast<unsigned long>(voxone::audio::btrx::kDmaFrames),
+                  static_cast<unsigned long>(voxone::audio::btrx::kRingFrames),
+                  static_cast<unsigned long>(voxone::bt::esp::kTaskStack));
+  }
+  {
+    voxone::core::SourcePorts ports;
+    ports.radioActive = [] {
+      if (!voxone::audio::started()) return false;
+      const voxone::audio::State st = voxone::audio::snapshot().state;
+      return st == voxone::audio::State::Playing || st == voxone::audio::State::Connecting ||
+             st == voxone::audio::State::Retrying || st == voxone::audio::State::WaitingNetwork;
+    };
+    ports.radioStop = [] {
+      if (gPlayer != nullptr) gPlayer->stop();
+    };
+    ports.radioResume = [] {
+      if (gPlayer != nullptr) gPlayer->resume();
+    };
+    ports.route = [](const voxone::core::Route& r) {
+      voxone::audio::btrx::request(r);
+      Serial.printf("BT route=%s rate=%lu gen=%lu\n", r.on ? "on" : "off", static_cast<unsigned long>(r.sampleRate),
+                    static_cast<unsigned long>(r.generation));
+    };
+    ports.routeApplied = [](uint32_t gen) { return voxone::audio::btrx::applied(gen); };
+    static voxone::core::SourceManager sourceMgr(std::move(ports));
+    gSourceMgr = &sourceMgr;
+  }
+  gUiServices.sources = gSourceMgr;
+  gUiServices.bt = gBt;
   gPower.setHooks({[](uint32_t now) {
                      if (gLevels != nullptr) gLevels->standby(now);  // last volume saved, MUTE off
+                     // VoxOneBT active: the phone pauses (AVRCP); the output ramps to 0 below.
+                     if (gBt != nullptr && gSourceMgr != nullptr &&
+                         gSourceMgr->active() == voxone::core::Source::Bluetooth) {
+                       gBt->pause();
+                     }
                      if (voxone::audio::started()) voxone::audio::requestLevel(0, false);  // ramp to silence
                      gStandbyStopAtMs = (now + kStandbyStopDelayMs) | 1u;
                      Serial.printf("POWER state=standby cause=%s\n", voxone::core::powerCauseId(gPower.lastCause()));
@@ -1599,12 +1694,14 @@ void setup() {
                                   &stations,
                                   &player,
                                   &levels,
-                                  [] { return voxone::core::Source::Radio; },
+                                  [] { return gSourceMgr != nullptr ? gSourceMgr->active() : voxone::core::Source::Radio; },
                                   gAuth != nullptr ? &ws : nullptr,  // the stream needs a session
                                   &search,
                                   &gPower,
                                   &netApi,
-                                  voxone::api::findPortalAsset};
+                                  voxone::api::findPortalAsset,
+                                  gSourceMgr,
+                                  gBt};
   gApi = &api;
   {
     ApiLock lock;
@@ -1693,6 +1790,39 @@ void printNetStat(uint32_t now) {
                 voxone::net::esp::rssi());
 }
 
+// BTSTAT (M4f): every 10 s with STATUS. Module state and counters only: no MAC, no names.
+void printBtStat() {
+  const voxone::bt::LinkView v = gBt->view();
+  const voxone::bt::StreamView s = gBt->stream();
+  const voxone::bt::LinkCounters& c = v.counters;
+  const char* active = "radio";
+  {
+    ApiLock lock(pdMS_TO_TICKS(20));
+    if (lock.held() && gSourceMgr != nullptr) active = voxone::core::sourceId(gSourceMgr->active());
+  }
+  Serial.printf("BTSTAT state=%s compatible=%d pcm_unity=%d proto=%u fw=%s source=%s connected=%d playing=%d rate=%lu "
+                "vol_session=%d route=%d applied=%d route_rate=%lu frames=%llu starts=%lu gaps=%lu drops=%lu repeats=%lu "
+                "ovf_frames=%lu rx_ovf=%lu read_err=%lu lines=%lu bad=%lu overlong=%lu partial=%lu unknown=%lu err=%lu "
+                "status_timeouts=%lu identifies=%lu reboots=%lu lost=%lu sent=%lu out_drops=%lu peer_vol=%lu "
+                "stale_vol=%lu link_stack_free=%lu\n",
+                voxone::bt::moduleStateId(v.state), v.compatible ? 1 : 0, v.pcmUnity ? 1 : 0,
+                static_cast<unsigned>(v.proto), v.firmware.empty() ? "-" : v.firmware.c_str(), active,
+                v.connected ? 1 : 0, v.playing ? 1 : 0, static_cast<unsigned long>(v.sampleRate), v.volumeSession ? 1 : 0,
+                s.route ? 1 : 0, s.applied ? 1 : 0, static_cast<unsigned long>(s.sampleRate),
+                static_cast<unsigned long long>(s.frames), static_cast<unsigned long>(s.starts),
+                static_cast<unsigned long>(s.gaps), static_cast<unsigned long>(s.drops),
+                static_cast<unsigned long>(s.repeats), static_cast<unsigned long>(s.overflowFrames),
+                static_cast<unsigned long>(s.rxOverflows), static_cast<unsigned long>(s.readErrors),
+                static_cast<unsigned long>(c.lines), static_cast<unsigned long>(c.badLines),
+                static_cast<unsigned long>(c.overlong), static_cast<unsigned long>(c.partialDrops),
+                static_cast<unsigned long>(c.unknown), static_cast<unsigned long>(c.errors),
+                static_cast<unsigned long>(c.statusTimeouts), static_cast<unsigned long>(c.identifies),
+                static_cast<unsigned long>(c.reboots), static_cast<unsigned long>(c.lost),
+                static_cast<unsigned long>(c.sent), static_cast<unsigned long>(c.outDrops),
+                static_cast<unsigned long>(c.peerVolumes), static_cast<unsigned long>(c.staleVolumes),
+                static_cast<unsigned long>(voxone::bt::esp::taskStackFree()));
+}
+
 // Debounced last-volume write and the selection timeout, under the API lock (the stores are
 // owned by the request handler); skipped for this round while a request (e.g. a KDF) holds it.
 void housekeeping(uint32_t now) {
@@ -1703,8 +1833,21 @@ void housekeeping(uint32_t now) {
   now = millis();  // the round's time predates the UI frame, console commands and HTTP requests
   gLevels->tick(now);
   if (gSearch != nullptr) gSearch->tick(now);  // drops expired results
+  const voxone::core::Source active = gSourceMgr != nullptr ? gSourceMgr->active() : voxone::core::Source::Radio;
+  if (gSourceMgr != nullptr) {
+    const voxone::core::BtFacts f =
+        gBt != nullptr ? voxone::bt::facts(gBt->view(), gBt->usable(), true) : voxone::core::BtFacts{};
+    gSourceMgr->tick(f, now);
+  }
+  if (gBt != nullptr) {
+    // Phone volume <-> MAIN volume (one attenuation: level control; the module sends unity PCM).
+    const voxone::audio::LevelView lv = gLevels->view();
+    const voxone::bt::VolumeSync::Result r = gVolumeSync.tick(*gBt, active == voxone::core::Source::Bluetooth,
+                                                              !lv.volumeAdjustable, lv.volume, now);
+    if (r.apply) gLevels->setVolume(r.percent, now);
+  }
   voxone::core::CloseReason why = voxone::core::CloseReason::None;
-  if (gPlayer != nullptr && gPlayer->tick(voxone::core::Source::Radio, now, gLevels->returnTimeoutMs(), &why)) {
+  if (gPlayer != nullptr && gPlayer->tick(active, now, gLevels->returnTimeoutMs(), &why)) {
     char line[64];
     std::snprintf(line, sizeof(line), "RADIO selection closed reason=%s", voxone::core::closeReasonId(why));
     printLine(line);
@@ -1801,6 +1944,7 @@ void loop() {
                       static_cast<unsigned long>(lv.lastSaveFailures), static_cast<unsigned long>(gLevels->writes()));
       }
     }
+    if (gBt != nullptr) printBtStat();
     gNextStatusMs += kStatusPeriodMs;
   }
   delay(5);

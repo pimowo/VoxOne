@@ -6,6 +6,47 @@ kodu jest w pliku [VERSION](VERSION); każdy wpis ma tag git o tej samej nazwie.
 
 ## [Unreleased]
 
+## [2.0.11] - 2027-01-01
+
+Wersja rozwojowa (VOX-GEN2-25, M4f): VoxOneBT jako drugie źródło audio GEN2 (UART PROTO2 + I2S RX,
+jeden tor wyjścia i jedna warstwa głośności). Nadal etap rozwojowy, nie wydanie Stable. Wymaga
+VoxOneBT 0.7.0 (`PCM_UNITY_1`); moduł 0.6.x jest rozpoznawany jako niezgodny i nie jest oferowany.
+HIL_PLACEHOLDER
+
+### Added
+
+- Łącze VoxOneBT (`firmware/bt/bt_link`, `bt_link_esp`): UART1 921600 8N1 (L0: RX15/TX16),
+  własne zadanie z pierścieniami RX/TX, składanie linii z limitem 256 B i timeoutem 200 ms,
+  odrzucanie śmieci bez blokowania, obecność dopiero po pełnej migawce `PROTO 2`, sondowanie
+  500 ms/5 s, `PING`, utrata po 6 s; zgodność = `PCM_UNITY_1` + `VOL_SESSION_1`, potem
+  `PCM_UNITY 1` potwierdzony migawką. Nazwy modułu i telefonu nie są zapisywane.
+- Tor PCM VoxOneBT → PCM5102A: I2S1 RX slave (L0: BCLK1, WS2, DIN17), pierścień 8192 ramek
+  w PSRAM, `audio/pcm_feed` (zapas 40 ms za pierścieniem DMA, korekta dryfu zegarów jedną ramką,
+  ponowny start po pauzie bez liczenia niedoboru), dynamiczne 44,1/48 kHz.
+- Lokalna łatka ESP32-audioI2S **P13** (`0013-external-pcm-input.patch`, zgoda architekta):
+  słaby hak `audio_external_pcm()` w gałęzi bez dekodera wkłada PCM do `SamplesBuff` →
+  `playChunk()` (VU, EQ, Gain, I2S0) i liczy VU także dla strumienia zewnętrznego; bez haka
+  (obraz bez VoxOneBT) zachowanie jak po P12. Rejestr, lock i test integralności zaktualizowane.
+- `core/source_manager`: jeden wybór źródła dla urządzenia, WWW i API (Radio → VoxOneBT, bez
+  zawijania); połączenie telefonu nie przełącza; radio zatrzymywane przy wyborze BT i wznawiane
+  po powrocie dopiero po opróżnieniu toru BT; rozłączenie zostawia BT wybrane.
+- `bt/volume_sync`: suwak telefonu ↔ głośność MAIN (Absolute Volume sesji), w LINE telefon
+  dostaje 127; MUTE i „Maksymalna głośność” działają dla BT.
+- API: `GET`/`PUT /api/v2/sources`, sekcja WebSocket `sources`, `pause` w `POST /api/v2/playback`,
+  kody `bt_not_connected`, `bt_unavailable`, `source_unavailable`, `source_busy`,
+  `sources_unavailable`; konsola `BT service=…`, `BT route=…`, `SOURCE select=…`, `BTSTAT` co 10 s.
+- UI: ŹRÓDŁA z VoxOneBT, PLAYER BT (stan modułu/telefonu, album albo „Brak metadanych” /
+  „Brak telefonu”, „44,1 kHz”), KLIK = PLAY/PAUSE do telefonu, „Brak listy”; panel WWW: przyciski
+  źródeł, stan i metadane BT, PLAY/PAUZA do telefonu.
+- Deskryptor płyty: `btModule` (piny UART i I2S modułu) w kontroli konfliktów.
+- Testy: `test_bt` (łącze, SourceManager, PcmFeed, VolumeSync), `test_sources_http` (serwer hosta
+  z `--bt` i symulowanym modułem), klatki golden `player_bt_*`, model panelu.
+
+### Changed
+
+- `unsupported_for_source` także dla `play` ze stacją przy aktywnym VoxOneBT.
+- Sekcje WebSocket: dodana `sources` (klienci powinni ignorować nieznane sekcje).
+
 ## [2.0.10] - 2027-01-01
 
 Wersja rozwojowa (VOX-GEN2-24, M4e): produkcyjne Wi‑Fi, AP konfiguracyjny i portal onboardingu

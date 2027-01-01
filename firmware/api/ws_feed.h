@@ -16,6 +16,8 @@
 //   stations   count/limit/load/changes only (names and URLs: GET /api/v2/stations)
 //   system     firmware, build, board, uptime, heap, network state and RSSI (no IP, no MAC);
 //              uptime/heap/RSSI at most once per systemMs
+//   sources    = GET /api/v2/sources without the link/stream counters (M4f: active source,
+//              available ones, VoxOneBT state, metadata and route; no MAC, no names)
 // Coalescing instead of queues: a section that changes several times before a client can take
 // more data (backlog > outLowWater) is sent once, with its latest content. Nothing is built while
 // no client is connected.
@@ -84,7 +86,7 @@ class FeedLock {
 
 class StateFeed final : public net::WsApp {
  public:
-  enum Section : uint8_t { Audio, Meter, Level, Selection, Settings, Config, Stations, System, kSectionCount };
+  enum Section : uint8_t { Audio, Meter, Level, Selection, Settings, Config, Stations, System, SourceList, kSectionCount };
   static const char* sectionName(Section s);
 
   StateFeed(const Sources& src, net::WsServer& ws, FeedConfig cfg = {}, FeedLock* lock = nullptr,

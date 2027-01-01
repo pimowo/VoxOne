@@ -342,6 +342,115 @@ void range(JsonWriter& w, const char* name, uint32_t lo, uint32_t hi) {
 
 }  // namespace
 
+core::BtFacts btFacts(const Sources& src) {
+  if (src.bt == nullptr) return core::BtFacts{};
+  return bt::facts(src.bt->view(), src.bt->usable(), true);
+}
+
+namespace {
+
+const char* sourceLabel(core::Source s) {
+  switch (s) {
+    case core::Source::Radio: return "Radio internetowe";
+    case core::Source::Bluetooth: return "VoxOneBT";
+    case core::Source::HomeAssistant: return "Home Assistant";
+    case core::Source::None: break;
+  }
+  return "";
+}
+
+void textOrNull(JsonWriter& w, const char* key, const std::string& v) {
+  w.key(key);
+  if (v.empty()) {
+    w.null();
+  } else {
+    w.value(v);
+  }
+}
+
+}  // namespace
+
+std::string sourcesJson(const Sources& src, bool counters) {
+  const core::BtFacts f = btFacts(src);
+  const core::Source active = src.sourceManager != nullptr ? src.sourceManager->active() : core::Source::Radio;
+  JsonWriter w;
+  w.beginObject().field("api", kApi).field("active", core::sourceId(active));
+  w.field("switching", src.sourceManager != nullptr && src.sourceManager->switching());
+  w.field("writable", src.sourceManager != nullptr && src.auth != nullptr);
+  w.key("available").beginArray();
+  const std::vector<core::Source> list =
+      src.sourceManager != nullptr ? src.sourceManager->available(f) : std::vector<core::Source>{core::Source::Radio};
+  for (core::Source s : list) {
+    w.beginObject().field("id", core::sourceId(s)).field("name", sourceLabel(s)).field("active", s == active);
+    w.endObject();
+  }
+  w.endArray();
+  w.key("bluetooth");
+  if (src.bt == nullptr) {
+    w.null();
+  } else {
+    const bt::LinkView v = src.bt->view();
+    const bt::StreamView st = src.bt->stream();
+    w.beginObject()
+        .field("state", bt::moduleStateId(v.state))
+        .field("present", v.everSeen)
+        .field("compatible", v.compatible)
+        .field("pcmUnity", v.pcmUnity);
+    textOrNull(w, "firmware", v.firmware);
+    w.field("protocol", static_cast<uint32_t>(v.proto))
+        .field("connected", v.connected)
+        .field("playing", v.playing);
+    w.key("sampleRate");
+    if (v.sampleRate == 0) {
+      w.null();
+    } else {
+      w.value(v.sampleRate);
+    }
+    // Not reported by the module: never derived (bitrate is not computed from the sample rate).
+    w.key("codec").null();
+    w.key("bitrate").null();
+    textOrNull(w, "artist", v.artist);
+    textOrNull(w, "title", v.title);
+    textOrNull(w, "album", v.album);
+    w.field("metaSeq", v.metaSeq).field("volumeSession", v.volumeSession);
+    w.key("route").beginObject().field("on", st.route).field("applied", st.applied).field("sampleRate", st.sampleRate);
+    w.endObject();
+    if (counters) {
+      const bt::LinkCounters& c = v.counters;
+      w.key("link").beginObject()
+          .field("lines", c.lines)
+          .field("badLines", c.badLines)
+          .field("overlong", c.overlong)
+          .field("partialDrops", c.partialDrops)
+          .field("unknown", c.unknown)
+          .field("errors", c.errors)
+          .field("statusTimeouts", c.statusTimeouts)
+          .field("snapshots", c.snapshots)
+          .field("identifies", c.identifies)
+          .field("reboots", c.reboots)
+          .field("lost", c.lost)
+          .field("sent", c.sent)
+          .field("outDrops", c.outDrops)
+          .field("peerVolumes", c.peerVolumes)
+          .field("staleVolumes", c.staleVolumes)
+          .endObject();
+      w.key("stream").beginObject()
+          .field("frames", static_cast<int64_t>(st.frames))
+          .field("starts", st.starts)
+          .field("gaps", st.gaps)
+          .field("drops", st.drops)
+          .field("repeats", st.repeats)
+          .field("overflowFrames", st.overflowFrames)
+          .field("rxOverflows", st.rxOverflows)
+          .field("readErrors", st.readErrors)
+          .endObject();
+    }
+    w.endObject();
+  }
+  w.endObject();
+  return w.str();
+}
+
 std::string settingsJson(const Sources& src) {
   const audio::LevelControl& lc = *src.levels;
   const audio::LevelView v = lc.view();
@@ -534,6 +643,7 @@ constexpr Route kRoutes[] = {
     {"/api/v2/stations/", "PATCH, DELETE", Access::Admin, Body::Json, kStationBodyMax, true},
     {"/api/v2/playback", "POST", Access::Admin, Body::Json, kPlaybackBodyMax},
     {"/api/v2/settings", "GET, PATCH", Access::Admin, Body::Json, kSettingsBodyMax, false, true},
+    {"/api/v2/sources", "GET, PUT", Access::Admin, Body::Json, kSourcesBodyMax, false, true},  // M4f
     {"/api/v2/ws", "GET", Access::Admin, Body::None, 0},  // M4b: WebSocket handshake (GET + Upgrade)
     {"/api/v2/network", "GET", Access::Admin, Body::None, 0},              // M4e
     {"/api/v2/network/scan", "GET, POST", Access::Admin, Body::Ignored, 64},  // M4e
@@ -1070,11 +1180,77 @@ void wakeForPlay(const Sources& src, uint32_t t) {
   if (src.power != nullptr && src.power->wake(core::PowerCause::Play, t)) radioEvent(src, "playback action=wake cause=play");
 }
 
+// VoxOneBT as the active source (M4f): PLAY/PAUSE go to the phone over AVRCP (the state comes
+// back from the phone's callbacks); STOP means PAUSE for a phone (UX-PLY-009); a radio station or
+// search result cannot be played while BT is active (explicit source switch first).
+Response btPlayback(const Sources& src, const std::string& a, bool radioItem, uint32_t t) {
+  if (radioItem || a == "confirm") {
+    radioEvent(src, "playback action=" + a + " result=unsupported_for_source source=bluetooth");
+    return fail(409, "unsupported_for_source", "Aktywne źródło to VoxOneBT: najpierw wybierz Radio internetowe",
+                "bluetooth");
+  }
+  if (src.bt == nullptr) return fail(503, "bt_unavailable", "VoxOneBT nie działa w tej konfiguracji");
+  const bt::CommandResult r = a == "play" ? src.bt->play() : src.bt->pause();
+  radioEvent(src, "playback action=" + a + " source=bluetooth result=" + bt::commandResultId(r));
+  switch (r) {
+    case bt::CommandResult::Sent:
+      if (a == "play") wakeForPlay(src, t);
+      return json(200, std::string("{\"api\":\"") + kApi + "\",\"action\":\"" + a +
+                           "\",\"result\":\"accepted\",\"source\":\"bluetooth\"}");
+    case bt::CommandResult::NotConnected:
+      return fail(409, "bt_not_connected", "Żaden telefon nie jest połączony z VoxOneBT");
+    case bt::CommandResult::NotReady:
+      return fail(409, "bt_unavailable", "Moduł VoxOneBT nie odpowiada albo jest niezgodny");
+    case bt::CommandResult::Busy:
+      break;
+  }
+  return busy();
+}
+
+// PUT /api/v2/sources {"source": "radio" | "bluetooth"}: an explicit choice (UX-SRC-003/006).
+Response sourcesWrite(const Sources& src, const JsonObject& o) {
+  if (src.sourceManager == nullptr) return fail(503, "sources_unavailable", "Wybór źródła nie działa w tej konfiguracji");
+  static const char* const kKeys[] = {"source", nullptr};
+  const JsonField* f = o.find("source");
+  if (!o.onlyKeys(kKeys) || f == nullptr || f->type != JsonField::Type::String) {
+    return fail(400, "invalid_request", "Wymagane jedno pole source: radio albo bluetooth");
+  }
+  core::Source s;
+  if (f->str == "radio") {
+    s = core::Source::Radio;
+  } else if (f->str == "bluetooth") {
+    s = core::Source::Bluetooth;
+  } else {
+    if (src.event) src.event("SOURCE select=? result=unavailable");
+    return fail(409, "source_unavailable", "To źródło nie jest dostępne w tej konfiguracji", f->str == "home_assistant" ? "home_assistant" : nullptr);
+  }
+  const uint32_t t = src.nowMs ? src.nowMs() : 0;
+  const core::SelectResult r = src.sourceManager->select(s, btFacts(src), t);
+  if (src.event) src.event(std::string("SOURCE select=") + core::sourceId(s) + " result=" + core::selectResultId(r));
+  switch (r) {
+    case core::SelectResult::Changed:
+    case core::SelectResult::Unchanged: {
+      JsonWriter w;
+      w.beginObject().field("api", kApi).field("result", core::selectResultId(r));
+      w.field("active", core::sourceId(src.sourceManager->active())).endObject();
+      return json(200, w.str());
+    }
+    case core::SelectResult::Busy: {
+      Response e = fail(409, "source_busy", "Trwa przełączanie źródła: spróbuj ponownie");
+      e.headers.emplace_back("Retry-After", "1");
+      return e;
+    }
+    case core::SelectResult::Unavailable:
+      break;
+  }
+  return fail(409, "source_unavailable", "To źródło nie jest dostępne (VoxOneBT nie został wykryty)", core::sourceId(s));
+}
+
 Response playback(const Sources& src, const JsonObject& o) {
   const JsonField* action = o.find("action");
   if (action == nullptr || action->type != JsonField::Type::String) {
     return fail(400, "invalid_request",
-                "Wymagane pole action: play, stop, next, previous, browse, select, confirm, cancel, volume lub mute");
+                "Wymagane pole action: play, pause, stop, next, previous, browse, select, confirm, cancel, volume lub mute");
   }
   const std::string& a = action->str;
   static const char* const kStationKeys[] = {"action", "stationId", nullptr};
@@ -1101,12 +1277,12 @@ Response playback(const Sources& src, const JsonObject& o) {
     ok = o.onlyKeys(kVolumeKeys) && volume != nullptr && volume->type == JsonField::Type::Integer;
   } else if (a == "mute") {
     ok = o.onlyKeys(kMuteKeys) && muted != nullptr && muted->type == JsonField::Type::Bool;
-  } else if (a == "stop" || a == "standby" || list) {
+  } else if (a == "stop" || a == "pause" || a == "standby" || list) {
     ok = o.onlyKeys(kBareKeys);
   } else {
     return fail(400, "invalid_action",
-                "Nieznana akcja: dozwolone play, stop, next, previous, browse, select, confirm, cancel, volume, mute, "
-                "standby");
+                "Nieznana akcja: dozwolone play, pause, stop, next, previous, browse, select, confirm, cancel, volume, "
+                "mute, standby");
   }
   if (!ok) {
     return fail(400, "invalid_request",
@@ -1140,6 +1316,7 @@ Response playback(const Sources& src, const JsonObject& o) {
     radioEvent(src, "playback action=" + a + " result=unsupported_for_source source=" + core::sourceId(source));
     return unsupportedForSource(source);
   }
+  if (source == core::Source::Bluetooth) return btPlayback(src, a, station != nullptr || byResult, t);
   if (a == "next" || a == "previous" || a == "browse" || a == "select" || a == "cancel") {
     radio::SelectOutcome r;
     if (a == "browse") {
@@ -1186,7 +1363,7 @@ Response playback(const Sources& src, const JsonObject& o) {
   } else if (a == "confirm") {
     r = src.radio->confirm(source, t, timeout);
   } else {
-    r = src.radio->stop();
+    r = src.radio->stop();  // stop, pause: radio LIVE pauses by stopping (UX-PLY-009)
   }
   radioEvent(src, "playback action=" + a + " station=" + std::to_string(r.stationId) +
                       " result=" + radio::playStatusId(r.status) + " ticket=" + std::to_string(r.ticket));
@@ -1466,6 +1643,7 @@ Response Router::handle(net::HttpRequest& q) {
     return json(200, audioJson(snap, st != nullptr ? st->name.c_str() : nullptr, &extra));
   }
   if (path == "/api/v2/settings" && q.method == "GET") return json(200, settingsJson(src_));
+  if (path == "/api/v2/sources" && q.method == "GET") return json(200, sourcesJson(src_));
   if (path == kWsRoute) {
     // accept() checked Origin, the session and the handshake headers. The session id travels
     // with the connection (re-checked by the state feed, never logged).
@@ -1596,6 +1774,13 @@ Response Router::handle(net::HttpRequest& q) {
     a.status = au.authorize(cookie(q, kSessionCookie), header(q, "x-csrf-token"), true, t);
     if (a.status != auth::AuthStatus::Ok) return authFailure(a);
     return settingsWrite(src_, o);
+  }
+
+  if (path == "/api/v2/sources") {
+    auth::AuthResult a;  // the session may have expired while the body was read
+    a.status = au.authorize(cookie(q, kSessionCookie), header(q, "x-csrf-token"), true, t);
+    if (a.status != auth::AuthStatus::Ok) return authFailure(a);
+    return sourcesWrite(src_, o);
   }
 
   if (path == "/api/v2/config/hardware") {

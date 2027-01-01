@@ -15,7 +15,9 @@ import {
   settingsPatch, stationError, urlHost, validateSettings, validateStation,
 } from '../../web/forms.mjs';
 import { backoffMs, createLive } from '../../web/live.mjs';
-import { isPending, levelView, nowPlaying, searchRows, selectionView, stationRows, vuView } from '../../web/model.mjs';
+import {
+  isPending, levelView, nowPlaying, searchRows, selectionView, sourcesView, stationRows, vuView,
+} from '../../web/model.mjs';
 import { createRest } from '../../web/rest.mjs';
 import { apply, emptyStore, SECTIONS } from '../../web/store.mjs';
 import {
@@ -232,6 +234,38 @@ test('now playing: only confirmed state, nothing invented', () => {
   assert.equal(audioErrorText(audio), '');
   assert.equal(vuView({ audio: { ...audio, state: 'idle' }, meter: { vu: { left: 200, right: 0 } } }), null);
   assert.deepEqual(vuView({ audio, meter: { vu: { left: 255, right: 0 } } }), { left: 1, right: 0 });
+});
+
+test('sources: VoxOneBT state from the device, never the stopped radio', () => {
+  assert.equal(sourcesView({}).known, false);
+  const bt = { state: 'playing', present: true, compatible: true, pcmUnity: true, firmware: '0.7.0', protocol: 2,
+    connected: true, playing: true, sampleRate: 44100, codec: null, bitrate: null, artist: 'Artysta', title: 'Utwór',
+    album: null, metaSeq: 3, volumeSession: true, route: { on: true, applied: true, sampleRate: 44100 } };
+  const sources = { api: 'voxone.v2', active: 'bluetooth', switching: false, writable: true,
+    available: [{ id: 'radio', name: 'Radio internetowe', active: false }, { id: 'bluetooth', name: 'VoxOneBT', active: true }],
+    bluetooth: bt };
+  const sv = sourcesView({ sources });
+  assert.deepEqual(sv.available.map((x) => x.id), ['radio', 'bluetooth']);
+  assert.equal(sv.bt.stateText, 'Gra');
+  const state = { audio: { ...audio, state: 'idle', activeSource: 'bluetooth', stationName: 'Radio A' }, sources,
+    meter: { vu: { left: 255, right: 0 } } };
+  const np = nowPlaying(state);
+  assert.equal(np.bt, true);
+  assert.equal(np.source, 'VoxOneBT');
+  assert.equal(np.station, null);  // no album: placeholder, never the radio's station
+  assert.equal(np.placeholder, 'Brak metadanych');
+  assert.equal(np.title, 'Artysta – Utwór');
+  assert.deepEqual([np.codec, np.bitrate, np.sampleRate], [null, null, '44,1 kHz']);
+  assert.equal(np.live, true);
+  assert.deepEqual(vuView(state), { left: 1, right: 0 });
+  const paused = nowPlaying({ ...state, sources: { ...sources, bluetooth: { ...bt, state: 'paused', playing: false } } });
+  assert.deepEqual([paused.live, paused.stateText, paused.sampleRate], [false, 'Pauza', null]);
+  assert.equal(vuView({ ...state, sources: { ...sources, bluetooth: { ...bt, state: 'paused', playing: false } } }), null);
+  const waiting = nowPlaying({ ...state, sources: { ...sources, bluetooth: { ...bt, state: 'ready', connected: false,
+    playing: false, artist: null, title: null, sampleRate: null } } });
+  assert.deepEqual([waiting.placeholder, waiting.stateText, waiting.canResume], ['Brak telefonu', 'Czekam na telefon', false]);
+  const lost = nowPlaying({ ...state, sources: { ...sources, bluetooth: { ...bt, state: 'lost', connected: true } } });
+  assert.deepEqual([lost.placeholder, lost.title, lost.live], ['Moduł niedostępny', null, false]);
 });
 
 test('level: LINE disables volume and MUTE', () => {

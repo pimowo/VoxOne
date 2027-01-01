@@ -59,8 +59,12 @@
     {
       "file": "0012-full-dma-lead.patch",
       "sha256": "4095cffce9b7a704fb67fea66004aaabd1abb86efe9d4c82b982b9d4a03c1e07"
+    },
+    {
+      "file": "0013-external-pcm-input.patch",
+      "sha256": "7633dd62e338376d5efc1fc8d986316e0708b526dcf08d1835f65e836cb5574b"
     }
   ],
-  "patchedTree": "9c65a2c4ba530cbfac439d36db57c0e9d266cd452b173f7808723fd1114b57e7",
+  "patchedTree": "90a4b765cc178f83b0ac91bc416d69fa1d842e92b4f83a41f0985b975e4d3b93",
   "patchedFiles": 42
 }

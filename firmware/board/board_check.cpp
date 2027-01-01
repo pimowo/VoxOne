@@ -32,6 +32,9 @@ BoardCheck checkBoard(const BoardDescriptor& b) {
       {"audio.lrck", b.audioOut.lrck, true},    {"audio.dout", b.audioOut.dout, true},
       {"input.a", b.input.a, false},            {"input.b", b.input.b, false},
       {"input.key", b.input.key, false},        {"input.power", b.input.power, false},
+      {"bt.uart_rx", b.btModule.uartRx, false}, {"bt.uart_tx", b.btModule.uartTx, false},
+      {"bt.i2s_bclk", b.btModule.i2sBclk, false}, {"bt.i2s_ws", b.btModule.i2sWs, false},
+      {"bt.i2s_din", b.btModule.i2sDin, false},
   };
   constexpr size_t kCount = sizeof(signals) / sizeof(signals[0]);
 
