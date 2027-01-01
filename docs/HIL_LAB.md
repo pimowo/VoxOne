@@ -56,6 +56,17 @@ Różne `assetSet` L0 i M0 nie oznaczają same w sobie niezgodności.
 
 Raspberry ma aktywny BlueZ i BlueALSA uruchomiony z `-p a2dp-source -p a2dp-sink`. `bluetoothctl show` zgłasza Audio Source/Sink oraz AVRCP, a `btmgmt info` potwierdza BR/EDR. Wcześniejszy pilot M0 udokumentował BlueALSA A2DP Source z SBC 48 kHz i odbiór przez VoxOneBT; opis w [HIL_STATUS.md](HIL_STATUS.md). Ten wynik nie kwalifikuje pozostałych profili, AVRCP, reconnect, 44,1 kHz ani odsłuchu. Przed testem sprawdzić aktualną konfigurację, parowanie i właściciela transportu; nie zakładać sukcesu z samych reklamowanych UUID.
 
+Stan z VOX-GEN2-25 (2027-01-01): kontroler BT Raspberry (BCM43438 na UART) potrafi po starcie
+nie odpowiadać (`Reading local name failed (-110)`, `btmgmt info` bez indeksów); przywraca go
+ponowne związanie sterownika: `echo serial0-0 | sudo tee /sys/bus/serial/drivers/hci_uart_bcm/unbind`,
+potem to samo do `…/bind` (pairing zostaje). BlueALSA 4.3.1 domyślnie wysyła SBC 48 kHz z
+`SoftVolume: true`; do pomiarów poziomu HIL przełącza PCM na `soft-volume off` (jak telefon z
+Absolute Volume), a 44,1 kHz uzyskuje tymczasowym `bluealsa … --a2dp-force-audio-cd` w miejsce
+jednostki systemd (potem `systemctl start bluealsa`). VoxOneBT L0 startuje ze slotu **app1**
+(`otadata` seq 6) — zapis obrazu dotyczy aktywnego slotu `0x150000`, bez zmiany `otadata`; backup
+obu slotów przed zapisem poza repo (`/data/voxone/backups/L0-BT-GEN2-25-*`). `bridge_console.py`
+przepuszcza tylko znane prefiksy komend: nowe komendy bench (np. `VXBT1`) trzeba dopisać.
+
 W próbie 2026-12-03 BlueALSA nadal wysyłało PCM po AVRCP STOP i po
 PAUSE fallback; BlueZ nie udostępniał dla tego peera obiektu MediaPlayer.
 Wynik PROTO2 `UNCONFIRMED` jest prawidłowym brakiem potwierdzenia, a nie
