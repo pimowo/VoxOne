@@ -24,6 +24,7 @@ struct BackendStatus {
   uint32_t i2sSwitchGaps = 0;
   uint32_t i2sOverflows = 0;        // every DMA buffer sent without new data (also idle / after EOF)
   uint32_t i2sBufferFrames = 0;     // frames per DMA buffer (underrun frames = buffers * this)
+  uint32_t i2sWriteWaits = 0;      // monotonic: I2S backpressure notices of the library (GEN2-27, not errors)
   uint32_t libraryReconnects = 0;  // monotonic: the library's own "Stream lost -> reconnect"
   uint32_t bitrate = 0;     // bit/s as reported by the decoder, 0 = unknown
   uint32_t sampleRate = 0;

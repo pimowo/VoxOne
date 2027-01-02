@@ -1949,7 +1949,7 @@ void loop() {
                     "recoveries=%lu codec=%s bitrate=%lu vu=%u,%u frames=%lu station=%lu req=%lu/%lu "
                     "audio_task_stack_free=%lu ctl_stack_free=%lu ctl_tick_gap_max_ms=%lu level=%u level_target=%u "
                     "i2s_underrun_buf=%lu i2s_underrun_gaps=%lu i2s_start_buf=%lu i2s_start_gaps=%lu i2s_switch_buf=%lu "
-                    "i2s_switch_gaps=%lu i2s_ovf=%lu i2s_buf_frames=%lu rate=%lu\n",
+                    "i2s_switch_gaps=%lu i2s_ovf=%lu i2s_buf_frames=%lu rate=%lu i2s_write_waits=%lu\n",
                     voxone::audio::stateId(a.state), voxone::audio::errorId(a.error), voxone::audio::errorId(a.cause),
                     voxone::audio::errorClassId(a.errorClass), static_cast<unsigned>(a.retries),
                     static_cast<unsigned>(a.maxRetries), static_cast<unsigned long>(a.session),
@@ -1965,7 +1965,8 @@ void loop() {
                     static_cast<unsigned long>(a.media.i2sUnderrunGaps), static_cast<unsigned long>(a.media.i2sStartupBuffers),
                     static_cast<unsigned long>(a.media.i2sStartupGaps), static_cast<unsigned long>(a.media.i2sSwitchBuffers),
                     static_cast<unsigned long>(a.media.i2sSwitchGaps), static_cast<unsigned long>(a.media.i2sOverflows),
-                    static_cast<unsigned long>(a.media.i2sBufferFrames), static_cast<unsigned long>(a.media.sampleRate));
+                    static_cast<unsigned long>(a.media.i2sBufferFrames), static_cast<unsigned long>(a.media.sampleRate),
+                    static_cast<unsigned long>(a.media.i2sWriteWaits));
       {
         // GEN2-27: verified TLS of the audio library (P14): counts, cost, last refusal; no host.
         const voxone::audio::tls::Figures tf = voxone::audio::tls::figures();

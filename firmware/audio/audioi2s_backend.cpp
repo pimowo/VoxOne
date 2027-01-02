@@ -10,6 +10,7 @@
 #include "audio/audio_engine.h"
 #include "audio/audio_tls_esp.h"
 #include "audio/i2s_underrun.h"
+#include "audio/library_log.h"
 
 namespace voxone::audio {
 
@@ -40,6 +41,7 @@ struct Shared {
   char error[kErrorMax] = {};
   uint32_t errorSeq = 0;
   uint32_t libraryReconnects = 0;
+  uint32_t i2sWriteWaits = 0;  // GEN2-27: I2S backpressure notices (library_log.h), not errors
 } gShared;
 
 void copyText(char* dst, size_t size, const char* src) {
@@ -47,8 +49,6 @@ void copyText(char* dst, size_t size, const char* src) {
   for (; src[n] != '\0' && n + 1 < size; ++n) dst[n] = src[n];
   dst[n] = '\0';
 }
-
-bool contains(const char* text, const char* needle) { return std::strstr(text, needle) != nullptr; }
 
 void onInfo(Audio::msg_t m) {
   const char* text = m.msg ? m.msg : "";
@@ -87,16 +87,20 @@ void onInfo(Audio::msg_t m) {
     }
     case Audio::evt_log: {
       if (m.s == nullptr || std::strcmp(m.s, "LOGE") != 0) return;
+      // P10 turns the library's HTML/unknown Content-Type notices into a LOGE text too.
+      const LibraryLogHint hint = classifyLibraryLog(text);
+      if (hint.i2sWriteWait) {  // backpressure below ~25.6 kHz: counted, not an error (library_log.h)
+        portENTER_CRITICAL(&gMux);
+        ++gShared.i2sWriteWaits;
+        portEXIT_CRITICAL(&gMux);
+        return;
+      }
       char safe[kErrorMax];
       redactText(text, safe, sizeof(safe));
-      // P10 turns the library's HTML/unknown Content-Type notices into this LOGE text.
-      const bool content = contains(text, "unsupported content type");
-      const bool unsupported = !content && (contains(text, "not supported") || contains(text, "unsupported"));
-      const bool timeout = contains(text, "timeout");
       portENTER_CRITICAL(&gMux);
-      gShared.unsupportedContent = gShared.unsupportedContent || content;
-      gShared.unsupported = gShared.unsupported || unsupported;
-      gShared.timeout = gShared.timeout || timeout;
+      gShared.unsupportedContent = gShared.unsupportedContent || hint.unsupportedContent;
+      gShared.unsupported = gShared.unsupported || hint.unsupported;
+      gShared.timeout = gShared.timeout || hint.timeout;
       std::memcpy(gShared.error, safe, sizeof(safe));
       ++gShared.errorSeq;
       portEXIT_CRITICAL(&gMux);
@@ -214,6 +218,7 @@ void AudioI2sBackend::status(BackendStatus& out) {
   out.httpStatus = gShared.httpStatus;
   out.unsupportedContent = gShared.unsupportedContent;
   out.libraryReconnects = gShared.libraryReconnects;
+  out.i2sWriteWaits = gShared.i2sWriteWaits;
   out.unsupported = gShared.unsupported;
   out.timeout = gShared.timeout;
   out.tls = tls::hint();

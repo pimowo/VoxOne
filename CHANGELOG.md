@@ -31,6 +31,12 @@ Home Assistant:
   znika; stan `homeAssistant` ma `"tls":"verified"` i `tlsError`.
 - VoxOneHA 2.0.1: README i teksty błędów dla `https://`, powód TLS w atrybucie `error`.
 
+Audio (znalezisko HIL, poza TLS): pliki poniżej ~25,6 kHz (np. TTS Home Assistant MP3 24 kHz mono)
+kończyły się `error=timeout` zamiast `finished`. Biblioteka zgłasza zwykłe czekanie zapisu I2S na
+wolny bufor DMA (256 ramek to >10 ms przy 24 kHz) jako LOGE „Writing timeout”, a backend brał każdy
+tekst z „timeout” za przekroczenie czasu sieci. Teraz ten komunikat jest tylko liczony
+(`AUDIOSTAT … i2s_write_waits=`, `audio/library_log.h`, test hosta); bez zmiany biblioteki.
+
 Konsola: `AUDIOTLS connect …` przy każdym połączeniu TLS i `AUDIOTLS stat …` co 10 s (czas,
 sterta, liczniki odmów); `AUDIO service=… +P0-P14 tls=ca_bundle,host,dates,clock`; `HA service=…
 tls=verified`; `HASTAT … tls=`.

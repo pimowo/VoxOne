@@ -1264,7 +1264,9 @@ wyjścia I2S od startu: `i2s_underrun_buf` — bufory DMA wysłane bez nowych da
 odtwarzania źródła, `i2s_underrun_gaps` — liczba takich przerw, `i2s_start_buf`/`i2s_start_gaps` — ich część w
 pierwszych 3 s źródła (rozruch), `i2s_switch_buf`/`i2s_switch_gaps` (od 2.0.12) — zamierzona cisza przy zmianie źródła, STOP, zmianie trasy i pauzie BT: pierwsza przerwa po każdym rozbrojeniu licznika (do 3 s po następnym PCM, także ogon PCM starego źródła po rozbrojeniu) liczona jest tylko tutaj, nie w `i2s_underrun_*` — te liczą już wyłącznie rzeczywiste przerwy DMA; sam pomiar, bez zmiany dźwięku, `i2s_ovf` — wszystkie takie
 bufory, także na biegu jałowym i po końcu źródła, `i2s_buf_frames` — ramek na bufor, `rate=`
-— częstotliwość próbkowania; sygnał z przerwania I2S przez łatkę P11, niedobór w ramkach =
+— częstotliwość próbkowania, `i2s_write_waits` (od 2.0.13) — komunikaty biblioteki „Writing timeout”
+o czekaniu zapisu I2S na wolny bufor DMA (poniżej ~25,6 kHz jeden bufor trwa dłużej niż stały limit
+10 ms zapisu): to przeciwciśnienie przy pełnym DMA, nie błąd źródła ani sieci; sygnał z przerwania I2S przez łatkę P11, niedobór w ramkach =
 `i2s_underrun_buf × i2s_buf_frames`) i `STATUS … cpu0=… cpu1=… fps=…` (obciążenie rdzeni z czasu zadań IDLE,
 liczba klatek na sekundę wzoru testowego). Brak autoodtwarzania po starcie.
 

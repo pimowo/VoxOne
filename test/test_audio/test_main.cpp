@@ -16,6 +16,7 @@
 #include "audio/audio_engine.h"
 #include "audio/bench_audio_commands.h"
 #include "audio/i2s_underrun.h"
+#include "audio/library_log.h"
 
 using namespace voxone::audio;
 namespace net = voxone::net;
@@ -267,6 +268,25 @@ void test_tls_media_time_unavailable_is_final() {
   ASSERT_STATE("error", r);  // finite media: no automatic retry (a late announcement would be wrong)
   ASSERT_ERROR("time_unavailable", r);
   TEST_ASSERT_EQUAL(1, r.be.connects);
+}
+
+// GEN2-27: I2S backpressure below ~25.6 kHz (24 kHz TTS) is not a network timeout.
+void test_library_log_i2s_write_wait_is_not_a_timeout() {
+  using voxone::audio::classifyLibraryLog;
+  const auto w = classifyLibraryLog("Writing timeout, no writing event received from ISR within ticks_to_wait");
+  TEST_ASSERT_TRUE(w.i2sWriteWait);
+  TEST_ASSERT_FALSE(w.timeout);
+  TEST_ASSERT_FALSE(w.unsupported);
+  const auto t = classifyLibraryLog("Request timeout after 5000 ms");
+  TEST_ASSERT_FALSE(t.i2sWriteWait);
+  TEST_ASSERT_TRUE(t.timeout);
+  const auto c = classifyLibraryLog("unsupported content type text/html");
+  TEST_ASSERT_TRUE(c.unsupportedContent);
+  TEST_ASSERT_FALSE(c.unsupported);
+  const auto u = classifyLibraryLog("codec not supported");
+  TEST_ASSERT_TRUE(u.unsupported);
+  const auto n = classifyLibraryLog(nullptr);
+  TEST_ASSERT_FALSE(n.i2sWriteWait || n.timeout || n.unsupported || n.unsupportedContent);
 }
 
 void test_tls_handshake_failure_is_transient() {
@@ -1263,6 +1283,7 @@ int main(int, char**) {
   RUN_TEST(test_tls_refusal_of_a_later_connect_stops_the_source);
   RUN_TEST(test_tls_media_time_unavailable_is_final);
   RUN_TEST(test_tls_handshake_failure_is_transient);
+  RUN_TEST(test_library_log_i2s_write_wait_is_not_a_timeout);
   RUN_TEST(test_audio_json_is_read_only_state_without_url);
   RUN_TEST(test_i2s_underrun_counts_only_gaps_inside_playback);
   RUN_TEST(test_i2s_underrun_switch_tail_and_pause_are_not_gaps);
