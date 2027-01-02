@@ -48,10 +48,11 @@ ten kod nie istnieje. Wersjonowanie i checkpointy: [gen2/VERSIONING.md](gen2/VER
     64 kbit/s), nie z DMA. Do zrobienia: odsłuch OWNERA (start i przełączanie stacji, brak
     trzasku); większy bufor wejściowy dla dalekich stacji tylko po pomiarze i decyzji;
   - odbiór UI radia na L0 (pierwszy UI w 2.0.6, patrz [G2-UX](#g2-ux)). MAX98357A mono pozostaje `planned`;
-  - **TLS strumieni (ryzyko, VOX-GEN2-26):** ESP32-audioI2S 4.0.1 na Arduino 3.x łączy `https://`
-    przez `setInsecure()` (Audio.cpp), więc stacje `https://` nie weryfikują certyfikatu. Media HA są
-    dlatego tylko `http://` (`tls_unverified`). Do decyzji architekta: weryfikacja CA w bibliotece
-    (nowa łatka, zgoda) albo jawne oznaczenie stacji `https` jako nieweryfikowanych w API/panelu;
+  - TLS toru audio (zrobione w 2.0.13, VOX-GEN2-27: łatka P14, pakiet CA ESP-IDF + host + daty +
+    zegar; HIL L0 `VOXONE-GEN2-27-TLS-20270102T022240Z`, 37/37). Zostaje: wolny serwer TLS blokuje
+    `audioCtl` na czas uścisku (zaobserwowane 60 s na `wrong.host.badssl.com`; STOP/zmiana stacji
+    czekają — jak przy wolnym TCP); zapas sterty przy https (sesja do 48,5 KB, najniższy punkt
+    26 KB przy https + 4 WS + HTTP) zmierzyć ponownie razem z DLNA/HTTPS równolegle;
   - start źródła przy częstych przełączeniach (VOX-GEN2-26 soak L0, przełączanie co ~8 s radio ↔
     media HA WAV): ok. 1 przerwa startowa na start (media i radio po równo) i sporadyczne
     przerwy w stanie ustalonym (19 na 15 min, 55 cykli); w stanie ustalonym bez przełączeń 0
@@ -246,16 +247,19 @@ ten kod nie istnieje. Wersjonowanie i checkpointy: [gen2/VERSIONING.md](gen2/VER
   `http://`, `source_not_active`, STOP/`no_media`), VoxOneHA 2.0.0 (GEN2, orkiestracja w integracji),
   podział `i2s_switch_*` od niedoborów, stos pętli 12 KiB. Pakiet `VOXONE-GEN2-26-M4G-20270101T163937Z`. Z M4g zostaje:
   - fizycznie — PENDING OWNER: odsłuch komunikatów HA (TTS, dzwonek) i powrotu do radia, brak
-    trzasku przy przełączeniach; odbiór ekranu HA na TFT i w panelu; instalacja VoxOneHA 2.0.0
-    w prawdziwym HA OWNERA (HACS) z prawdziwym TTS — na stanowisku test był z jednorazowym HA core
-    2026.2.3 na DEV-VM (media_source lokalny, nie silnik TTS);
-  - TTS przez `https` (HA za TLS / Nabu Casa) niemożliwy do czasu weryfikacji TLS w bibliotece
-    ([G2-AUDIO](#g2-audio));
+    trzasku przy przełączeniach; odbiór ekranu HA na TFT i w panelu; instalacja VoxOneHA 2.0.1
+    w prawdziwym HA OWNERA (HACS) z prawdziwym silnikiem TTS — na stanowisku (2.0.13) jednorazowy
+    HA core 2026.2.3 na DEV-VM z testową platformą TTS (potok `tts.*` → media_player, stały MP3
+    24 kHz mono), nie syntezator mowy;
+  - TTS przez `https` z publicznie zaufanym certyfikatem HA (Nabu Casa / Let's Encrypt z domeną) —
+    PENDING OWNER z realnym HA (2.0.13 + VoxOneHA 2.0.1). Na stanowisku (GEN2-27): prawdziwe TTS HA
+    po http gra i kończy się `finished`, media https z publicznym łańcuchem grają, TTS https przez
+    proxy z własnym CA odrzucone `cert_untrusted` z przywróceniem źródła;
   - wybudzenie ze SOFT_STANDBY przez media HA (dawne UX-HA-012) odłożone; DLNA/SD/PAUSE przy
     powrocie — gdy te źródła powstaną (realizuje VoxOneHA);
   - tylko L0 testowany; 8 h soak z HA nie wykonywany (decyzja: bez pełnego 8 h).
 - [ ] <a id="g2-upstream"></a> **G2-UPSTREAM** Przy każdej aktualizacji ESP32-audioI2S sprawdzić
-  kryteria usunięcia P0–P13 z [rejestru](../third_party/UPSTREAM-AUDIO.md); defekty P2, P4, P5,
+  kryteria usunięcia P0–P14 z [rejestru](../third_party/UPSTREAM-AUDIO.md); defekty P2, P4, P5,
   P7, P8, P12 są nadal w upstream master 60148c1. Zgłoszenia upstream tylko po decyzji OWNER.
 
 

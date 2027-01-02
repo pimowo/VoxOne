@@ -6,10 +6,31 @@ kodu jest w pliku [VERSION](VERSION); każdy wpis ma tag git o tej samej nazwie.
 
 ## [Unreleased]
 
-## [2.0.13] - 2027-01-01
+## [2.0.13] - 2027-01-02
 
 Wersja rozwojowa (VOX-GEN2-27, G2-AUDIO-TLS): weryfikacja certyfikatów w torze audio HTTPS i dla
 mediów HA. Nadal etap rozwojowy, nie wydanie Stable.
+
+HIL L0, obraz `64d8ee9`, VoxOneBT 0.7.0, VoxOneHA 2.0.1 (`478510c`), pakiet
+`VOXONE-GEN2-27-TLS-20270102T022240Z`: 37 faz, 283 sprawdzenia, wszystkie PASS.
+- HTTPS z zaufanym łańcuchem gra: MP3, AAC, Opus z przekierowaniem 302 (oba uściski
+  zweryfikowane), HLS. Uścisk 0,47–0,76 s, 3 certyfikaty łańcucha, 0 przerw I2S w stanie ustalonym.
+- Odrzucone bez ponowień i bez fallbacku: badssl self-signed / wrong host / expired
+  (`cert_untrusted` / `cert_name_mismatch` / `cert_expired`). Cztery lokalne serwery TLS (własne CA,
+  self-signed, zła nazwa, wygasły): 0 zakończonych uścisków i 0 żądań HTTP (token mediów HA nie
+  wysłany). TFT „Błąd: certyfikat odrzucony”.
+- Zegar: bez czasu `time_unavailable` i 0 połączeń TCP/TLS, po SNTP stacja gra (9,1 s). Zegar
+  2031 → `cert_expired`, przed `notBefore` → `cert_not_yet_valid`.
+- HTTP bez zmian. Media HA: WAV http, MP3/OGG https → `finished`.
+- Prawdziwy HA core (DEV-VM): TTS HA po http gra, kończy się i przywraca stację; `play_media` https
+  gra; https self-signed oraz TTS za proxy TLS z własnym CA → `tls cert_untrusted`, źródło
+  przywrócone.
+- Regresja: BT 60 s 0 przerw, radio + 4 WS + HTTP po http i https 0 przerw, 20 cykli połączeń
+  https bez trendu sterty, 10 min HLS https bez przerw i błędów TLS.
+- Stan po teście: NVS tylko `phy`, coredump pusty, 0 sekretów.
+- Koszt: sesja TLS do 48,5 KB sterty, najniższy punkt 26,4 KB bez błędów alokacji, flash +74 KB
+  (pakiet CA ~69 KB).
+- PENDING OWNER: TTS https z publicznie zaufanym certyfikatem HA, odsłuch, VoxOneHA 2.0.1 w HA OWNERA.
 
 Bezpieczeństwo (łatka biblioteki P14, zgoda OWNERA):
 - ESP32-audioI2S 4.0.1 na Arduino 3.x łączyło każde `https://` (stacje, playlisty, HLS, Range,

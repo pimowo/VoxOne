@@ -395,5 +395,10 @@ Urządzenie nigdy samo nie przełącza na HA ani z powrotem. Media przychodzą t
   „Czeka na Home Assistant”, „Brak mediów”; przy mediach „Gra”, tytuł i album z HA, „WAV · 1411 kbit/s”;
   po końcu „Zakończono”; 404 → „Błąd: serwer odmówił (HTTP 404)”; `loop_stack_free` min 6160 B przy
   gestach ŹRÓDŁA/MENU (pakiet `VOXONE-GEN2-26-M4G-20270101T163937Z`).
+- **2.0.13 (GEN2-27, TLS):** odrzucony certyfikat `https://` (stacja lub media HA) → „Błąd:
+  certyfikat odrzucony”, brak zegara → „Błąd: brak czasu (TLS)” (ton błędu; powód tylko w API/WS
+  `tls` / `tlsError`, panel dopisuje go do tekstu błędu). HIL L0 (obraz `64d8ee9`, pakiet
+  `VOXONE-GEN2-27-TLS-20270102T022240Z`): tekst TFT dla badssl ×3, 4 lokalnych serwerów TLS i mediów
+  HA; `loop_stack_free` min 6368 B.
 - **Zostaje — PENDING OWNER/HIL:** odbiór wyglądu ekranu HA na ST7796S i SSD1322, odsłuch
   komunikatów TTS z prawdziwego HA.
